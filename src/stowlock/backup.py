@@ -219,9 +219,12 @@ class BackupSet:
                 result.copied += 1
                 result.bytes += source.size
                 continue
-            # put() may have archived the old copy before failing.
-            if fsops.entry(fsops.at(self.current, file.rel)) is None:
+            # put() may have archived the old copy before failing, or already have put the new one in its place.
+            now = fsops.entry(fsops.at(self.current, file.rel))
+            if now is None:
                 state.pop(file.rel, None)
+            elif now != file.expect:
+                state[file.rel] = [now.size, now.mtime_ns, now.link, 0, file.item.mode]
             result.problems.append([file.source, fsops.explain(error)])
 
         names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
@@ -292,14 +295,14 @@ class BackupSet:
         stem, ext = os.path.splitext(destination)
         when = datetime.now().strftime("%Y-%m-%d %H%M%S")
         aside = fsops._free_name(fsops.longer(stem, f" (before restore {when}){ext}"))
-        system.patient(os.rename, destination, aside)
+        system.patient(fsops.rename, destination, aside)
         result.conflicts.append(system.short(aside))
 
     def _restore_link(self, link, root, place, result):
         destination = fsops.at(root, place)
         os.makedirs(root, exist_ok=True)
         fsops.make_parent(root, place)
-        if os.path.lexists(destination):
+        if fsops.exists(destination):
             found = fsops.entry(destination)
             if found is None:
                 raise FileProblem("a folder with the same name is in the way")
@@ -363,7 +366,7 @@ class BackupSet:
                     result.problems.append([rel, "the stored copy has another date than the backup list says, so it "
                                             "may be from another version"])
                 destination = fsops.at(root, place)
-                if os.path.lexists(destination):
+                if fsops.exists(destination):
                     if fsops.same_content(stored, destination):
                         continue
                     if fsops.entry(destination) is None:

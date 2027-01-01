@@ -223,7 +223,7 @@ class Syncer:
                         result.problems.append([item[0], fsops.explain(error)])
             if total:
                 old = fsops.at(*aside)
-                fsops.save_names(drive, *([old] if os.path.isdir(old) else ()))
+                fsops.save_names(drive, *([old] if fsops.exists(old) else ()))
             finished = True
         finally:
             save_baseline(self.baseline, base, () if finished else self.before)

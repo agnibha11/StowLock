@@ -32,6 +32,7 @@ DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
 IN_USE = (32, 33)
 BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
+CHANGED = "the destination changed meanwhile; it will be retried"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
 NO_LOG = "vfat", "msdos", "exfat", "ntfs3", "ntfs", "fuseblk", "hfs", "hfsplus"  # a power cut loses any part there
@@ -139,6 +140,16 @@ def entry(path):
     return None
 
 
+def exists(path):
+    """Whether something has this name. os.path.lexists() would also say no when the drive did not answer,
+    and a new file would then take the place of an old one that was never kept."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def scan(root, patterns=DEFAULT_EXCLUDES):
     result = Scan()
     pending = [""]
@@ -216,7 +227,7 @@ def no_links(root, *paths):
         part = root
         for name in os.path.relpath(path, root).split(os.sep):
             part = os.path.join(part, name)
-            if os.path.lexists(part) and not _own(os.lstat(part)):
+            if exists(part) and not _own(os.lstat(part)):
                 raise NotADirectoryError(f"{part} is a link or a file, where StowLock keeps a folder. "
                                          "Nothing was changed")
 
@@ -235,7 +246,7 @@ def load(path, room):
 def save(path, data):
     """Replace a small file in one step, never through a link, and have it on the drive at once."""
     temp = path + ".new"
-    if os.path.lexists(temp):
+    if exists(temp):
         remove(temp)
     with open(temp, "xb") as file:
         file.write(data)
@@ -392,12 +403,29 @@ def longer(path, tail):
     return above + name + tail
 
 
+def rename(old, new):
+    """os.rename() that never replaces a file, not even one that a program has saved there just now.
+
+    Windows' own is like that. A few drives on Ubuntu cannot do it, so that it looks first there.
+    """
+    if not WINDOWS:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if not libc.renameat2(-100, os.fsencode(old), -100, os.fsencode(new), 1):  # from and to any path
+            return
+        code = ctypes.get_errno()
+        if code not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            raise OSError(code, os.strerror(code), old, None, new)
+        if exists(new):
+            raise OSError(errno.EEXIST, os.strerror(errno.EEXIST), old, None, new)
+    os.rename(old, new)
+
+
 def _free_name(path):
-    if not os.path.lexists(path):
+    if not exists(path):
         return path
     for number in range(2, 10_000):
         candidate = longer(path, f".{number}")
-        if not os.path.lexists(candidate):
+        if not exists(candidate):
             return candidate
     raise FileProblem("too many archived copies of this file")
 
@@ -490,12 +518,12 @@ def move_aside(root, rel, archive):
     make_parent(base, f"{place}/{rel}")
     target = _free_name(at(base, f"{place}/{rel}"))
     try:
-        patient(os.rename, source, target)
+        patient(rename, source, target)
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
         temp, copied = _write_temp(source, os.path.dirname(target))
-        patient(os.rename, temp, target)
+        patient(rename, temp, target)
         save_names(os.path.dirname(target))  # without its name, nobody would find it after the original is gone
         if entry(source) != copied:
             raise FileProblem("the file changed while it was being archived") from None
@@ -531,6 +559,22 @@ def _check_free(path):
     api.Device(path, 0x10000, 0x02200000, share=7).close()  # the right to delete or rename it, or the link itself
 
 
+def _put_back(old, target, archive):
+    """After the new file could not take the place of the old one, such as while a virus scanner reads it."""
+    try:
+        try:
+            rename(old, target)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            temp, _ = _write_temp(old, os.path.dirname(target))
+            rename(temp, target)
+            os.unlink(old)
+        prune_empty_parents(archive, os.path.relpath(old, archive))
+    except (OSError, FileProblem):
+        pass  # it stays in the archive, and the next run copies the new file again
+
+
 def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     """Copy source to root/rel, archiving what was there. root must exist: if it is on a
     drive that was unplugged, it must not appear again on the computer.
@@ -542,25 +586,32 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     """
     make_parent(root, rel)
     target = at(root, rel)
-    if WINDOWS and os.path.lexists(target):
+    if WINDOWS and exists(target):
         patient(_check_free, target)
     temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)
+    old = None
     try:
         if expect is not ... and entry(target) != expect:
-            raise FileProblem("the destination changed meanwhile; it will be retried")
-        if os.path.lexists(target):
+            raise FileProblem(CHANGED)
+        if exists(target):
             if stat.S_ISDIR(os.lstat(target).st_mode):
                 raise FileProblem("a folder with the same name is in the way")
             if archive is None:
                 raise FileProblem("a file with this name already exists")
-            # Otherwise a power cut could leave the new file, but the old one nowhere.
-            save_names(os.path.dirname(move_aside(root, rel, archive)), sure=False)
-        patient(os.rename, temp, target)
-    except BaseException:
+            old = move_aside(root, rel, archive)
+            above = os.path.dirname(old)
+            if WINDOWS or _kind(above) in NO_LOG:  # a power cut could leave the new file, but the old one nowhere
+                save_names(above, sure=False)
+        patient(rename, temp, target)
+    except BaseException as error:
         try:
             os.unlink(temp)
         except OSError:
             pass
+        if isinstance(error, FileExistsError):
+            raise FileProblem(CHANGED) from None
+        if old:
+            _put_back(old, target, archive[0])
         raise
     save_names(os.path.dirname(target), sure=False)
     placed = entry(target)
@@ -631,9 +682,9 @@ def _put_group(group, root, moved, start):
         for file, (temp, copied) in list(temps.items()):
             target = at(root, file.rel)
             try:
-                if os.path.lexists(target):
-                    raise FileProblem("the destination changed meanwhile; it will be retried")
-                patient(os.rename, temp, target)
+                if exists(target):
+                    raise FileProblem(CHANGED)
+                patient(rename, temp, target)
                 del temps[file]
                 found.append((file, copied, entry(target), None))
             except (OSError, FileProblem) as error:
@@ -687,13 +738,16 @@ def traits(folder):
         made.append(stem)
         os.chmod(stem, 0o600) if os.stat(stem).st_mode & 0o77 else None
         return Traits(
-            case_blind=os.path.lexists(os.path.join(folder, os.path.basename(stem).upper())),
+            case_blind=exists(os.path.join(folder, os.path.basename(stem).upper())),
             plain_names=not attempt(touch, stem + "?:"),
             links=attempt(lambda p: os.symlink("x", p), stem + "-link"),
             modes=not os.stat(stem).st_mode & 0o77)
     finally:
         for path in made:
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass  # remove_stale_temps() does it next time
 
 
 def portable(rel):
@@ -785,12 +839,12 @@ def case_clashes(names):
 
 
 def remove_stale_temps(root):
-    """Delete our own half-written files left by a crash or unplugged drive."""
+    """Delete our own half-written and trial files left by a crash or unplugged drive."""
     for folder, folders, files in os.walk(root):
         if WINDOWS:  # it would go through junctions, to other folders of the computer
             folders[:] = [name for name in folders if not os.path.isjunction(os.path.join(folder, name))]
         for name in files:
-            if name.startswith(PREFIX + "tmp-"):
+            if name.startswith((PREFIX + "tmp-", PREFIX + "probe-")):
                 try:
                     os.unlink(os.path.join(folder, name))
                 except OSError:

@@ -1,4 +1,5 @@
 import contextlib
+import ctypes
 import dataclasses
 import errno
 import gzip
@@ -639,7 +640,7 @@ def test_many_small_files_wait_for_the_drive_together(tmp_path, monkeypatch):
     monkeypatch.setattr(fsops, "_shared", lambda number: shared[0])
     monkeypatch.setattr(os, "fsync", lambda number: (waits.append(1), fsync(number)))
     monkeypatch.setattr(fsops, "_settle", settle)
-    monkeypatch.setattr(os, "rename", careful)
+    monkeypatch.setattr(fsops, "rename", careful)
     (usb / "set").mkdir()
     store = BackupSet(str(usb / "set"))
     meters = []
@@ -817,6 +818,7 @@ class Cable:
         self.drive, self.left, self.before, self.out = str(drive), at // 2, at % 2, False
         for name in self.STEPS:
             monkeypatch.setattr(os, name, self.wrap(getattr(os, name)))
+        monkeypatch.setattr(fsops, "rename", lambda *paths: os.rename(*paths))
 
     def wrap(self, real):
         def step(*args, **more):
@@ -849,6 +851,30 @@ class Cable:
             REAL["rename"](self.drive + "-away", self.drive)
 
 
+class Hiccup(Cable):
+    """One operation fails, for the drive or the computer's folder, and the next one works again."""
+    STEPS = *Cable.STEPS, "lstat", "fsync"
+    ERRORS = errno.EBUSY, errno.EACCES, errno.EIO, errno.EMFILE, errno.EINVAL
+
+    def __init__(self, monkeypatch, drive, at):
+        self.at = at
+        super().__init__(monkeypatch, os.path.dirname(drive), 2 * at)
+
+    def wrap(self, real):
+        def step(*args, **more):
+            if not self.out and (type(args[0]) is int or any(self.drive in str(a) for a in args)):
+                self.left -= 1
+                if self.left < 0:
+                    self.out = True
+                    number = self.ERRORS[self.at % len(self.ERRORS)]
+                    raise OSError(number, os.strerror(number))
+            return real(*args, **more)
+        return step
+
+    def put_back(self):
+        pass
+
+
 REAL = {name: getattr(os, name) for name in (*Cable.STEPS, "close")}
 
 
@@ -863,12 +889,12 @@ def new_drive(path):
     return disk
 
 
-def every_step(monkeypatch, drive, start, work):
+def every_step(monkeypatch, drive, start, work, Cable=Cable):
     """Call start() and then work() with the cable pulled one step later each time. Yields after each."""
     for at in range(10_000):
         start()
         with monkeypatch.context() as patch:
-            cable = Cable(patch, drive, at)
+            cable = Cable(patch, str(drive), at)
             try:
                 work()
             except (OSError, fsops.FileProblem):
@@ -880,7 +906,8 @@ def every_step(monkeypatch, drive, start, work):
 
 
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
-def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
+@pytest.mark.parametrize("fault", [Cable, Hiccup])
+def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fault):
     rng = random.Random(seed)
     home, src, drive = tmp_path / "home", tmp_path / "home" / "s", tmp_path / "usb"
     ready, truth = tmp_path / "ready", {}
@@ -906,22 +933,36 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
         shutil.rmtree(out, ignore_errors=True)
         assert not store.restore(run, target=str(out))[1].problems
         return tree(out)
-    steps = 0
-    for at in every_step(monkeypatch, drive, start, lambda: store.run([str(src)], keep=3)):
+    steps, told, earlier = 0, [], truth[max(truth)]
+
+    def work():
+        told[:] = [""]  # every name, if it does not get to the end
+        told[:] = [path.replace("\\", "/") for path, _ in store.run([str(src)], keep=3)[1].problems]
+    for at in every_step(monkeypatch, drive, start, work, fault):
         steps += 1
         for run in store.runs():
-            assert restored(run) == truth.get(run, wanted), (at, run)
+            found, right = restored(run), truth.get(run, wanted)
+            if fault is Hiccup and run not in truth:  # a file that could not be copied stays as it was, and is named
+                for name in {k for k in {**found, **right} if found.get(k) != right.get(k)}:
+                    assert found.get(name) == earlier.get(name), (at, name)
+                    parts = name.split("/")  # or a folder that it is in
+                    names = tuple("/".join(parts[:end]) for end in range(1, len(parts) + 1))
+                    assert any(path.endswith(names) or not path for path in told), (at, name, told)
+            else:
+                assert found == right, (at, run)
         last, result = store.run([str(src)], keep=3)
         assert not result.problems and restored(last) == wanted, at
         assert len(store.runs()) <= 3 and tree(src) == {k[2:]: v for k, v in wanted.items()}
         for run in store.runs():
-            assert restored(run) == truth.get(run, wanted), (at, run)
+            if fault is Cable or run in truth or run == last:
+                assert restored(run) == truth.get(run, wanted), (at, run)
     assert steps > 50
     print(steps, "pulls")
 
 
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
-def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
+@pytest.mark.parametrize("fault", [Cable, Hiccup])
+def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fault):
     rng = random.Random(seed)
     pc, usb, base = tmp_path / "pc", tmp_path / "usb", tmp_path / "base.json"
     names = ["a", "b", "d/c", "d/e/f", "x", "ü"]
@@ -961,7 +1002,7 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     job.run(allow_deletes=True)
     wanted = set(tree(pc).values())
     steps = 0
-    for at in every_step(monkeypatch, usb, start, lambda: job.run(allow_deletes=True)):
+    for at in every_step(monkeypatch, usb, start, lambda: job.run(allow_deletes=True), fault):
         steps += 1
         assert contents <= everything(), at
         assert not job.run(allow_deletes=True).problems, at
@@ -1005,6 +1046,7 @@ def test_a_sync_that_was_cut_off_does_not_trust_a_forgetful_drive(pair, monkeypa
 @pytest.mark.parametrize("other_drive", [False, True])
 def test_an_old_copy_is_safe_before_the_new_one_takes_its_place(tmp_path, monkeypatch, other_drive):
     steps, drive, pc = [], tmp_path / "drive", tmp_path / "pc"
+    monkeypatch.setattr(fsops, "_kind", lambda _: "vfat")
     write(drive, "d/a", "old"), write(pc, "a", "new"), (drive / "archive").mkdir()
     rename, unlink, save = os.rename, os.unlink, fsops.save_names
 
@@ -1013,7 +1055,7 @@ def test_an_old_copy_is_safe_before_the_new_one_takes_its_place(tmp_path, monkey
             raise OSError(errno.EXDEV, "another drive")
         steps.append("name " + os.path.relpath(new, drive).replace(os.sep, "/"))
         rename(old, new)
-    monkeypatch.setattr(os, "rename", renamed)
+    monkeypatch.setattr(fsops, "rename", renamed)
     monkeypatch.setattr(os, "unlink", lambda path: (steps.append("delete " + os.path.basename(path)), unlink(path)))
     monkeypatch.setattr(fsops, "save_names", lambda *folders, **more: (
         steps.append("save " + os.path.relpath(folders[0], drive).replace(os.sep, "/")), save(*folders, **more)))
@@ -1040,6 +1082,97 @@ def test_a_restore_says_when_another_version_took_the_place(tmp_path):
     data["files"]["s/b"][1] = 1_000_000_000
     store._save_manifest(first, data)
     assert [p[0] for p in store.restore(first, target=str(tmp_path / "out 3"))[1].problems] == ["s/a"]
+
+
+def test_a_drive_that_does_not_answer_is_not_an_empty_place(pair, monkeypatch):
+    """os.path.lexists() says no after any error. The old file would then be replaced without being kept."""
+    pc, usb, job, archive = pair
+    write(pc, "a", "old", 1_000_000_000)
+    job.run()
+    write(pc, "a", "new", 1_500_000_000)
+    real, looks = os.lstat, []
+
+    def lstat(path, *args, **more):
+        if str(path) == str(usb / "a"):
+            looks.append(path)
+            if len(looks) == fails:
+                raise OSError(errno.EBUSY, "Device or resource busy")
+        return real(path, *args, **more)
+    monkeypatch.setattr(os, "lstat", lstat)
+    for fails in range(1, 20):
+        looks.clear()
+        job.run()
+        kept = list(archive.rglob("a")) if archive.exists() else []
+        assert "old" in [path.read_text() for path in (usb / "a", *kept)], fails
+        if len(looks) < fails:
+            break
+        job.run()
+        shutil.rmtree(archive, ignore_errors=True), write(usb, "a", "old", 1_000_000_000), write(pc, "a", "old", 1_000_000_000)
+        job.run(), write(pc, "a", "new", 1_500_000_000)
+    assert 3 < fails < 19 and (usb / "a").read_text() == "new"
+
+
+@pytest.mark.parametrize("other_drive", [False, True])
+def test_the_old_file_comes_back_when_the_new_one_cannot_take_its_place(tmp_path, monkeypatch, other_drive):
+    """Such as on Windows, while a virus scanner holds the new copy."""
+    write(tmp_path, "pc/d/a", "old", 1_000_000_000), write(tmp_path, "usb/a", "new"), (tmp_path / "archive").mkdir()
+    real, held = fsops.rename, [True]
+
+    def rename(old, new):
+        if "tmp-" in old and new.endswith("a") and "archive" not in new and held.pop():
+            held.append(False)
+            raise OSError(errno.EBUSY, "in use")
+        if other_drive and ("archive" in old) != ("archive" in new):
+            raise OSError(errno.EXDEV, "another drive")
+        real(old, new)
+    monkeypatch.setattr(fsops, "rename", rename)
+    with pytest.raises(OSError, match="in use"):
+        fsops.put(str(tmp_path / "usb/a"), str(tmp_path / "pc"), "d/a", (str(tmp_path / "archive"), "run"))
+    assert tree(tmp_path) == {"pc/d/a": "old", "usb/a": "new"} and not os.listdir(tmp_path / "archive")
+    assert os.stat(tmp_path / "pc/d/a").st_mtime == 1_000_000_000
+
+
+@pytest.mark.parametrize("modern", [True, False])
+def test_a_rename_never_replaces_a_file(tmp_path, monkeypatch, modern):
+    write(tmp_path, "one", "1"), write(tmp_path, "two", "2")
+    if not modern:  # such as an NTFS drive on an older Ubuntu
+        class Old:
+            @staticmethod
+            def renameat2(*_):
+                ctypes.set_errno(errno.EINVAL)
+                return -1
+        monkeypatch.setattr(ctypes, "CDLL", lambda *_, **__: Old)
+    with pytest.raises(FileExistsError):
+        fsops.rename(str(tmp_path / "one"), str(tmp_path / "two"))
+    fsops.rename(str(tmp_path / "one"), str(tmp_path / "ünï"))
+    assert tree(tmp_path) == {"two": "2", "ünï": "1"}
+    with pytest.raises(FileNotFoundError):
+        fsops.rename(str(tmp_path / "one"), str(tmp_path / "three"))
+    write(tmp_path, "s/a", "new"), (tmp_path / "d").mkdir()
+    monkeypatch.setattr(fsops, "exists", lambda path: False)  # a program saves it right after the look
+    write(tmp_path, "d/a", "saved just now")
+    if modern:
+        with pytest.raises(fsops.FileProblem, match="changed meanwhile"):
+            fsops.put(str(tmp_path / "s/a"), str(tmp_path / "d"), "a")
+        assert tree(tmp_path / "d") == {"a": "saved just now"}
+
+
+def test_trial_files_that_stayed_are_deleted_next_time(tmp_path, monkeypatch):
+    unlink = os.unlink
+
+    def busy(path, *args, **more):
+        if "probe" in str(path):
+            raise PermissionError(errno.EACCES, "in use")
+        return unlink(path, *args, **more)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", busy)
+        fsops.traits(str(tmp_path))
+    assert any(fsops.PREFIX in name for name in os.listdir(tmp_path))
+    fsops.remove_stale_temps(str(tmp_path))
+    assert not os.listdir(tmp_path)
+    write(tmp_path, "card/a", "photo"), write(tmp_path, f"Imports/day/{fsops.PREFIX}tmp-1", "half")
+    assert importer.run(str(tmp_path / "card"), str(tmp_path / "Imports"), today="day").copied == 1
+    assert tree(tmp_path / "Imports") == {"day/a": "photo"}
 
 
 def test_names_are_saved_on_drives_without_a_log(tmp_path, monkeypatch):

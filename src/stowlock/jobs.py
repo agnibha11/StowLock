@@ -112,7 +112,7 @@ def _add(kind, name, volume, fields):
                "drive_label": volume.label, "computer": data["computer"],
                "folder": config.safe_name(name), "excludes": [], "last_ok": None, **fields}
         base, number = job["folder"], 2
-        while os.path.lexists(folder(job, volume.mount)):
+        while fsops.exists(folder(job, volume.mount)):
             job["folder"], number = f"{base} {number}", number + 1
         sync.mark(volume.mount, folder(job, volume.mount), job["id"])
         data["jobs"].append(job)

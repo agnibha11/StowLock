@@ -14,7 +14,9 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
     if "" in found.unreadable:
         raise OSError("the card could not be read: " + found.unreadable[""])
     known = {}
-    for rel, item in fsops.scan(destination, ()).files.items() if os.path.isdir(destination) else ():
+    if fsops.exists(destination):
+        fsops.remove_stale_temps(destination)
+    for rel, item in fsops.scan(destination, ()).files.items():
         _, _, inner = rel.partition("/")
         known.setdefault((inner, item.size), []).append(fsops.at(destination, rel))
     day = today or datetime.now().strftime("%Y-%m-%d")
@@ -35,16 +37,14 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
             if any(fsops.same_content(path, old) for old in known.get((rel, item.size), ())):
                 start(rel)
                 continue
+            place, (stem, ext), count = rel, os.path.splitext(rel), 2
+            while spelled(place) in names or fsops.exists(fsops.at(root, place)):
+                place, count = fsops.longer(stem, f" ({count}){ext}"), count + 1
         except (OSError, FileProblem) as error:
             fsops.stop_if_fatal(error, destination)
             start(rel)
             result.problems.append([rel, fsops.explain(error)])
             continue
-        place = rel
-        stem, ext = os.path.splitext(rel)
-        count = 2
-        while spelled(place) in names or os.path.lexists(fsops.at(root, place)):
-            place, count = fsops.longer(stem, f" ({count}){ext}"), count + 1
         names[spelled(place)] = rel
         todo.append(fsops.Copy(place, path, item, None))
     for file, copied, _, error in fsops.put_all(todo, root, start=lambda file: start(names[spelled(file.rel)])):
