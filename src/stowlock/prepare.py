@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 
+from . import drives
 from .drives import DriveError
 from .system import WINDOWS
 
@@ -35,6 +36,14 @@ def _disks(path, interface, method, *arguments, run=subprocess.run):
         raise DriveError((done.stderr.strip().splitlines() or ["no reason was given"])[-1])
 
 
+def _same(path, device):
+    """Make sure that a path has not gone to another drive, after the erased one was pulled out."""
+    if "serial" in device:
+        now, known = drives._lsblk(path)[0], ("vendor", "model", "serial")
+        if [now.get(k) for k in known] != [device.get(k) for k in known]:
+            raise DriveError("another drive is connected in its place")
+
+
 def make_ready(path, device, label, tries=10, run=subprocess.run):
     check(label)
     for left in reversed(range(tries)):  # the drive may still be settling after the erase
@@ -44,6 +53,7 @@ def make_ready(path, device, label, tries=10, run=subprocess.run):
                 volumes.same(device)
                 volumes.format_disk(device["number"], label, run)
             else:
+                _same(path, device)
                 _disks(path, "Block", "Format", "sa{sv}", "gpt", 0, run=run)
                 _disks(path, "PartitionTable", "CreatePartitionAndFormat", "ttssa{sv}sa{sv}", ALIGN, 0, "", "", 0,
                        "exfat", 1, "label", "s", label, run=run)

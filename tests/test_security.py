@@ -503,7 +503,9 @@ def test_erase_with_the_label_code():
 
 def test_switching_from_toolkit_resets_once_and_leaves_the_drive_ready(monkeypatch):
     fake, ran = FakeOpal(), []
-    device = {"vendor": "Seagate ", "model": "One Touch w/PW", "mountpoints": [None]}
+    device = {"vendor": "Seagate ", "model": "One Touch w/PW", "mountpoints": [None], "serial": "NABC1234"}
+    there = dict(device)
+    monkeypatch.setattr(security.prepare.drives, "_lsblk", lambda path: [there])
     OpalDrive(fake).enable("set elsewhere")
     monkeypatch.setattr(security.prepare.time, "sleep", lambda _: None)
     monkeypatch.setattr(security.prepare.shutil, "which", lambda tool, path=None: "/usr/bin/" + tool)
@@ -525,6 +527,11 @@ def test_switching_from_toolkit_resets_once_and_leaves_the_drive_ready(monkeypat
         with pytest.raises((SecurityError, security.drives.DriveError)):
             reset(**bad)
         assert fake.data and fake.active and not ran, bad
+    there["serial"] = "NXYZ9876"  # pulled out after the reset, and another one got its name
+    with pytest.raises(security.drives.DriveError, match="another drive is connected"):
+        reset()
+    assert fake.data is None and not ran, "the other drive keeps its files"
+    there.update(device)
     info = reset()
     assert fake.data is None and not info["locking_enabled"] and not info["replug_hint"]
     assert [c[1] for c in ran] == ["Format", "Format", "CreatePartitionAndFormat"]  # tried again while it was busy
