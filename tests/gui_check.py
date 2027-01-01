@@ -198,6 +198,14 @@ def script():
             lines, length, dialog().get_width(), dialog().get_height())
         press("OK", dialog())
         yield 300
+    bar = ProgressWindow("x" * 120, "y" * 120, transient_for=window)
+    bar.present()
+    bar.update({"phase": "done", "ok": False, "text": "z" * 600})
+    yield 400
+    shoot("4-message-progress")
+    assert 300 < bar.get_width() < 600 > bar.get_height(), (bar.get_width(), bar.get_height())
+    bar.close()
+    yield 300
     press("Health")
     yield 400
     shoot("5-health")
