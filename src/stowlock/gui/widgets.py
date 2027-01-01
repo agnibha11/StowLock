@@ -1,7 +1,6 @@
 """Small widgets that exist in newer libadwaita but not in Ubuntu 22.04's."""
 import math
 import os
-import re
 import sys
 
 import gi
@@ -10,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
-from ..system import WINDOWS  # noqa: E402
+from ..system import WINDOWS, clean  # noqa: E402
 
 THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
           "light": ("Light", Adw.ColorScheme.FORCE_LIGHT),
@@ -188,12 +187,6 @@ class Smooth:
             self.move.set_value_from(self.bar.get_fraction())
             self.move.set_value_to(share)
             self.move.play()
-
-
-def clean(text):
-    """File names can hold bytes that are not text; GTK only accepts valid text. Some hidden characters
-    turn the letters after them around, so that a program could look like a picture."""
-    return re.sub("[\0\u202a-\u202e\u2066-\u2069]", "?", str(text).encode(errors="replace").decode())
 
 
 def name_for_screen_readers(widget, text):

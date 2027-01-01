@@ -4,6 +4,7 @@ The unprivileged app calls request(), which starts the helper as root through
 pkexec. The helper validates everything again in perform().
 """
 import contextlib
+import errno
 import json
 import os
 import re
@@ -73,7 +74,7 @@ def refuse_other_brands(device):
                             "damage drives it was not made for. See the list of supported drives in the README")
 
 
-def _hold(action, device, look):
+def _hold(action, path, device, look):
     """Nothing may use a drive's files while its lock changes."""
     if action not in NEEDS_UNMOUNT:
         return contextlib.nullcontext()
@@ -84,16 +85,44 @@ def _hold(action, device, look):
             drives.unmount(part["path"], folder)
     if any(drives._mounts(part) for part in drives._walk(look())):
         raise SecurityError("unmount the drive first")
-    return contextlib.nullcontext()
+    return _alone(path)
 
 
-def _look_again(path, transport):
+@contextlib.contextmanager
+def _alone(path, tries=10):
+    """Reserve the drive, so that nothing opens its files again meanwhile. An opened container on it also counts."""
+    number = None
+    for left in reversed(range(tries)):
+        try:
+            number = os.open(path, os.O_RDONLY | os.O_EXCL | os.O_NONBLOCK | os.O_CLOEXEC)
+            break
+        except FileNotFoundError:
+            break  # it is gone, which the transport says
+        except OSError as error:
+            if error.errno != errno.EBUSY:
+                raise
+            if not left:
+                raise SecurityError("something is still using this drive, such as an encrypted folder that is "
+                                    "open. Close it, then try again") from None
+            time.sleep(0.2)
+    try:
+        yield
+    finally:
+        if number is not None:
+            os.close(number)
+
+
+def _look_again(path):
     """Show the partitions that are readable now. False when the drive must be plugged in again."""
     try:
         if WINDOWS:
             volumes.refresh(path)
-        else:
-            fcntl.ioctl(transport.fd, BLKRRPART)
+            return True
+        number = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            fcntl.ioctl(number, BLKRRPART)
+        finally:
+            os.close(number)
         return True
     except OSError:
         return False
@@ -121,8 +150,10 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
             raise SecurityError("erasing was not confirmed")
         if request.get("label"):
             prepare.check(request["label"])  # before anything is lost
-    with _hold(action, device, lambda: check(path)):
+    with _hold(action, path, device, lambda: check(path)):
         info = _carry_out(action, request, path, model, open_transport)
+    if info.get("replug_hint") and not WINDOWS:  # not while the drive is reserved
+        info["replug_hint"] = not _look_again(path)
     if action == "erase" and request.get("label"):
         prepare.make_ready(path, device, request["label"])
         info["replug_hint"] = False
@@ -160,7 +191,7 @@ def _carry_out(action, request, path, model, open_transport):
         info = {**drive.info, "model": model, "tested": model in TESTED_MODELS,
                 "wrapping": getattr(transport, "mode", None)}
         if action in ("unlock", "recover", "erase") and (hasattr(transport, "fd") or hasattr(transport, "device")):
-            info["replug_hint"] = not _look_again(path, transport)
+            info["replug_hint"] = not WINDOWS or not _look_again(path)
         return info
     finally:
         transport.close()

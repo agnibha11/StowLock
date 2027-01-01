@@ -1319,6 +1319,8 @@ def test_a_rename_never_replaces_a_file(tmp_path, monkeypatch, modern):
         with pytest.raises(fsops.FileProblem, match="changed meanwhile"):
             fsops.put(str(tmp_path / "s/a"), str(tmp_path / "d"), "a")
         assert tree(tmp_path / "d") == {"a": "saved just now"}
+        found = list(fsops.put_all([fsops.Copy("a", str(tmp_path / "s/a"), fsops.entry(str(tmp_path / "s/a")), None)], str(tmp_path / "d")))
+        assert "changed meanwhile" in str(found[0][-1]) and tree(tmp_path / "d") == {"a": "saved just now"}
 
 
 def test_trial_files_that_stayed_are_deleted_next_time(tmp_path, monkeypatch):

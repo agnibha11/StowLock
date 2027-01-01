@@ -1,5 +1,6 @@
 """The small differences between Ubuntu and Windows that several parts share."""
 import os
+import re
 import sys
 import time
 
@@ -77,6 +78,12 @@ def short(path):
     if path.startswith("\\\\?\\UNC\\"):
         return "\\\\" + path[8:]
     return path[4:] if path.startswith("\\\\?\\") else path
+
+
+def clean(text):
+    """File names can hold bytes that are not text; windows and notifications only accept valid text. Some hidden
+    characters turn the letters after them around, so that a program could look like a picture."""
+    return re.sub("[\0\u202a-\u202e\u2066-\u2069]", "?", str(text).encode(errors="replace").decode())
 
 
 def inside(path, folder):

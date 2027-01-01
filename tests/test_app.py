@@ -887,3 +887,19 @@ def test_eject_names_the_program_in_the_way(tmp_path, monkeypatch):
     said[0] = "no such drive"
     with pytest.raises(drives.DriveError, match="^no such drive$"):
         drives.eject(drive)
+
+
+def test_a_notification_about_a_name_that_is_not_text_still_appears(monkeypatch):
+    shown = []
+    monkeypatch.setattr(daemon, "WINDOWS", False)
+    monkeypatch.setattr(daemon.shutil, "which", lambda name: name)
+    monkeypatch.setattr(daemon.subprocess, "run", lambda args, **_: shown.append(args[-2:]))
+    daemon.notify("Docs\0 did not finish", "a<b>: caf\udce9 \u202egnp.exe")
+    assert shown == [["Docs? did not finish", "a&lt;b&gt;: caf? ?gnp.exe"]]
+    " ".join(shown[0]).encode()
+    if os.name == "nt":
+        from stowlock.windows import service
+        monkeypatch.undo()
+        monkeypatch.setattr(service, "notify", lambda *args: shown.append(args))
+        daemon.notify("x", "\ud800")
+        assert shown[-1] == ("x", "?")

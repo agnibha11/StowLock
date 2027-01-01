@@ -740,6 +740,8 @@ def _put_group(group, root, moved, start):
                 patient(rename, temp, target)
                 del temps[file]
                 found.append((file, copied, entry(target), None))
+            except FileExistsError:
+                found.append((file, None, None, FileProblem(CHANGED)))
             except (OSError, FileProblem) as error:
                 stop_if_fatal(error, root)
                 found.append((file, None, None, error))

@@ -150,7 +150,7 @@ class Popup:
             pass  # closed by the user, or too slow to keep up
 
     def finish(self, ok, text):
-        self._send({"phase": "done", "ok": ok, "text": text[:1000]})
+        self._send({"phase": "done", "ok": ok, "text": text[:600]})
         self.close()
 
     def close(self):

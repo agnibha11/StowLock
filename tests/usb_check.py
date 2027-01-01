@@ -294,6 +294,20 @@ def life():
     print("  needs to be plugged in again:", info.get("replug_hint"))
     check("the files are back, and the same", same_files())
 
+    if not WINDOWS:  # Windows closes what is open; on Ubuntu an encrypted container could be
+        part, kept = volume(), None
+        try:
+            drives.unmount(part.path, part.mount)
+            kept = subprocess.Popen(["sudo", sys.executable, "-c", "import os, sys; os.open(sys.argv[1], os.O_EXCL);"
+                                     "print(flush=True); sys.stdin.read()", part.path],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            kept.stdout.readline()
+            check("nothing is locked while something still uses the drive", refused(
+                "something is still using this drive", "lock", password=PASSWORD) is True and reads())
+        finally:
+            kept and kept.communicate()
+        check("the files open again", same_files())
+
     print("Locking by hand")
     ask("lock", password=PASSWORD)
     check("locked at once", not reads())

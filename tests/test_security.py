@@ -1,4 +1,5 @@
 import copy
+import errno
 import io
 import json
 import os
@@ -721,6 +722,40 @@ def test_files_are_closed_only_after_every_check(monkeypatch):
     monkeypatch.setattr(drives, "_udisks", lambda *_: None)
     with pytest.raises(SecurityError, match="unmount the drive first"):  # the desktop was quick to open it again
         ask()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks each volume instead")
+def test_a_drive_is_reserved_while_its_lock_changes(monkeypatch):
+    fake, real, close, busy, held = FakeOpal(), os.open, os.close, [0], set()
+    OpalDrive(fake).enable("seven green boats")
+    device = {"path": "/dev/sdx", "vendor": "Seagate", "model": "One Touch w/PW", "mountpoints": [None]}
+
+    def opened(path, flags, *more, **how):
+        if path != "/dev/sdx":
+            return real(path, flags, *more, **how)
+        assert flags & os.O_EXCL
+        if busy[0]:
+            busy[0] -= 1
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        held.add(real(os.devnull, os.O_RDONLY))
+        return max(held)
+    monkeypatch.setattr(os, "open", opened)
+    monkeypatch.setattr(os, "close", lambda number: (held.discard(number), close(number)))
+    monkeypatch.setattr(security.time, "sleep", lambda _: None)
+
+    def transport(path):
+        assert held or action == "unlock"
+        return fake
+    for action, tries in ("lock", 0), ("unlock", 99), ("lock", 9), ("unlock", 99):
+        busy[0] = tries
+        security.perform({"action": action, "device": "/dev/sdx", "password": "seven green boats"},
+                         transport, lambda _: device)
+        assert not held
+    busy[0], action = 99, "lock"
+    with pytest.raises(SecurityError, match="still using this drive"):
+        security.perform({"action": "lock", "device": "/dev/sdx", "password": "seven green boats"},
+                         transport, lambda _: device)
+    assert fake.readable, "nothing was sent to the drive"
 
 
 @pytest.mark.parametrize("path", ["/dev/nvme0n1", "/dev/sda1", "/dev/../dev/sda", "sda", None,

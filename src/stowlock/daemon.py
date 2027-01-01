@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from . import config, drives, fsops, jobs, security, sync
 from .popup import Popup, files, open_window, result_text
-from .system import WINDOWS
+from .system import WINDOWS, clean
 
 if WINDOWS:
     from .windows import service as own
@@ -24,6 +24,7 @@ BLANK = 4              # looks at a new drive before it counts as locked
 
 
 def notify(title, text):
+    title, text = clean(title), clean(text)  # Ubuntu would show nothing at all
     if WINDOWS:
         own.notify(title, text)
         return
