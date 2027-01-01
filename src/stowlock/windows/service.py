@@ -189,6 +189,11 @@ def notify(title, text, seconds=12, clicked=None):
     return shown.wait(3)
 
 
+def _first(text, room):
+    """The start of a text. Windows counts many signs as two, such as 😀, and takes no longer one at all."""
+    return text.encode("utf-16-le", "surrogatepass")[:room * 2].decode("utf-16-le", "ignore")
+
+
 def _notice(title, text, seconds, clicked, shown):
     user32, shell32 = ctypes.WinDLL("user32"), ctypes.WinDLL("shell32")
     user32.DefWindowProcW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
@@ -213,7 +218,7 @@ def _notice(title, text, seconds, clicked, shown):
     window = user32.CreateWindowExW(0, name, "StowLock", 0, 0, 0, 0, 0, None, None, instance, None)
     icon = shell32.ExtractIconW(instance, sys.executable, 0) or user32.LoadIconW(None, 32512)
     notice = _Notice(ctypes.sizeof(_Notice), window, 1, 0x1 | 0x2 | 0x4 | 0x10, CALLBACK, icon, "StowLock", 0, 0,
-                     text[:255], 0, title[:63], 0)
+                     _first(text, 255), 0, _first(title, 63), 0)
     if shell32.Shell_NotifyIconW(0, ctypes.byref(notice)):
         shown.set()
     message, end = w.MSG(), time.monotonic() + seconds

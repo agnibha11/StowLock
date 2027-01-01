@@ -190,6 +190,14 @@ def script():
         yield 600
         assert len(window.pages) == 1
     assert jobs.get("My backup")["keep"] == 7
+    for lines, length in ((30, 250), (30, 30), (1, 250)):  # the button to close a message stays on the screen
+        window.tell("Not handled", "\n".join("x" * length + f"{n}: another program is using this file" for n in range(lines)))
+        yield 400
+        shoot(f"4-message-{lines}-{length}")
+        assert 200 < dialog().get_height() < 600 and 300 < dialog().get_width() < 600, (
+            lines, length, dialog().get_width(), dialog().get_height())
+        press("OK", dialog())
+        yield 300
     press("Health")
     yield 400
     shoot("5-health")

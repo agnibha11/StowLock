@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 from ..system import WINDOWS, clean  # noqa: E402
 
@@ -277,10 +277,14 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24,
                   margin_bottom=24, margin_start=24, margin_end=24, css_classes=["rise"])
     for words, style in ((title, "title-3"), (text, None)):
-        label = Gtk.Label(label=clean(words), wrap=True, max_width_chars=44, selectable=not style,
-                          justify=Gtk.Justification.CENTER, focusable=False)
+        label = Gtk.Label(label=clean(words), wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44,
+                          selectable=not style, justify=Gtk.Justification.CENTER, focusable=False)
+        label.set_attributes(Pango.AttrList.from_string("0 -1 insert-hyphens false"))  # they would look like a part of a name
         if style:
             label.add_css_class(style)
+        elif sum(1 + len(line) // 44 for line in words.splitlines()) > 16:  # the buttons must stay on the screen
+            label = Gtk.ScrolledWindow(child=label, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                       propagate_natural_width=True, min_content_height=340)
         box.append(label)
     if extra:
         box.append(extra)

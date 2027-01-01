@@ -603,6 +603,7 @@ def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch
     log = tmp_path / "s/stowlock/background.log"
     assert log.read_text() == "", log.read_text()
     assert service.notify("Backup complete", "3 files copied", seconds=1)
+    assert service.notify("a" + "😀" * 63, "a" + "😀" * 255, seconds=1), "such as a job with a long name"
 
 
 WINDOW = """
