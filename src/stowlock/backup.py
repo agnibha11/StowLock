@@ -344,7 +344,7 @@ class BackupSet:
         if only and not chosen:
             raise ValueError("nothing in that version matches: " + ", ".join(only))
         result, checked = Result(), set()
-        for number, (rel, (kept, size, date, link, _, mode)) in enumerate(sorted(chosen.items()), 1):
+        for number, (rel, (kept, size, date, link, exact, mode)) in enumerate(sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
             label, _, inner = rel.partition("/")
@@ -377,6 +377,7 @@ class BackupSet:
                         fsops.moved_clock(found.mtime_ns, date):
                     result.problems.append([rel, "the stored copy has another date than the backup list says, so it "
                                             "may be from another version"])
+                    exact = None
                 destination = fsops.at(root, place)
                 if fsops.exists(destination):
                     if fsops.same_content(stored, destination):
@@ -389,7 +390,9 @@ class BackupSet:
                     # The list could ask for a program with its owner's rights, and one from Windows
                     # lets everyone change every file.
                     fsops.put(stored, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
-                              mode=None if mode is None else mode & 0o775)
+                              mode=None if mode is None else mode & 0o775,
+                              # The drive may only know it to two seconds. 0 is for a file that changed meanwhile.
+                              date=exact if exact and abs(exact) < 1 << 63 else None)
                 finally:  # it is back in its place if the stored copy could not be
                     result.conflicts += [system.short(path) for path in kept if fsops.exists(path)]
                 result.copied += 1

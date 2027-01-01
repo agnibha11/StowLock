@@ -493,7 +493,7 @@ def _holds_less(folder):
     return _kind(folder) in ("vfat", "msdos")
 
 
-def _write_temp(source, folder, mode=None, moved=None, later=None):
+def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
     """Copy source next to its destination. Returns (temp path, source Entry).
 
     later is a list that gets the open file, for a caller that has it on the drive with _settle().
@@ -534,7 +534,7 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
                 os.fsync(writer.fileno())
             elif not WINDOWS:
                 kept = os.dup(writer.fileno())
-        set_date(temp, before.mtime_ns)
+        set_date(temp, before.mtime_ns if date is None else date)
         if WINDOWS and later is not None:  # opened again, as it dates a file anew when what wrote to it is closed
             kept = patient(os.open, temp, os.O_RDWR | os.O_BINARY)  # as text, it would cut off a last byte of 26
         if entry(source) != before:
@@ -623,21 +623,21 @@ def _put_back(old, target, archive):
         pass  # it stays in the archive, and the next run copies the new file again
 
 
-def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
+def put(source, root, rel, archive=None, expect=..., mode=None, moved=None, date=None):
     """Copy source to root/rel, archiving what was there. root must exist: if it is on a
     drive that was unplugged, it must not appear again on the computer.
 
     expect is the Entry (or None) the caller saw at the destination. If it has
     changed since, nothing is touched. archive can also be a function that renames what was there
-    and returns where it is now. mode overrides the source permissions.
-    moved is called with the size of each piece copied.
+    and returns where it is now. mode overrides the source permissions,
+    and date when it was last changed. moved is called with the size of each piece copied.
     Returns (source Entry, destination Entry).
     """
     make_parent(root, rel)
     target = at(root, rel)
     if WINDOWS and exists(target):
         patient(_check_free, target)
-    temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)
+    temp, copied = _write_temp(source, os.path.dirname(target), mode, moved, date=date)
     old = None
     try:
         if expect is not ... and entry(target) != expect:

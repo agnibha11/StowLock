@@ -1865,6 +1865,35 @@ def test_dates_that_the_drive_cannot_hold(tmp_path, monkeypatch, pair):
     assert int((b / "usual").stat().st_mtime) == 1_500_000_000
 
 
+def test_restored_files_get_their_exact_date_back(tmp_path, monkeypatch):
+    """FAT and exFAT round it up to two seconds, and FAT moves it with the clock."""
+    src, drive, real = tmp_path / "s", tmp_path / "d", fsops.set_date
+    put_in(src, {"a": "1", "b": "2", "c": "3", "d": "4"})
+    dates = {"a": 1_798_806_508_310_580_400, "b": 1_700_000_001 * 10**9, "c": -5_000_000_000, "d": 1_600_000_000 * 10**9}
+    for name, date in dates.items():
+        real(str(src / name), date)
+    step = 2 * 10**9
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "set_date", lambda path, date: real(path, -(-date // step) * step))
+        store = BackupSet(str(drive))
+        run, _ = store.run([str(src)])
+    assert (drive / "current/s/a").stat().st_mtime_ns == 1_798_806_510 * 10**9
+    real(str(drive / "current/s/b"), (1_700_000_002 + 5 * 3600 + 1800) * 10**9)  # the clock is now in another zone
+    real(str(drive / "current/s/d"), 1_500_000_000 * 10**9)  # not the copy that the list means
+
+    def restored(**forged):
+        list_ = store.manifest(run)
+        for name, date in forged.items():
+            list_["files"]["s/" + name][3] = date
+        store._save_manifest(run, list_)
+        shutil.rmtree(tmp_path / "out", ignore_errors=True)
+        result = store.restore(run, target=str(tmp_path / "out"))[1]
+        assert result.copied == 4 and [p[0] for p in result.problems] == ["s/d"]
+        return {name: (tmp_path / "out/s" / name).stat().st_mtime_ns for name in dates}
+    assert restored() == {**dates, "d": 1_500_000_000 * 10**9}
+    assert restored(a=1 << 70, b=0, c=None)["a"] == 1_798_806_510 * 10**9
+
+
 @ubuntu
 def test_a_file_too_large_for_fat32_is_not_even_begun(tmp_path, monkeypatch):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
