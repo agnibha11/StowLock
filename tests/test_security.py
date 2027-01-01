@@ -394,6 +394,28 @@ def test_drive_health(monkeypatch):
     assert health.read("/dev/sdx", run)["state"] == "good" and len(asked) == 2 and asked[1][-1] == "/dev/sdx"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="only Linux has this limit")
+def test_seagate_health_on_linux_says_who_is_in_the_way(monkeypatch, tmp_path):
+    monkeypatch.setattr(health, "WINDOWS", False)
+    monkeypatch.setattr(health, "TOOL", os.devnull)
+    silent = lambda *a, **k: subprocess.CompletedProcess(a, 2, "{}", "")
+    for vendor, driver, blocked in (("0bc2", "uas", True), ("0bc2", "usb-storage", False), ("1058", "uas", False)):
+        usb = tmp_path / vendor / driver / "4-1"
+        disk = usb / "4-1:1.0" / "host0" / "disk"
+        disk.mkdir(parents=True)
+        (usb / "idVendor").write_text(vendor + "\n")
+        (usb / "4-1:1.0" / "driver").symlink_to(tmp_path / driver)
+        (usb / "driver").symlink_to(tmp_path / "usb")
+        block = tmp_path / "block" / (vendor + driver)
+        block.mkdir(parents=True)
+        (block / "device").symlink_to(disk)
+        monkeypatch.setattr(health, "BLOCK", str(tmp_path / "block"))
+        found = health.read("/dev/" + vendor + driver, silent)
+        assert found["state"] == "unknown" and found.get("blocked", False) is blocked
+        assert ("Linux cannot read" in health.describe(found)[0]) is blocked
+    assert health.read("/dev/gone", silent)["state"] == "unknown"
+
+
 def test_recovery_codes_catch_typing_mistakes():
     code = recovery.new()
     raw = recovery.parse(code)

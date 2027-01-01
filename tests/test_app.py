@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import sys
 from datetime import datetime, timedelta
 
@@ -209,7 +210,7 @@ def test_pulled_out_during_a_backup(pc, monkeypatch):
     assert len(set(tried)) < 8, "it stops at once instead of failing for every file"
     assert config.history()[0]["error"] == "the drive was unplugged" and not usb.exists()
     (home / "away").rename(usb)
-    assert jobs.run("B").copied == 26
+    assert 26 <= jobs.run("B").copied <= 30  # a group of small files that was cut off starts again
     item, = jobs.backup_sets()
     assert jobs.restore(item, target=str(home / "out")).copied == 30
 
@@ -699,3 +700,29 @@ def test_old_lsblk_without_mountpoints_column():
     assert drives._mounts({"mountpoint": "/media/x"}) == ["/media/x"]
     assert drives._mounts({"mountpoint": None}) == []
     assert drives.is_system({"mountpoint": None, "children": [{"mountpoint": "/boot/efi"}]})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not say which program it is")
+def test_eject_names_the_program_in_the_way(tmp_path, monkeypatch):
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    (tmp_path / "usb 2").mkdir()
+    volume = drives.Volume("/dev/sdx1", "1-2", "One", "exfat", 1, 1, str(usb))
+    drive = drives.Drive("/dev/sdx", "One Touch", "1", 1, True, [volume])
+    said = ["Error unmounting /dev/sdx1: GDBus.Error:org.freedesktop.UDisks2.Error.DeviceBusy: target is busy"]
+    monkeypatch.setattr(drives.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", said[0]))
+    with open(tmp_path / "usb 2" / "film", "w"), pytest.raises(drives.DriveError) as found:
+        drives.eject(drive)
+    assert str(found.value) == "Another program is using the drive. Close it, then try again"
+    with open(f"/proc/{os.getpid()}/comm") as file:
+        me = file.read().strip()
+    with open(usb / "film", "w"), pytest.raises(drives.DriveError) as found:
+        drives.eject(drive)
+    assert str(found.value) == f"{me} is using the drive. Close it, then try again"
+    for programs, text in (({"nautilus"}, "Files is using"), ({"vlc", "nautilus"}, "Files and vlc are using"),
+                           ({"bash", "zsh", "vlc", "gimp"}, "A terminal, gimp and vlc are using"),
+                           ({"stowlock"}, "StowLock is still copying"), ({"stowlock", "vlc"}, "vlc is using")):
+        assert drives._busy(programs).startswith(text)
+    said[0] = "no such drive"
+    with pytest.raises(drives.DriveError, match="^no such drive$"):
+        drives.eject(drive)

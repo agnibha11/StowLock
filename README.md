@@ -311,6 +311,10 @@ The newest 30. Change this when you edit the plan, or with `--keep`. Use 0 to ke
 **What happens if a file changes in both places?**
 Sync keeps both copies.
 
+**Why is there no health report for my Seagate drive on Ubuntu?**
+Linux does not let programs read the health of Seagate USB drives. StowLock still warns when the drive is full or
+read-only.
+
 **What is not supported?**
 RAID setup, LED colours and macOS. Empty folders are not copied. On Windows, files that are only in OneDrive's
 cloud are skipped and listed until you open them once. On exFAT, NTFS and FAT32, two names

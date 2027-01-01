@@ -165,7 +165,43 @@ def mount(volume):
 def unmount(drive):
     for volume in drive.volumes:
         if volume.mount:
-            _udisks("unmount", "-b", volume.path)
+            try:
+                _udisks("unmount", "-b", volume.path)
+            except DriveError as error:
+                if "busy" not in str(error).lower():
+                    raise
+                raise DriveError(_busy(_programs(volume.mount))) from None
+
+
+def _programs(folder):
+    """Names of this user's programs that have something open in folder."""
+    found = set()
+    for number in filter(str.isdigit, os.listdir("/proc")):
+        base = f"/proc/{number}"
+        try:
+            opened = [f"{base}/cwd", *(f"{base}/fd/{n}" for n in os.listdir(f"{base}/fd"))]
+        except OSError:
+            continue  # ended, or belongs to someone else
+        for link in opened:
+            try:
+                if os.path.commonpath([folder, os.readlink(link)]) == folder:
+                    with open(f"{base}/comm") as file:
+                        found.add(file.read().strip())
+                    break
+            except (OSError, ValueError):
+                continue  # closed meanwhile, or not a file
+    return found
+
+
+def _busy(programs):
+    names = sorted({{"nautilus": "Files", "stowlock": "StowLock", **dict.fromkeys(
+        ("bash", "zsh", "fish", "sh"), "a terminal")}.get(p, p) for p in programs}, key=str.casefold)
+    if names == ["StowLock"]:
+        return "StowLock is still copying files. Try again when it is finished"
+    names = [n for n in names if n != "StowLock"] or ["another program"]
+    text = " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+    text = text[0].upper() + text[1:] if text.startswith("a") else text
+    return text + (" are using the drive. Close them" if names[1:] else " is using the drive. Close it") + ", then try again"
 
 
 def eject(drive):

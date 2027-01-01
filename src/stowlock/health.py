@@ -6,6 +6,7 @@ import subprocess
 from .system import WINDOWS
 
 TOOL = "/usr/sbin/smartctl"
+BLOCK = "/sys/block"
 # Sector counts that stay at zero on a sound drive.
 BAD_SECTORS = {5: "replaced", 197: "waiting to be replaced", 198: "unreadable"}
 
@@ -22,6 +23,20 @@ def assess(data):
     return {"state": state, "notes": notes,
             "temperature": (data.get("temperature") or {}).get("current"),
             "hours": (data.get("power_on_time") or {}).get("hours")}
+
+
+def blocked(path):
+    """True for a Seagate USB drive on the kernel's uas driver, which refuses to pass the question on."""
+    folder = os.path.realpath(os.path.join(BLOCK, os.path.basename(path), "device"))
+    fast = False
+    while folder != os.path.dirname(folder):
+        fast = fast or os.path.basename(os.path.realpath(os.path.join(folder, "driver"))) == "uas"
+        try:
+            with open(os.path.join(folder, "idVendor")) as file:
+                return fast and file.read().strip() == "0bc2"
+        except OSError:
+            folder = os.path.dirname(folder)
+    return False
 
 
 def read(path, run=subprocess.run):
@@ -46,10 +61,14 @@ def read(path, run=subprocess.run):
             continue
         if found["state"] != "unknown":
             break
+    if found["state"] == "unknown" and blocked(path):
+        found["blocked"] = True
     return found
 
 
 def describe(found):
+    if found.get("blocked"):
+        return ["Health: Linux cannot read it from Seagate USB drives"]
     lines = [{"good": "Health: good",
               "warning": "Health: early signs of damage. Keep a second copy of your files",
               "failing": "Health: FAILING. Copy your files to another drive now",
