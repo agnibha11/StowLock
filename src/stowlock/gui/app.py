@@ -609,6 +609,8 @@ class SecurityPage(Page):
                 item = row(drive.name, "Sign-in opens in your browser", "dialog-password-symbolic")
                 item.add_suffix(button("Save", run=lambda d=drive: self.google_save(d)))
                 item.add_suffix(button("Forgot password?", run=lambda d=drive: self.google_recover(d)))
+                item.add_suffix(button(icon="user-trash-symbolic", tip=f"Delete the copy for {clean(drive.name)}",
+                                       style="flat", run=lambda d=drive: self.google_delete(d)))
                 group.add(item)
         for drive in found:
             group = self.group(f"Password of {clean(drive.name)}", "Your files stay when you set, change or remove it.")
@@ -743,6 +745,15 @@ class SecurityPage(Page):
                     "recover", drive, recovery_code=code, new_password=new))
         self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
                   "stay.", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
+
+    def google_delete(self, drive):
+        def go():
+            self.window.toast("Sign in to Google in your browser")
+            background(lambda: google.forget(drive.serial), lambda found, error: self.window.tell(
+                "That did not work" if error else "The copy is deleted" if found else "There was no copy for this drive",
+                said(error) if error else "The recovery code itself still opens the drive, so keep it."))
+        self.window.confirm("Delete the copy in your Google account?", "After this, only the recovery code you wrote "
+                            "down helps if you forget the password.", "Delete", go)
 
     def ask(self, action, drive, **extra):
         def done(info, error):

@@ -376,6 +376,18 @@ def script():
                 yield 200
             assert kept == [(recovery.parse(typed), psid, "x")], kept
             assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": strong}), asked
+            gui.google.forget = lambda serial: kept.append(serial) or len(kept) == 2
+            for answer, text in (("Cancel", None), ("Delete", "The copy is deleted"), ("Delete", "There was no copy")):
+                next(w for w in walk(page) if isinstance(w, Gtk.Button)
+                     and (w.get_tooltip_text() or "").startswith("Delete the copy")).emit("clicked")
+                yield 300
+                press(answer, dialog())
+                yield 400
+                if text:
+                    assert dialog().get_title().startswith(text), dialog().get_title()
+                    press("OK", dialog())
+                    yield 300
+            assert kept[1:] == ["x", "x"], kept
         window.pop()
     with open(docs + INNER + "/note.txt", "w") as f:
         f.write("second version")
