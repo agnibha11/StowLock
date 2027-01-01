@@ -193,7 +193,10 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     assert told[-1][0] == "Backup complete: B"
 
 
-def test_pulled_out_during_a_backup(pc, monkeypatch):
+@pytest.mark.parametrize("moment", (pytest.param(5, marks=pytest.mark.skipif(
+    os.name == "nt", reason="Windows does not rename a folder with open files")), 9))
+def test_pulled_out_during_a_backup(pc, monkeypatch, moment):
+    """In the middle of a group of files, and between two groups."""
     home, plugged = pc
     docs, usb = home / "home/Documents", home / "usb"
     for n in range(30):
@@ -202,15 +205,16 @@ def test_pulled_out_during_a_backup(pc, monkeypatch):
     tried = []
 
     def pull(state):
-        tried.append(state.get("name"))
-        if state.get("number") == 5 and usb.exists():
+        if not usb.exists():
+            tried.append(state.get("name"))
+        elif state.get("number") == moment:
             usb.rename(home / "away")
     with pytest.raises(OSError, match="the drive was unplugged"):
         jobs.run("B", meter=pull)
-    assert len(set(tried)) < 8, "it stops at once instead of failing for every file"
+    assert len(set(tried)) < 3, "it stops at once instead of failing for every file"
     assert config.history()[0]["error"] == "the drive was unplugged" and not usb.exists()
     (home / "away").rename(usb)
-    assert 26 <= jobs.run("B").copied <= 30  # a group of small files that was cut off starts again
+    assert jobs.run("B").copied == (30 if moment == 5 else 22)  # a group that was cut off starts again
     item, = jobs.backup_sets()
     assert jobs.restore(item, target=str(home / "out")).copied == 30
 

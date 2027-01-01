@@ -282,6 +282,13 @@ def _shared(number):
 
 def _settle(numbers):
     """Have these new files on the drive, if possible with one wait for all of them."""
+    if WINDOWS:
+        from .windows import api
+        for number in numbers[:-1]:
+            if not api.write_out(number):
+                os.fsync(number)
+        os.fsync(numbers[-1])  # this also empties the drive's own memory, for all of them
+        return
     whole = ctypes.c_int64(0), ctypes.c_int64(0)
     for how in (2, 7):  # start them all, so that the drive can order them, then wait for each and hear of its errors
         for number in numbers:
@@ -326,7 +333,7 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
     before = entry(source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
-    temp = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}")
+    temp, kept = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}"), None
     try:
         if before.link is not None:
             try:
@@ -355,15 +362,21 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
                 pass  # exFAT and NTFS have no Unix permissions
             if later is None:
                 os.fsync(writer.fileno())
-            else:
-                later.append(os.dup(writer.fileno()))
+            elif not WINDOWS:
+                kept = os.dup(writer.fileno())
         set_date(temp, before.mtime_ns)
+        if WINDOWS and later is not None:  # opened again, as it dates a file anew when what wrote to it is closed
+            kept = patient(os.open, temp, os.O_RDWR | os.O_BINARY)  # as text, it would cut off a last byte of 26
         if entry(source) != before:
             raise FileProblem("the file was changing while it was copied; it will be retried")
         if os.lstat(temp).st_size != before.size:
             raise FileProblem("the copy came out a different size")
+        if kept is not None:
+            later.append(kept)
         return temp, before
     except BaseException:
+        if kept is not None:
+            os.close(kept)  # Windows does not delete open files
         try:
             os.unlink(temp)
         except OSError:
@@ -455,7 +468,7 @@ def put_all(files, root, archive=None, moved=None, start=None):
     with a loose cable also gets on. start is called before each copy.
     """
     def light(file):
-        return not WINDOWS and file.expect is None and file.item.link is None and file.item.size <= SMALL
+        return file.expect is None and file.item.link is None and file.item.size <= SMALL
     group, size, part = [], 0, 32
     for file in filter(light, files):
         group.append(file)
@@ -495,6 +508,8 @@ def _put_group(group, root, moved, start):
                 break
         if numbers:
             _settle(numbers)
+        while numbers:
+            os.close(numbers.pop())  # Windows does not rename open files
         for file, (temp, copied) in list(temps.items()):
             target = at(root, file.rel)
             try:

@@ -412,6 +412,21 @@ def test_files_that_cannot_be_read_now(tmp_path):
 
 
 @windows
+def test_handing_files_to_the_drive_without_a_wait_for_each(disk, tmp_path):
+    from stowlock.windows import api
+    for place in (current(disk).volumes[0].mount, str(tmp_path)):  # exFAT and NTFS
+        path = os.path.join(place, "written.bin")
+        with open(path, "wb") as file:
+            file.write(bytes(3 << 20))
+            file.flush()
+            assert api.write_out(file.fileno())
+            fsops._settle([file.fileno()])
+        with open(path, "rb") as file:
+            assert not api.write_out(file.fileno()), "only a file that is open for writing"
+        os.unlink(path)
+
+
+@windows
 def test_dates_are_set_like_python_does_it(tmp_path):
     ours, usual = tmp_path / "ours é", tmp_path / "usual"
     for moment in (1_700_000_000_123_456_700, 315_532_800_000_000_000, 4_000_000_000_999_999_900):

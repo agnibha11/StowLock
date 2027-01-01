@@ -78,6 +78,7 @@ if os.name == "nt":
         "CM_Register_Notification": (LONG, POINTER, POINTER, POINTER, POINTER),
         "CM_Unregister_Notification": (LONG, HANDLE),
     })
+    ntdll = _library("ntdll", {"NtFlushBuffersFileEx": (w.LONG, HANDLE, LONG, POINTER, LONG, POINTER)})
     # Without this, Windows itself shows a message about every empty card reader.
     kernel32.SetErrorMode(0x8001)
 
@@ -88,6 +89,13 @@ def set_date(path, changed):
     with Device(path, 0x100, share=7) as file:
         if not kernel32.SetFileTime(file.handle, None, ctypes.byref(ticks), ctypes.byref(ticks)):
             raise error()
+
+
+def write_out(number):
+    """Hand an open file to its drive, which may still keep it in its own memory. False if Windows cannot do that."""
+    import msvcrt
+    answer = (ctypes.c_size_t * 2)()
+    return ntdll.NtFlushBuffersFileEx(msvcrt.get_osfhandle(number), 2, None, 0, answer) == 0  # 2: no wait for that memory
 
 
 def error():

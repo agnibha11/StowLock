@@ -442,7 +442,6 @@ def test_probe_leaves_nothing_behind(tmp_path):
     assert os.listdir(tmp_path) == []
 
 
-@ubuntu
 def test_many_small_files_wait_for_the_drive_together(tmp_path, monkeypatch):
     """A hard drive takes a tenth of a second for every wait. No file may get its name before its content is safe."""
     src, usb, safe, waits, shared = tmp_path / "s", tmp_path / "usb", set(), [], [False]
@@ -454,7 +453,7 @@ def test_many_small_files_wait_for_the_drive_together(tmp_path, monkeypatch):
     def settle(files):
         before = len(waits)
         real(files)
-        assert len(waits) - before == (len(files) if shared[0] else 1)
+        assert len(waits) - before == (len(files) if shared[0] and os.name != "nt" else 1)
         safe.update(os.fstat(number).st_ino for number in files)
 
     def careful(source, target):
@@ -544,7 +543,6 @@ def test_a_loose_cable_still_gets_on(tmp_path, monkeypatch):
     assert tree(tmp_path / "d" / "current") == {f"s/{k}": v for k, v in tree(src).items()}
 
 
-@ubuntu
 def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     for n in range(9):
@@ -552,7 +550,7 @@ def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
     real = system.reading
 
     def reading(path):
-        if path.endswith("/4"):
+        if os.path.basename(path) == "4":
             raise PermissionError(errno.EACCES, "Permission denied")
         return real(path)
     monkeypatch.setattr(fsops, "reading", reading)
@@ -565,6 +563,72 @@ def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="full"):
         store.run([str(src)])
     assert not [n for _, _, names in os.walk(tmp_path / "d") for n in names if "tmp-" in n]
+
+
+def test_a_file_that_changes_while_it_is_copied_leaves_nothing_behind(tmp_path, monkeypatch):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for n in range(5):
+        write(src, f"{n}", f"text {n}")
+    real, reading, sources = fsops.set_date, fsops.reading, []
+
+    def free():  # the lowest number that no open file has
+        number = os.open(src / "0", os.O_RDONLY)
+        os.close(number)
+        return number
+
+    def set_date(path, changed):
+        real(path, changed)
+        if len(sources) == 3:
+            write(src, os.path.basename(sources[-1]), "a longer text")
+    monkeypatch.setattr(fsops, "set_date", set_date)
+    monkeypatch.setattr(fsops, "reading", lambda path: sources.append(path) or reading(path))
+    before = free()
+    _, result = store.run([str(src)])
+    assert result.copied == 4 and "changing while it was copied" in result.problems[0][1]
+    assert not [n for _, _, names in os.walk(tmp_path / "d") for n in names if "tmp-" in n]
+    assert free() == before, "every file was closed again"
+    monkeypatch.undo()
+    assert store.run([str(src)])[1].copied == 1
+
+
+def test_every_last_byte_survives(tmp_path):
+    """Windows cuts some bytes off the end of a file that is opened as text."""
+    src, usb = tmp_path / "s", tmp_path / "usb"
+    for folder in (src, usb):
+        folder.mkdir()
+    wanted = {f"{n}.bin": b"\r\n\x1a data" * (n % 3) + bytes([n]) for n in range(256)}
+    for name, data in wanted.items():
+        (src / name).write_bytes(data)
+    store = BackupSet(str(usb / "set"))
+    assert not store.run([str(src)])[1].problems
+    assert {p.name: p.read_bytes() for p in (usb / "set" / "current" / "s").iterdir()} == wanted
+    assert not store.restore(target=str(tmp_path / "out"))[1].problems
+    assert {p.name: p.read_bytes() for p in (tmp_path / "out" / "s").iterdir()} == wanted
+
+
+def test_dates_survive_every_way_of_copying(tmp_path, monkeypatch):
+    src, usb = tmp_path / "s", tmp_path / "usb"
+    usb.mkdir()
+    for n in range(20):
+        write(src, f"{n}", f"photo {n}" * n)  # one is empty
+        os.utime(src / f"{n}", (1_500_000_000 + n * 1000,) * 2)
+    dates = {n: int(os.stat(src / n).st_mtime) for n in os.listdir(src)}
+
+    def seen(folder):
+        return {n: int(os.stat(folder / n).st_mtime) for n in os.listdir(folder)}
+    for name, limit in (("together", fsops.SMALL), ("one by one", -1)):
+        monkeypatch.setattr(fsops, "SMALL", limit)
+        store = BackupSet(str(usb / name))
+        store.run([str(src)])
+        assert seen(usb / name / "current" / "s") == dates
+        store.restore(target=str(tmp_path / "back" / name))
+        assert seen(tmp_path / "back" / name / "s") == dates
+        importer.run(str(src), str(usb / ("Imports " + name)), today="day")
+        assert seen(usb / ("Imports " + name) / "day") == dates
+        place = usb / ("Sync " + name)
+        sync.mark(str(usb), str(place), "job")
+        sync.Syncer("job", str(src), str(place), str(usb / "Archive"), str(tmp_path / name)).run()
+        assert {n: d for n, d in seen(place).items() if n in dates} == dates
 
 
 # ---------- the cable pulled at every single step ----------
