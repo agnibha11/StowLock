@@ -1,0 +1,139 @@
+"""Background service: runs schedules, live syncs and automatic imports."""
+import os
+import shutil
+import signal
+import subprocess
+import time
+from datetime import datetime
+
+from . import config, drives, jobs, sync
+from .watch import Watcher
+
+FULL_CHECK = 15 * 60   # live syncs are also fully checked this often
+RETRY = 10 * 60        # wait after a failure
+SETTLE = 3             # seconds of quiet before a live sync starts
+
+
+def notify(title, text):
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "StowLock", "-i", "stowlock", title, text],
+                       capture_output=True, timeout=10)
+
+
+class Service:
+    def __init__(self, clock=time.monotonic, tell=notify):
+        self.clock, self.tell = clock, tell
+        self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
+        self.seen = set()
+        self.told = {}
+
+    def _run(self, key, name, action):
+        try:
+            result = action()
+        except jobs.Busy:
+            return False
+        except jobs.DriveAway:
+            return False
+        except sync.TooManyDeletions as error:
+            self._tell_once(key, f"{name} is paused", str(error))
+        except Exception as error:
+            self._tell_once(key, f"{name} did not finish", str(error))
+        else:
+            self.retry.pop(key, None)
+            self.told.pop(key, None)
+            return result
+        self.retry[key] = self.clock() + RETRY
+        return False
+
+    def _tell_once(self, key, title, text):
+        if self.told.get(key) != text:
+            self.told[key] = text
+            self.tell(title, text)
+
+    def _drop(self, key):
+        for watcher in self.watchers.pop(key, (None, ()))[1]:
+            watcher.close()
+        self.checked.pop(key, None)
+        self.dirty.pop(key, None)
+
+    def step(self, now=None):
+        now = now or datetime.now()
+        data, listing = config.load(), drives.volumes()
+        ready = {v.uuid: v for v in listing if v.mount and os.path.ismount(v.mount)}
+        active = set()
+        for job in data["jobs"]:
+            if job["drive"] not in ready:
+                continue
+            key = job["id"]
+            waiting = self.retry.get(key, 0) > self.clock()
+            if job["type"] == "backup":
+                if jobs.is_due(job, now) and not waiting:
+                    self._run(key, job["name"], lambda: jobs.run(key))
+            elif job["live"]:
+                active.add(key)
+                self._live(job, ready[job["drive"]].mount, waiting)
+        for key in set(self.watchers) - active:
+            self._drop(key)
+        for rule in data["imports"]:
+            card, drive = ready.get(rule["source"]), ready.get(rule["drive"])
+            if card and drive and card.uuid not in self.seen:
+                done = self._run("import", f"Import from {card.label}",
+                                 lambda: jobs.run_import(card, drive))
+                if done and done.copied:
+                    self.tell("Import finished", f"{done.copied} files copied from {card.label}")
+                if done is not False:
+                    self.seen.add(card.uuid)
+        self.seen &= set(ready)
+
+    def _live(self, job, mount, waiting):
+        key, now = job["id"], self.clock()
+        if key in self.watchers and self.watchers[key][0] != mount:
+            self._drop(key)
+        if key not in self.watchers:
+            paths = (job["path"], jobs.folder(job, mount))
+            self.watchers[key] = (mount, [Watcher(p) for p in paths if os.path.isdir(p)])
+            self.dirty[key] = now - SETTLE  # first run after the drive appears
+        if any([w.changed() for w in self.watchers[key][1]]):
+            self.dirty[key] = now
+        quiet = key in self.dirty and now - self.dirty[key] >= SETTLE
+        if (quiet or now - self.checked.get(key, now) >= FULL_CHECK) and not waiting:
+            self.dirty.pop(key, None)
+            self.checked[key] = now
+            self._run(key, job["name"], lambda: jobs.run(key, quiet=True))
+        self.checked.setdefault(key, now)
+
+    def close(self):
+        for key in list(self.watchers):
+            self._drop(key)
+
+
+def main():
+    stop = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.append(1))
+    service = Service()
+    print("StowLock service started", flush=True)
+    while not stop:
+        try:
+            service.step()
+        except Exception as error:  # keep serving other jobs; the journal has the reason
+            print(f"problem: {error}", flush=True)
+        for _ in range(4):
+            if not stop:
+                time.sleep(0.5)
+    service.close()
+
+
+def service_command(*args):
+    return subprocess.run(["systemctl", "--user", *args, "stowlock.service"],
+                          capture_output=True, text=True)
+
+
+def service_state():
+    return service_command("is-active").stdout.strip() or "unknown"
+
+
+def service_switch(on):
+    done = service_command(*(("enable", "--now") if on else ("disable", "--now")))
+    if done.returncode:
+        raise jobs.JobError("could not change the background service: " + done.stderr.strip())

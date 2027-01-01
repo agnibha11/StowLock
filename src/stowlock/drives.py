@@ -1,0 +1,139 @@
+"""Find external drives, and mount or eject them through udisks."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass, field
+
+COLUMNS = "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,VENDOR,MODEL,SERIAL,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS,FSAVAIL"
+
+
+class DriveError(Exception):
+    pass
+
+
+@dataclass
+class Volume:
+    path: str
+    uuid: str | None
+    label: str
+    fstype: str | None
+    size: int
+    free: int | None
+    mount: str | None
+
+
+@dataclass
+class Drive:
+    path: str
+    name: str
+    serial: str
+    size: int
+    usb: bool
+    volumes: list = field(default_factory=list)
+
+
+def _lsblk(*paths):
+    for columns in (COLUMNS, COLUMNS.replace("MOUNTPOINTS", "MOUNTPOINT")):  # Ubuntu 20.04
+        done = subprocess.run(["lsblk", "--json", "-b", "-o", columns, *paths],
+                              capture_output=True, text=True, timeout=20)
+        if not done.returncode:
+            break
+    if done.returncode:
+        raise DriveError("could not list drives: " + done.stderr.strip())
+    return json.loads(done.stdout)["blockdevices"]
+
+
+def _walk(device):
+    yield device
+    for child in device.get("children") or ():
+        yield from _walk(child)
+
+
+def _mounts(device):
+    return [m for m in device.get("mountpoints") or [device.get("mountpoint")] if m]
+
+
+def is_system(device):
+    """True when a disk holds the running system, swap or a home folder."""
+    for part in _walk(device):
+        for mount in _mounts(part):
+            if mount in ("/", "/home", "/usr", "/var", "[SWAP]") or mount.startswith(("/boot", "/snap")):
+                return True
+    return False
+
+
+def parse(devices, allow_loop=False):
+    drives = []
+    for device in devices:
+        loop = device["type"] == "loop"
+        if loop and not allow_loop or device["type"] not in ("disk", "loop"):
+            continue
+        usb = device.get("tran") == "usb"
+        if not (usb or loop or device.get("hotplug") or device.get("rm")) or is_system(device):
+            continue
+        name = " ".join((device.get(k) or "").strip() for k in ("vendor", "model")).strip()
+        drive = Drive(device["path"], name or "External drive", (device.get("serial") or "").strip(),
+                      device["size"] or 0, usb)
+        for part in _walk(device):
+            if not part.get("fstype") or part["fstype"] in ("swap", "squashfs", "crypto_LUKS"):
+                continue
+            mounts = _mounts(part)
+            free = part.get("fsavail")
+            drive.volumes.append(Volume(
+                part["path"], part.get("uuid"), part.get("label") or drive.name, part["fstype"],
+                part["size"] or 0, int(free) if free is not None else None,
+                mounts[0] if mounts else None))
+        if drive.size:
+            drives.append(drive)
+    return drives
+
+
+def external():
+    # Loop devices are for trying StowLock out without a spare drive.
+    return parse(_lsblk(), allow_loop=os.environ.get("STOWLOCK_ALLOW_LOOP") == "1")
+
+
+def volumes():
+    return [v for d in external() for v in d.volumes if v.uuid]
+
+
+def find(key, mounted=True):
+    """Find one volume by UUID, device path, mount folder or label."""
+    found = [v for v in volumes() if key in (v.uuid, v.path, v.mount)]
+    found = found or [v for v in volumes() if v.label.casefold() == key.casefold()]
+    if not found:
+        raise DriveError(f"no connected drive matches {key!r}. Run 'stowlock drives' to see them")
+    if len(found) > 1:
+        raise DriveError(f"more than one drive is called {key!r}; use its UUID instead")
+    if mounted and not found[0].mount:
+        raise DriveError(f"{found[0].label} is connected but not mounted. "
+                         f"Run 'stowlock mount {found[0].uuid}'")
+    return found[0]
+
+
+def mount_of(uuid, listing=None):
+    for volume in volumes() if listing is None else listing:
+        if volume.uuid == uuid and volume.mount and os.path.ismount(volume.mount):
+            return volume.mount
+    return None
+
+
+def _udisks(*args):
+    done = subprocess.run(["udisksctl", *args], capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise DriveError((done.stderr or done.stdout).strip())
+
+
+def mount(volume):
+    _udisks("mount", "-b", volume.path)
+
+
+def eject(drive):
+    """Unmount every volume, then power the drive off so it is safe to unplug."""
+    for volume in drive.volumes:
+        if volume.mount:
+            _udisks("unmount", "-b", volume.path)
+    if drive.usb:
+        _udisks("power-off", "-b", drive.path)

@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+# Started as root by pkexec. -I ignores the caller's environment and folders.
+import sys
+
+from stowlock.security import helper_main
+
+sys.exit(helper_main(sys.stdin, sys.stdout))

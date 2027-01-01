@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=StowLock
+Comment=Back up, sync and unlock external drives
+Exec=stowlock gui
+Icon=stowlock
+Terminal=false
+Categories=Utility;Archiving;
+Keywords=backup;sync;mirror;drive;password;
+StartupNotify=true

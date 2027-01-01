@@ -1,0 +1,250 @@
+"""Create, schedule and run backup, sync and import jobs."""
+import contextlib
+import fcntl
+import os
+import re
+import secrets
+from datetime import datetime, timedelta
+
+from . import config, drives, fsops, importer, sync
+from .backup import BackupSet
+
+EVERY = ("manual", "hourly", "daily", "weekly", "monthly")
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+class JobError(Exception):
+    pass
+
+
+class DriveAway(JobError):
+    """The job's drive is not connected. The job waits for it."""
+
+
+class Busy(JobError):
+    pass
+
+
+def schedule(every="daily", at="18:00", day="monday"):
+    if every not in EVERY:
+        raise JobError("choose one of: " + ", ".join(EVERY))
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+        raise JobError("the time must look like 18:30")
+    if day not in DAYS:
+        raise JobError("the day must be a weekday name such as monday")
+    return {"every": every, "at": at, "day": day}
+
+
+def last_due(plan, now):
+    """The most recent moment this schedule should have run, or None."""
+    every = plan["every"]
+    if every == "manual":
+        return None
+    if every == "hourly":
+        return now.replace(minute=0, second=0, microsecond=0)
+    hour, minute = map(int, plan["at"].split(":"))
+    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if every == "daily":
+        return due if due <= now else due - timedelta(days=1)
+    if every == "weekly":
+        due -= timedelta(days=(now.weekday() - DAYS.index(plan["day"])) % 7)
+        return due if due <= now else due - timedelta(days=7)
+    due = due.replace(day=1)
+    return due if due <= now else (due - timedelta(days=1)).replace(day=1)
+
+
+def is_due(job, now):
+    due = last_due(job["schedule"], now) if job["type"] == "backup" else None
+    done = job.get("last_ok")
+    return due is not None and (not done or datetime.fromisoformat(done) < due)
+
+
+def get(key):
+    found = [j for j in config.load()["jobs"] if key in (j["id"], j["name"])]
+    if not found:
+        raise JobError(f"there is no job called {key!r}. Run 'stowlock jobs' to see them")
+    return found[0]
+
+
+def folder(job, mount, *more):
+    kind = {"backup": "Backups", "sync": "Sync"}[job["type"]]
+    return os.path.join(mount, "StowLock", job["computer"], kind, job["folder"], *more)
+
+
+def _checked_folder(path, mount, create=False):
+    path = os.path.realpath(os.path.expanduser(path))
+    if create:
+        os.makedirs(path, exist_ok=True)
+    if not os.path.isdir(path):
+        raise JobError(f"the folder {path} does not exist")
+    mount = os.path.realpath(mount)
+    if path == mount or path.startswith(mount + "/"):
+        raise JobError(f"{path} is on the drive itself; choose a folder on this computer")
+    if mount.startswith(path.rstrip("/") + "/"):
+        raise JobError(f"{path} contains the drive; choose a smaller folder")
+    return path
+
+
+def _add(kind, name, volume, fields):
+    name = name.strip()
+    if not name or "\n" in name:
+        raise JobError("please give the job a name")
+    with config.edit() as data:
+        if any(j["name"].casefold() == name.casefold() for j in data["jobs"]):
+            raise JobError(f"there is already a job called {name!r}")
+        job = {"id": secrets.token_hex(4), "type": kind, "name": name, "drive": volume.uuid,
+               "drive_label": volume.label, "computer": data["computer"],
+               "folder": config.safe_name(name), "excludes": [], "last_ok": None, **fields}
+        base, number = job["folder"], 2
+        while os.path.lexists(folder(job, volume.mount)):
+            job["folder"], number = f"{base} {number}", number + 1
+        sync.mark(folder(job, volume.mount), job["id"])
+        data["jobs"].append(job)
+    return job
+
+
+def add_backup(name, sources, volume, plan=None, keep=30, excludes=()):
+    paths = [_checked_folder(s, volume.mount) for s in sources]
+    if not paths:
+        raise JobError("choose at least one folder to back up")
+    for one in paths:
+        if any(one != other and one.startswith(other.rstrip("/") + "/") for other in paths):
+            raise JobError(f"{one} is already inside another chosen folder")
+    if keep < 0:
+        raise JobError("the number of versions cannot be negative")
+    return _add("backup", name, volume, {
+        "sources": list(dict.fromkeys(paths)), "schedule": plan or schedule(), "keep": keep,
+        "excludes": list(excludes)})
+
+
+def add_sync(name, path, volume, live=True, excludes=()):
+    path = _checked_folder(path, volume.mount, create=True)
+    for job in config.load()["jobs"]:
+        other = job.get("path")
+        if other and (path + "/").startswith(other + "/") or other and (other + "/").startswith(path + "/"):
+            raise JobError(f"{path} overlaps the folder of the sync {job['name']!r}")
+    return _add("sync", name, volume, {"path": path, "live": live, "excludes": list(excludes)})
+
+
+def add_mirror(volume, path="~/Mirror"):
+    """A ready-made Mirror folder, like Toolkit's."""
+    return add_sync("Mirror", path, volume)
+
+
+def remove(job_id):
+    """Forget a job. Its files on the drive and the computer are left alone."""
+    job = get(job_id)
+    with config.edit() as data:
+        data["jobs"] = [j for j in data["jobs"] if j["id"] != job["id"]]
+    return job
+
+
+@contextlib.contextmanager
+def _exclusive(name):
+    os.makedirs(config.state_dir(), mode=0o700, exist_ok=True)
+    with open(os.path.join(config.state_dir(), f"{name}.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy("this job is already running") from None
+        yield
+
+
+def _record(job, name, result=None, error=None, quiet=False):
+    if quiet and not error and result and not result.changed and not result.problems:
+        return
+    config.log({"time": datetime.now().isoformat(timespec="seconds"), "job": job, "name": name,
+                "ok": error is None, "error": error, **(result.as_dict() if result else {})})
+
+
+def run(key, allow_deletes=False, progress=None, quiet=False):
+    """Run one job now. Returns a fsops.Result."""
+    job = get(key)
+    mount = drives.mount_of(job["drive"])
+    if not mount:
+        raise DriveAway(f"{job['drive_label']} is not connected. {job['name']} will wait for it")
+    patterns = (*fsops.DEFAULT_EXCLUDES, *job["excludes"])
+    with _exclusive(job["id"]):
+        started = datetime.now()
+        try:
+            place = folder(job, mount)
+            sync.check_mark(place, job["id"])
+            if job["type"] == "backup":
+                _, result = BackupSet(place).run(job["sources"], patterns, job["keep"],
+                                                 progress=progress)
+            else:
+                archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
+                baseline = os.path.join(config.state_dir(), "sync", job["id"] + ".json")
+                result = sync.Syncer(job["id"], job["path"], place, archive, baseline,
+                                     patterns).run(allow_deletes, progress)
+        except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
+            _record(job["id"], job["name"], error=fsops.explain(error)
+                    if isinstance(error, OSError) and error.errno else str(error))
+            raise
+        _record(job["id"], job["name"], result, quiet=quiet)
+    with config.edit() as data:
+        for saved in data["jobs"]:
+            if saved["id"] == job["id"]:
+                saved["last_ok"] = started.isoformat(timespec="seconds")
+    return result
+
+
+def run_import(source, volume, progress=None):
+    """Import from a card or USB stick (a mounted Volume) onto a drive."""
+    if source.uuid == volume.uuid:
+        raise JobError("the card and the destination are the same drive")
+    place = os.path.join(volume.mount, "StowLock", config.load()["computer"], "Imports",
+                         config.safe_name(source.label, "Card"))
+    with _exclusive("import"):
+        try:
+            result = importer.run(source.mount, place, progress=progress)
+        except OSError as error:
+            _record("import", f"Import from {source.label}", error=fsops.explain(error))
+            raise
+        _record("import", f"Import from {source.label}", result)
+    return result
+
+
+def set_auto_import(source, volume, on=True):
+    with config.edit() as data:
+        data["imports"] = [r for r in data["imports"] if r["source"] != source.uuid]
+        if on:
+            data["imports"].append({"source": source.uuid, "label": source.label,
+                                    "drive": volume.uuid})
+
+
+def backup_sets():
+    """Every backup on every connected drive, including those of other computers."""
+    found = []
+    for volume in drives.volumes():
+        if not volume.mount:
+            continue
+        top = os.path.join(volume.mount, "StowLock")
+        for computer in _folders(top):
+            for name in _folders(os.path.join(top, computer, "Backups")):
+                store = BackupSet(os.path.join(top, computer, "Backups", name))
+                runs = store.runs()
+                if runs:
+                    found.append({"name": name, "computer": computer, "drive": volume.label,
+                                  "uuid": volume.uuid, "runs": runs, "store": store})
+    return found
+
+
+def _folders(path):
+    try:
+        return sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+
+
+def restore(item, run_name=None, only=(), target=None, progress=None):
+    if target is None and item["computer"] != config.load()["computer"]:
+        raise JobError("this backup was made on another computer; choose a folder to restore into")
+    target = os.path.abspath(os.path.expanduser(target)) if target else None
+    try:
+        _, result = item["store"].restore(run_name, only, target, progress)
+    except OSError as error:
+        _record("restore", f"Restore {item['name']}", error=fsops.explain(error))
+        raise
+    _record("restore", f"Restore {item['name']}", result)
+    return result

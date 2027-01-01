@@ -1,0 +1,12 @@
+StowLock
+Copyright (c) 2026 Agnibha Sarkar. MIT License, see LICENSE.
+
+src/stowlock/opal/protocol.py and src/stowlock/opal/drive.py are derived from
+TCGstorageAPI, https://github.com/Seagate/TCGstorageAPI
+Copyright (c) 2020 Seagate Technology LLC and/or its Affiliates
+Apache License 2.0, see LICENSES/Apache-2.0-TCGstorageAPI.md.
+They were rewritten in Python and changed; see the comments in each file.
+
+StowLock is an independent project. It is not made, endorsed or supported by
+Seagate. Seagate, LaCie and Toolkit are names of their respective owner and are
+used here only to say which drives and features are meant.
