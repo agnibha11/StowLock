@@ -287,6 +287,8 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
                     if isinstance(error, OSError) and error.errno else str(error))
             raise error
         _record(job["id"], job["name"], result, quiet=quiet)
+    with contextlib.suppress(OSError):
+        config.leave_card(mount)  # also for drives set up with an earlier version
     with config.edit() as data:
         for saved in data["jobs"]:
             if saved["id"] == job["id"]:

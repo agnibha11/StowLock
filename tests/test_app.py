@@ -369,6 +369,9 @@ def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
         with open(os.path.join(found[name]["store"].current, "Documents", "a")) as file:
             assert file.read() == text
     assert config.read_card(drive.mount)["computers"] == sorted([first, second])
+    os.unlink(config._card(drive.mount))  # as on a drive set up with an earlier version
+    jobs.run("My backup")
+    assert config.read_card(drive.mount)["name"] == "Asha"
     with pytest.raises(jobs.JobError, match="another computer"):
         jobs.restore(found[first])
     assert jobs.restore(found[first], target=str(home / "out")).copied == 1

@@ -159,6 +159,7 @@ def _notice(title, text, seconds, clicked, shown):
     user32.DefWindowProcW.restype = ctypes.c_ssize_t
     user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = w.HWND, (
         w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[ctypes.c_int] * 4, w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
+    user32.DestroyWindow.argtypes, user32.UnregisterClassW.argtypes = (w.HWND,), (w.LPCWSTR, w.HINSTANCE)
     user32.LoadIconW.restype, user32.LoadIconW.argtypes = w.HICON, (w.HINSTANCE, ctypes.c_void_p)
     shell32.ExtractIconW.restype, shell32.ExtractIconW.argtypes = w.HICON, (w.HINSTANCE, w.LPCWSTR, w.UINT)
     over = []

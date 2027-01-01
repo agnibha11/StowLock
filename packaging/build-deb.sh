@@ -10,6 +10,7 @@ lib=$root/usr/lib/python3/dist-packages
 share=$root/usr/share
 mkdir -p "$lib" "$root/DEBIAN" dist
 cp -r src/stowlock "$lib/"
+rm -rf "$lib/stowlock/windows"  # only used on Windows
 # A release may carry the Google client, which is kept outside the source:
 # STOWLOCK_GOOGLE_CLIENT=/path/to/google-client.json sh packaging/build-deb.sh
 if [ -n "${STOWLOCK_GOOGLE_CLIENT:-}" ]; then
