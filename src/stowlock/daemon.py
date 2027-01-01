@@ -5,7 +5,7 @@ import shutil
 import signal
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import config, drives, fsops, jobs, security, sync
 from .popup import Popup, files, open_window, result_text
@@ -37,7 +37,7 @@ class Service:
     def __init__(self, clock=time.monotonic, tell=notify, popup=Popup, show=open_window):
         self.clock, self.tell, self.popup, self.show = clock, tell, popup, show
         self.attached, self.blank = None, {}
-        self.arrived, self.served = {}, set()
+        self.arrived, self.served, self.begun = {}, set(), False
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
         self.seen = set()
         self.told = {}
@@ -120,8 +120,10 @@ class Service:
                       "If it is locked, unlock it with: stowlock security unlock")
 
     def _arrivals(self, ready, listed, now):
+        # The window may start a first backup just before it starts this program.
+        early, self.begun = timedelta(minutes=0 if self.begun else 1), True
         for uuid in set(ready) - set(self.arrived):
-            self.arrived[uuid] = now.replace(microsecond=0)
+            self.arrived[uuid] = now.replace(microsecond=0) - early
             for job in listed:
                 if job["drive"] == uuid:
                     self.retry.pop(job["id"], None)  # an unplugged run goes on at once
@@ -143,7 +145,7 @@ class Service:
             f"Backup started: {name}", f"Backing up to {label}. You will be told when it is complete"))
         try:
             result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None,
-                                                           background=True))
+                                                           background=True, last=job.get("last_ok")))
             if result is False:
                 if key in self.told:
                     window.finish(False, self.told[key])

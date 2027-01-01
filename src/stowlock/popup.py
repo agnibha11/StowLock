@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import deque
 
 from .system import WINDOWS, command
 
@@ -44,6 +45,32 @@ def throttled(send, every=0.2):
             last[:] = now, state["phase"]
             send(state)
     return report
+
+
+class TimeLeft:
+    """How long a backup still takes, judged by its last seconds.
+
+    Small files are copied first and take about the same time each, however small. Large ones go by their size.
+    """
+    RECENT, USUAL = 15, 30e6  # seconds; bytes a second, until a large file shows how fast the drive is
+
+    def __init__(self):
+        self.began, self.seen = None, deque()
+
+    def update(self, state, now):
+        """Seconds, or None while it is too early to say."""
+        self.began = now if self.began is None else self.began
+        self.seen.append((now, state["number"], state["done"]))
+        while len(self.seen) > 2 and self.seen[1][0] <= now - self.RECENT:
+            self.seen.popleft()
+        spent, files, size = (new - old for new, old in zip(self.seen[-1], self.seen[0]))
+        if now - self.began < 5 or spent <= 0 or not (files or size):
+            return None
+        rest = state["total"] - state["done"]
+        if size >= files * 4e6:
+            return rest * spent / size
+        more = state["count"] - state["number"] + 1
+        return more * spent / files + max(0, rest - more * size / files) / max(self.USUAL, size / spent)
 
 
 def _environment():

@@ -169,6 +169,41 @@ def test_plan_runs_once_each_time_the_drive_is_connected(pc):
     assert len(told) == 3
 
 
+def test_a_backup_from_the_window_is_not_repeated_in_the_background(pc, monkeypatch):
+    """The setup page starts the first backup and then the background program."""
+    home, plugged = pc
+    told, FakePopup.made = [], []
+    (home / "home/Documents/a").write_text("x")
+    for name in ("before", "meanwhile"):
+        jobs.add_backup(name, [str(home / "home/Documents")], plugged[0], jobs.schedule("connect"))
+    jobs.run("before")
+    service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
+    real, listing = jobs.run, drives.volumes
+
+    def slow():  # the window's backup ends while the background program still looks at the drives
+        monkeypatch.setattr(drives, "volumes", listing)
+        real("meanwhile")
+        return listing()
+    monkeypatch.setattr(drives, "volumes", slow)
+    for _ in range(3):
+        service.step()
+    assert sorted(r["name"] for r in config.history()) == ["before", "meanwhile"] and not told
+
+
+def test_a_backup_counts_as_done_before_another_one_can_start(pc, monkeypatch):
+    home, plugged = pc
+    (home / "home/Documents/a").write_text("x")
+    jobs.add_backup("B", [str(home / "home/Documents")], plugged[0])
+    seen, real = [], config.leave_card
+
+    def card(mount):
+        seen.append(jobs.get("B")["last_ok"])
+        real(mount)
+    monkeypatch.setattr(config, "leave_card", card)
+    jobs.run("B")
+    assert seen == [jobs.get("B")["last_ok"]] and seen[0]
+
+
 def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     home, plugged = pc
     told, FakePopup.made = [], []
@@ -177,7 +212,7 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
     real = jobs.run
 
-    def broken(key, meter=None, background=False):
+    def broken(key, meter=None, **_):
         meter({"phase": "look"})
         raise OSError(19, "the drive was unplugged")
     monkeypatch.setattr(jobs, "run", broken)
@@ -191,6 +226,26 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     plugged.insert(0, usb)
     service.step()
     assert told[-1][0] == "Backup complete: B"
+
+
+@pytest.mark.parametrize("films, speed", ((0, 25e6), (1, 25e6), (1, 8e6), (3, 60e6)))
+def test_time_left_is_close_for_small_files_and_for_films(films, speed):
+    """Small files take the same time each, whatever their size, and are copied first. How fast the drive
+    writes a film is not known before the first one, so until then the estimate can only be rough."""
+    sizes, total_time = [3000] * 600 + [650 * 10**6] * films, 600 * 0.033 + films * 650e6 / speed
+    left, now, done, total = popup.TimeLeft(), 1000.0, 0, sum(sizes)
+    began, guesses = now, []
+    for number, size in enumerate(sizes, 1):
+        for piece in [size] if size < 10**6 else [10**6] * (size // 10**6):
+            guess = left.update({"done": done, "total": total, "number": number, "count": len(sizes)}, now)
+            guesses.append((now - began, guess))
+            now += 0.033 if size < 10**6 else piece / speed
+            done += piece
+    assert all(guess is None for spent, guess in guesses if spent < 4)
+    for spent, guess in guesses:
+        rest = total_time - spent
+        if spent > 6 and not 20 < spent < 45:  # it has to notice that the films have begun
+            assert guess is not None and rest / 2.5 - 15 <= guess <= rest * 2.5 + 15, (spent, rest, guess)
 
 
 @pytest.mark.parametrize("moment", (pytest.param(5, marks=pytest.mark.skipif(
@@ -671,6 +726,7 @@ def test_the_service_starts_again_after_an_update(pc, monkeypatch):
     assert cli.main(["daemon"]) == 75 and len(steps) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="would change what starts with Windows on this computer")
 def test_computer_without_systemd(pc, monkeypatch, capsys):
     home, _ = pc
     monkeypatch.setenv("PATH", str(home))

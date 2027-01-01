@@ -255,14 +255,19 @@ def _stop_when_paused(job_id, call):
     return report
 
 
-def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, background=False):
-    """Run one job now. Returns a fsops.Result."""
+def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, background=False, last=...):
+    """Run one job now. Returns a fsops.Result.
+
+    last is its last_ok when the caller decided to run it. If it has run since then, that is enough.
+    """
     job = get(key)
     mount = drives.mount_of(job["drive"])
     if not mount:
         raise DriveAway(f"{job['drive_label']} is not connected. {job['name']} will wait for it")
     with _exclusive(job["id"]), awake(job["name"]):
         job = get(job["id"])  # it may have been edited a moment ago
+        if last is not ... and job.get("last_ok") != last:
+            raise Busy("this job has just run")
         patterns = (*fsops.DEFAULT_EXCLUDES, *job["excludes"])
         if background:
             if job["type"] == "backup":
@@ -291,12 +296,12 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
                     if isinstance(error, OSError) and error.errno else str(error))
             raise error
         _record(job["id"], job["name"], result, quiet=quiet)
+        with config.edit() as data:  # before anyone else can start it
+            for saved in data["jobs"]:
+                if saved["id"] == job["id"]:
+                    saved["last_ok"] = started.isoformat(timespec="seconds")
     with contextlib.suppress(OSError):
         config.leave_card(mount)  # also for drives set up with an earlier version
-    with config.edit() as data:
-        for saved in data["jobs"]:
-            if saved["id"] == job["id"]:
-                saved["last_ok"] = started.isoformat(timespec="seconds")
     return result
 
 

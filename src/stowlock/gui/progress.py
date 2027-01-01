@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-from ..popup import NO_WINDOW
+from ..popup import NO_WINDOW, TimeLeft
 
 try:
     from .widgets import Adw, GLib, Gtk, Loader, Smooth, apply_theme, button, clean
@@ -30,7 +30,7 @@ def time_left(seconds):
 class ProgressWindow(Adw.Window):
     def __init__(self, name, drive, **properties):
         super().__init__(title="StowLock", default_width=420, resizable=False, **properties)
-        self.started = None
+        self.left = TimeLeft()
         self.heading = Gtk.Label(label=clean(f"Backing up {name}"), wrap=True, xalign=0)
         self.heading.add_css_class("title-3")
         self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)
@@ -72,11 +72,9 @@ class ProgressWindow(Adw.Window):
             self.bar.set_text(f"{int(share * 100)}%")
             text = (f"File {state['number']:,} of {state['count']:,} to {self.drive} · "
                     f"{size(done)} of {size(total)}")
-            now = time.monotonic()
-            self.started = self.started or (now, done)
-            spent, moved = now - self.started[0], done - self.started[1]
-            if spent > 5 and moved > 0:
-                text += " · " + time_left((total - done) * spent / moved)
+            seconds = self.left.update(state, time.monotonic())
+            if seconds is not None:
+                text += " · " + time_left(seconds)
             self.amount.set_label(clean(text))
             self.file.set_label(clean(state["name"]))
         elif self.phase == "done":
