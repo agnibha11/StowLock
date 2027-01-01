@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 home = tempfile.mkdtemp(prefix="stowlock-gui-")
@@ -44,9 +45,11 @@ gui.usual_folders = lambda: [docs]
 asked = []
 HEALTH = {"state": "warning", "notes": ["8 damaged sectors replaced"], "temperature": 34, "hours": 5120}
 gui.prepare.shutil = type("", (), {"which": staticmethod(lambda *a, **k: "/bin/true")})
-security.request = lambda action, device, **extra: asked.append((action, extra)) or (HEALTH if action == "health" else dict(
+serials = []
+security.request = lambda action, device, serial="", **extra: serials.append(serial) or asked.append((action, extra)) or (HEALTH if action == "health" else dict(
     supported=True, locking_enabled=True, locked=False, tested=False))
 
+strong = "correct horse battery staple"
 failures = []
 
 
@@ -205,6 +208,22 @@ def script():
                 red, green, blue = bytes.fromhex(painted(unlock)[1:])
                 assert blue > 110 and blue - red > 60 and green < blue, (theme, painted(unlock))
                 shoot("4-security-" + theme)
+            if not WINDOWS:  # "Working" waits until the system has stopped asking for permission
+                active, ended = [False], []
+                window.is_active = lambda: active[0]
+                before = len(Gtk.Window.list_toplevels())
+                window.wait("Working", lambda: time.sleep(1.6), lambda *_: ended.append(1))
+                yield 700
+                assert len(Gtk.Window.list_toplevels()) == before
+                active[0] = True
+                yield 500
+                assert len(Gtk.Window.list_toplevels()) == before + 1
+                shoot("5-working")
+                yield 900
+                assert ended and len(Gtk.Window.list_toplevels()) == before
+                window.wait("Working", lambda: None, lambda *_: ended.append(1))
+                yield 500
+                assert len(ended) == 2 and len(Gtk.Window.list_toplevels()) == before
             press("Unlock")
             yield 300
             box = dialog()
@@ -222,22 +241,23 @@ def script():
                 box = dialog()
                 shoot("5-recover")
                 fields = [w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)]
-                for field, text in zip(fields, (typed, "new one", "new one")):
+                for field, text in zip(fields, (typed, strong, strong)):
                     field.set_text(text)
                 press("Recover", box)
                 yield 300
                 assert len(asked) == sent, asked
                 press("OK", dialog())
                 yield 200
-            assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "new one"})
+            assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": strong})
             page = window.pages[-1]
             del asked[2:]
-            new = "correct horse battery staple"
+            new = strong
             for name, texts, ticked, action, sent in (
                     ("Set", ("aB3dE6g8", new, new), False, "Next", None),
                     ("Set", ("x" * 33, new, new), True, "Next", None),
                     ("Set", ("aB3dE6g8", "abc", "abc"), True, "Next", None),
                     ("Set", ("aB3dE6g8", new, new), True, "Next", ("enable", dict(sid="aB3dE6g8", password=new))),
+                    ("Change", ("old", "12345678", "12345678"), True, "Change", None),
                     ("Change", ("old", new, new), True, "Change", ("change", dict(password="old", new_password=new))),
                     ("Create", ("old",), True, "Next", ("recovery-code", dict(password="old"))),
                     ("Remove", ("old",), True, "Remove", ("disable", dict(password="old")))):
@@ -267,7 +287,7 @@ def script():
                 assert asked[2:] == ([sent] if sent else []), (name, asked)
                 del asked[2:]
             one, window.drives = window.drives, [drives.Drive("/dev/sdy", "SanDisk Ultra", "y", 10**10, True, [volume])]
-            page.fill()
+            page.drives_changed()  # the page follows when drives are swapped while it is open
             yield 300
             shoot("5-other-drive")
             labels = [w.get_label() for w in walk(page.body) if isinstance(w, Gtk.Label)]
@@ -281,6 +301,14 @@ def script():
             page = window.pages[-1]
             assert isinstance(page, gui.SwitchPage)
             shoot("5-switch")
+            # What it says about the files must be true at this very moment, as the next step erases them.
+            locked = drives.Drive("/dev/sdx", "Seagate One Touch HDD", "x", 2 * 10**12, True, [])
+            other = drives.Drive("/dev/sdx", "Seagate One Touch HDD", "y", 2 * 10**12, True, [volume])
+            for there, said in (([locked], "cannot see"), ([other], "not connected"), ([], "not connected"),
+                                (one, "1.0 TB is on the drive now")):
+                window.drives = there
+                page.drives_changed()
+                assert said in page.copied.get_subtitle(), (said, page.copied.get_subtitle())
             psid = "ABCD1234EFGH5678JKLM9012NPQR3456"
             for copied, code, name, word, count in ((False, psid, "One", "", 0), (True, "short", "One", "", 0),
                                                     (True, psid, "far too long a name", "", 0),
@@ -318,7 +346,7 @@ def script():
             shoot("5-google")
             psid = "ABCD1234EFGH5678JKLM9012NPQR3456"
             for name, texts, count in (("Save", (typed, psid, "1234"), 0), ("Save", (typed, psid.lower(), psid), 1),
-                                       ("Forgot password?", (psid, "newer", "newer"), 1)):
+                                       ("Forgot password?", (psid, strong, strong), 1)):
                 press(name, page)
                 yield 300
                 box = dialog()
@@ -331,7 +359,7 @@ def script():
                 press("OK", dialog())
                 yield 200
             assert kept == [(recovery.parse(typed), psid, "x")], kept
-            assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "newer"}), asked
+            assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": strong}), asked
         window.pop()
     with open(docs + INNER + "/note.txt", "w") as f:
         f.write("second version")

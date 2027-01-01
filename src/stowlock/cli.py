@@ -337,19 +337,33 @@ def cmd_service(args):
     print("Background service: " + daemon.service_state())
 
 
-def describe(info):
+FINISHED = {  # what to say after each step that worked
+    "unlock": ("The drive is unlocked", "It stays open until you unplug it."),
+    "lock": ("The drive is locked", "It opens with the password or the recovery code."),
+    "recover": ("Your new password is set", "The drive is unlocked. The recovery code still works, so keep it."),
+    "recovery-code": ("The new recovery code works", "The old one no longer opens the drive."),
+    "enable": ("The password is set", "The drive asks for it the next time it is connected. Unlock it with StowLock. "
+                                      "Seagate's own software may not accept a password set here."),
+    "change": ("The password is changed", "The drive asks for the new one the next time it is connected. "
+                                          "The recovery code still works, so keep it."),
+    "disable": ("The password is removed", "The drive no longer asks for one. Your files stay.")}
+
+
+def describe(info, action="status"):
+    """Lines that say how a drive's security stands, or what an action has just done."""
     if not info["supported"]:
         return ["This drive does not offer password security that StowLock can use."]
-    if info.get("turned_off"):
-        return ["Password security: off", "The drive no longer asks for a password. Your files stay."]
-    # Once set up, an open drive reports the same whether or not it will ask again.
-    lines = ["Password security: " + ("off" if not info["locking_enabled"] else "on" if info["locked"]
-                                      else "on, unless you have removed the password"),
-             "Right now: " + ("locked" if info["locked"] else "unlocked")]
-    if not info["tested"]:
-        lines.append("StowLock's password features have not been tested on a real drive of this model yet.")
+    if action in FINISHED:
+        lines = list(FINISHED[action])
+    else:
+        # Once set up, an open drive reports the same whether or not it will ask again.
+        lines = ["Password security: " + ("off" if not info["locking_enabled"] else "on" if info["locked"]
+                                          else "on, unless you have removed the password"),
+                 "Right now: " + ("locked" if info["locked"] else "unlocked")]
+        if not info["tested"]:
+            lines.append("StowLock's password features have not been tested on a real drive of this model yet.")
     if info.get("replug_hint"):
-        lines.append("If the files do not appear, run 'stowlock drives' in a few seconds.")
+        lines.append("It can take a few seconds until the files appear.")
     return lines
 
 
@@ -384,12 +398,13 @@ def cmd_google(args, device):
         psid = google.clean_psid(ask("PSID from the drive's label"))
         print("Sign in to Google in your browser to go on.")
         code = google.fetch(psid, serial)
-        info = security.request("recover", device, recovery_code=code, new_password=new_password())
-        print("\n".join(describe(info)) + "\nYour new password is set.")
+        info = security.request("recover", device, serial=serial, recovery_code=code, new_password=new_password())
+        print("\n".join(describe(info, "recover")))
 
 
 def cmd_security(args):
-    device, extra = security_device(args.device), {}
+    device = security_device(args.device)
+    extra = {"serial": drives.serial_of(device)}  # typing takes time, in which drives can be swapped
     if args.action in GOOGLE:
         return cmd_google(args, device)
     if args.action in security.CHANGES_SETTINGS:
@@ -434,13 +449,8 @@ def cmd_security(args):
     if args.json:
         print(json.dumps(info, indent=2))
     else:
-        print("\n".join(describe(info)))
-        if args.action == "enable":
-            print("The drive asks for the password the next time it is connected. Unlock it with StowLock;\n"
-                  "Seagate's own software may not accept a password set here.")
-        elif args.action == "recover":
-            print("Your new password is set. The recovery code still works; keep it.")
-        elif args.action == "erase":
+        print("\n".join(describe(info, args.action)))
+        if args.action == "erase":
             print("The drive is empty and ready for files, on both Ubuntu and Windows. To protect it, run:\n"
                   "stowlock security enable")
 

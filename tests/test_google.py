@@ -115,7 +115,8 @@ def test_from_the_command_line(account, monkeypatch, capsys):
     assert cli.main(command) != 0 and not account.files
     assert not cli.main(command) and len(account.files) == 1
     assert not cli.main(["security", "google-recover", "--device", "/dev/sdx"])
-    assert sent == [(("recover", "/dev/sdx"), {"recovery_code": recovery.parse(code), "new_password": "new one"})]
+    assert sent == [(("recover", "/dev/sdx"), {
+        "serial": "S-1", "recovery_code": recovery.parse(code), "new_password": "new one"})]
     assert not cli.main(["security", "google-delete", "--device", "/dev/sdx"]) and not account.files
     shown = capsys.readouterr()
     assert recovery.parse(code) not in shown.out + shown.err

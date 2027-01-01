@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 
 from . import config, drives, health, prepare
 from .opal.drive import OpalDrive, SecurityError, password_bytes
@@ -29,6 +30,7 @@ CHANGES_SETTINGS = ("enable", "change", "disable", "recovery-code", "erase")
 PROTECTS = ("unlock", "recover", "recovery-code", "enable", "change")
 UNPROTECTS = ("disable", "erase")
 NEEDS_UNMOUNT = ("lock", "disable", "enable", "erase")
+OPENS = ("unlock", "recover", "erase")  # the files can be read afterwards
 # Opal tools have ruined external drives of some other brands, so only drives that their
 # maker lists as self-encrypting may have their settings changed.
 SUPPORTED = re.compile(r"(seagate|lacie)\b|.*\bMQ01ABU\d{3}B?W\b", re.I)
@@ -101,6 +103,8 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
         raise SecurityError("unknown security action")
     path = request.get("device")
     device = check(path)
+    if request.get("serial") and (device.get("serial") or "").strip() != request["serial"]:
+        raise SecurityError("another drive is connected in its place. Nothing was changed")
     if action == "health":
         return health.read(path)
     model = (device.get("model") or "").strip()
@@ -193,16 +197,42 @@ def request(action, device, **extra):
     # On Windows the helper does this, as it needs administrator rights there.
     found = [d for d in drives.external() if d.path == device] if action in NEEDS_UNMOUNT and not WINDOWS else []
     mounted = [v for d in found for v in d.volumes if v.mount]
+    done = False
     try:
         for drive in found:
             drives.unmount(drive)
-        return _request(action, device, **extra)
+        answer = _request(action, device, **extra)
+        done = True
+        if action in OPENS and not WINDOWS and not _is_root():
+            _open_files(device)
+        return answer
     finally:
-        for volume in mounted if action in ("enable", "disable") else ():
+        # Also when nothing came of it, such as a wrong PSID: the files must not stay away then.
+        for volume in mounted if not _is_root() and not (done and action in ("lock", "erase")) else ():
             try:
                 drives.mount(volume)
             except (drives.DriveError, OSError, subprocess.SubprocessError):
                 pass  # it can be mounted from the Files app
+
+
+def _is_root():
+    """With sudo, the files would be opened for the administrator instead of the person."""
+    return os.geteuid() == 0
+
+
+def _open_files(device):
+    """Mount what has just become readable. The desktop does that only right after a drive is connected."""
+    for _ in range(20):
+        try:
+            found = [v for d in drives.external() if d.path == device for v in d.volumes]
+            for volume in found:
+                if not volume.mount:
+                    drives.mount(volume)
+            if found:
+                return
+        except (drives.DriveError, OSError, subprocess.SubprocessError):
+            pass  # the desktop was faster, or it can be mounted from the window
+        time.sleep(0.25)
 
 
 def _request(action, device, **extra):
@@ -210,7 +240,7 @@ def _request(action, device, **extra):
     message = {"action": action, "device": device, **extra}
     if WINDOWS:
         answer = elevate.ask(message)
-    elif os.geteuid() == 0:
+    elif _is_root():
         return perform(message)
     else:
         answer = _ask_helper(message)

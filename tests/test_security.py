@@ -545,6 +545,15 @@ def test_switching_from_toolkit_resets_once_and_leaves_the_drive_ready(monkeypat
         reset()  # found out before anything is erased
 
 
+def test_each_step_says_what_it_did():
+    info = dict(supported=True, locking_enabled=True, locked=False, tested=True)
+    for action in security.ACTIONS:
+        first, *rest = cli.describe(info, action)
+        assert rest and ("unless" in first) == (action in ("status", "erase")), action
+    assert "few seconds" in cli.describe({**info, "replug_hint": True}, "unlock")[-1]
+    assert len(cli.describe({**info, "supported": False}, "unlock")) == 1
+
+
 def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
     sent, typed = [], iter(["I HAVE A COPY", "", "WRONG", "I HAVE A COPY", "aB3dE6g8", "TAIL"])
     monkeypatch.setattr(recovery, "new", lambda: "AAAAA-AAAAA-AAAAA-AAAAA-ATAIL")
@@ -590,10 +599,77 @@ def test_the_drive_is_unmounted_and_mounted_again(monkeypatch):
     done = []
     monkeypatch.setattr(drives, "external", lambda: [drives.Drive("/dev/sdx", "Seagate", "s", 10, True, [volume])])
     monkeypatch.setattr(drives, "_udisks", lambda what, *_: done.append(what))
+    monkeypatch.setattr(security, "_is_root", lambda: False)
     monkeypatch.setattr(security, "_request", lambda action, *_, **__: done.append(action))
     for action in ("enable", "disable", "lock", "change", "status"):
         security.request(action, "/dev/sdx")
     assert done == ["unmount", "enable", "mount", "unmount", "disable", "mount", "unmount", "lock", "change", "status"]
+    done.clear()
+
+    def refuse(action, *_, **__):
+        raise SecurityError("administrator permission was not given")
+    with monkeypatch.context() as patch:  # a wrong PSID or a cancelled prompt must not take the files away
+        patch.setattr(security, "_request", refuse)
+        for action in ("enable", "disable", "lock", "erase"):
+            with pytest.raises(SecurityError):
+                security.request(action, "/dev/sdx")
+            assert done == ["unmount", "mount"], action
+            done.clear()
+        with pytest.raises(SecurityError):
+            security.request("unlock", "/dev/sdx")
+        assert not done
+    monkeypatch.setattr(security, "_is_root", lambda: True)  # with sudo it would open for the administrator
+    security.request("enable", "/dev/sdx")
+    security.request("unlock", "/dev/sdx")
+    assert done == ["unmount", "enable", "unlock"]
+
+
+def test_files_appear_after_unlocking(monkeypatch):
+    """Ubuntu's desktop opens only partitions that appear within seconds after a drive was connected."""
+    monkeypatch.setattr(security, "_is_root", lambda: False)
+    for part in (security, drives):
+        monkeypatch.setattr(part, "WINDOWS", False)
+    monkeypatch.setattr(security.time, "sleep", lambda _: None)
+    monkeypatch.setattr(security, "_request", lambda *_, **__: {"supported": True})
+    looks, done = [], []
+
+    def external():
+        looks.append(1)
+        photos = drives.Volume("/dev/sdx1", "U", "Photos", "exfat", 10, 5, "/media/x" if done else None)
+        other = drives.Volume("/dev/sdy1", "V", "Other", "exfat", 10, 5, None)
+        return [drives.Drive("/dev/sdx", "Seagate", "s", 10, True, [photos] if len(looks) > 3 else []),
+                drives.Drive("/dev/sdy", "Else", "t", 10, True, [other])]
+    monkeypatch.setattr(drives, "external", external)
+    monkeypatch.setattr(drives, "_udisks", lambda what, _, path: done.append((what, path)))
+    for action in ("unlock", "recover", "erase"):
+        looks.clear(), done.clear()
+        assert security.request(action, "/dev/sdx") == {"supported": True}
+        assert done == [("mount", "/dev/sdx1")], action
+
+    def refuse(*_):
+        raise drives.DriveError("not now")
+    monkeypatch.setattr(drives, "_udisks", refuse)
+    done.clear()
+    assert security.request("unlock", "/dev/sdx")  # the drive is open all the same
+    monkeypatch.setattr(drives, "external", lambda: [])
+    assert security.request("unlock", "/dev/sdx")  # unplugged, or nothing on it: it must not wait for ever
+    monkeypatch.setattr(security, "_request", lambda *_, **__: (_ for _ in ()).throw(SecurityError("wrong")))
+    with pytest.raises(SecurityError, match="wrong"):
+        security.request("unlock", "/dev/sdx")
+
+
+def test_a_drive_that_was_swapped_is_left_alone():
+    fake, out = FakeOpal(), []
+    device = {"vendor": "Seagate", "model": "One Touch w/PW", "serial": " NEW1 ", "mountpoints": [None]}
+    for action in (*security.ACTIONS, "health"):
+        ask = {"action": action, "device": "/dev/sdx", "serial": "OLD1", "password": "pw", "has_copy": True,
+               "psid": "X" * 32, "confirm": "ERASE", "new_password": "x", "recovery_code": "y"}
+        with pytest.raises(SecurityError, match="another drive"):
+            security.perform(ask, lambda _: out.append(1) or fake, lambda _: device)
+    assert not out  # it was not even opened
+    for known in ("NEW1", ""):  # some drives tell no serial number
+        assert security.perform({"action": "status", "device": "/dev/sdx", "serial": known},
+                                lambda _: fake, lambda _: device)["supported"]
 
 
 def test_mounted_drives_are_refused():
@@ -626,5 +702,8 @@ def test_drive_listing_hides_system_and_internal_disks():
     hidden = {**part, "path": "/dev/sda2", "label": "EFI", "parttype": drives.EFI_SYSTEM.upper()}
     assert [v.label for v in drives.parse([lsblk(children=[hidden, part])])[0].volumes] == ["Photos"]
     assert drives.parse([lsblk(tran="nvme", hotplug=False)]) == []
+    for other in ({"tran": None, "rm": True}, {"tran": "mmc"}):  # a floppy drive, or a card in a built-in reader
+        assert drives.parse([lsblk(**other)]) == [] and len(drives.parse([lsblk(**other, children=[part])])) == 1
+    assert len(drives.parse([lsblk()])) == 1  # a USB drive without readable files may be locked
     for mount in ("/", "/boot/efi", "[SWAP]"):
         assert drives.parse([lsblk(children=[{**part, "mountpoints": [mount]}])]) == []

@@ -90,7 +90,8 @@ def parse(devices, allow_loop=False):
                 part["path"], part.get("uuid"), part.get("label") or drive.name, part["fstype"],
                 part["size"] or 0, int(free) if free is not None else None,
                 mounts[0] if mounts else None))
-        if drive.size:
+        # Only a USB drive can be locked. An empty floppy drive or a blank card has nothing to offer.
+        if drive.size and (usb or loop or drive.volumes):
             drives.append(drive)
     return drives
 

@@ -12,7 +12,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from .. import config, daemon, drives, google, health, jobs, prepare, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
-from ..cli import describe, size  # noqa: E402
+from ..cli import FINISHED, describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
 from ..opal.drive import SecurityError, sid_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
@@ -28,6 +28,12 @@ APP_ID = "io.github.agnibha11.StowLock"
 def when(stamp):
     moment = datetime.strptime(stamp, STAMP).replace(tzinfo=timezone.utc).astimezone()
     return moment.strftime("%d %b %Y, %H:%M:%S")
+
+
+def said(error):
+    """An error as a sentence of its own."""
+    text = str(error) or type(error).__name__
+    return text[0].upper() + text[1:]
 
 
 def background(work, done):
@@ -105,6 +111,9 @@ class Page(Gtk.Box):
 
     def build(self):
         raise NotImplementedError
+
+    def drives_changed(self):
+        """Called while the page is open, when a drive came, went or was unlocked."""
 
 
 class FolderPicker(Adw.PreferencesGroup):
@@ -327,7 +336,7 @@ class FormPage(Page):
         try:
             message = self.submit()
         except (jobs.JobError, drives.DriveError, OSError, ValueError) as error:
-            self.window.tell("Please check", str(error))
+            self.window.tell("Please check", said(error))
             return
         self.window.back(message)
 
@@ -392,7 +401,7 @@ class EditPage(Page):
                 raise jobs.JobError("choose a folder on this computer")
             job = jobs.update(self.job["id"], **changes)
         except (jobs.JobError, drives.DriveError, OSError, ValueError) as error:
-            self.window.tell("Please check", str(error))
+            self.window.tell("Please check", said(error))
             return
         self.window.back(f"{job['name']} saved")
 
@@ -566,8 +575,16 @@ class SecurityPage(Page):
     def __init__(self, window):
         super().__init__(window, "Security")
 
+    def connected(self):
+        return [(d.path, d.serial, d.name) for d in self.window.drives if d.usb]
+
+    def drives_changed(self):
+        if self.connected() != self.shown:
+            self.fill()
+
     def build(self):
         found = [d for d in self.window.drives if d.usb]
+        self.shown = self.connected()
         group = self.group(text="For drives that encrypt themselves, such as One Touch with Password. "
                                 "Checking a drive only reads from it.")
         if not found:
@@ -649,7 +666,7 @@ class SecurityPage(Page):
                     raise ValueError("copy your files somewhere else first, then tick the box. Nothing was changed")
                 go(*typed)
             except (ValueError, SecurityError, google.GoogleError) as error:
-                self.window.tell("Please check", str(error)[0].upper() + str(error)[1:])
+                self.window.tell("Please check", said(error))
         ask(self.window, title, text, action, send, extra=box)
 
     def recover(self, drive):
@@ -710,7 +727,7 @@ class SecurityPage(Page):
             self.window.toast("Sign in to Google in your browser")
             background(lambda: google.save(code, psid, drive.serial), lambda _, error: self.window.tell(
                 "That did not work" if error else "Saved to your Google account",
-                str(error) if error else "To use it you need this account and the PSID, so keep a copy of the PSID "
+                said(error) if error else "To use it you need this account and the PSID, so keep a copy of the PSID "
                 "away from the drive. Keep the recovery code on paper too: removing StowLock from your Google "
                 "account also deletes this copy."))
         self.form(f"Save recovery for {drive.name}", "The code is locked with the PSID before it leaves this computer.",
@@ -722,18 +739,19 @@ class SecurityPage(Page):
             security.check_new(new, again)
             self.window.toast("Sign in to Google in your browser")
             background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
-                "That did not work", str(error)) if error else self.ask(
+                "That did not work", said(error)) if error else self.ask(
                     "recover", drive, recovery_code=code, new_password=new))
         self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
                   "stay.", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
 
     def ask(self, action, drive, **extra):
         def done(info, error):
-            self.window.tell("Drive security" if info else "That did not work",
-                             "\n".join(describe(info)) if info else str(error))
+            text = describe(info, action) if info else [said(error)]
+            self.window.tell(text.pop(0) if info and action in FINISHED else
+                             "Drive security" if info else "That did not work", "\n".join(text))
             self.window.refresh()
         self.window.wait("Reading from the drive" if action == "status" else "Working. Do not unplug the drive",
-                         lambda: security.request(action, drive.path, **extra), done)
+                         lambda: security.request(action, drive.path, serial=drive.serial, **extra), done)
 
 
 class SwitchPage(Page):
@@ -742,6 +760,21 @@ class SwitchPage(Page):
     def __init__(self, window, drive, security_page):
         self.drive, self.security, self.ready = drive, security_page, False
         super().__init__(window, "Switch to StowLock")
+
+    def on_it(self):
+        """What is known about the files on the drive right now. Erasing must never rest on an old look."""
+        now = next((d for d in self.window.drives if (d.path, d.serial) == (self.drive.path, self.drive.serial)), None)
+        if not now:
+            return "The drive is not connected now"
+        used = sum(v.size - v.free for v in now.volumes if v.mount and v.free is not None)
+        if used:
+            return f"{size(used)} is on the drive now"
+        return "The drive shows no files now" if any(v.mount for v in now.volumes) else (
+            "StowLock cannot see now whether files are on the drive")
+
+    def drives_changed(self):
+        if not self.ready:
+            self.copied.set_subtitle(self.on_it())
 
     def build(self):
         if self.ready:
@@ -754,11 +787,9 @@ class SwitchPage(Page):
                                "after the drive from here on.")
             group.add(button("Done", run=lambda: self.window.back("You are all set")))
             return
-        used = sum(v.size - v.free for v in self.drive.volumes if v.mount and v.free is not None)
         group = self.group("1. Copy your files off the drive", "Resetting erases everything on it. "
                            "If it is locked, unlock it with Toolkit first.")
-        self.copied = SwitchRow(title="I have a copy of everything I need",
-                                subtitle=f"{size(used)} is on the drive now" if used else "The drive shows no files now")
+        self.copied = SwitchRow(title="I have a copy of everything I need", subtitle=self.on_it())
         group.add(self.copied)
         group = self.group("2. Reset the drive once", "The PSID is the code of 32 letters and numbers on the drive's "
                            "label. It proves that the drive is in your hands.")
@@ -778,19 +809,19 @@ class SwitchPage(Page):
             google.clean_psid(psid)
             prepare.check(label)
         except (ValueError, drives.DriveError, google.GoogleError) as error:
-            self.window.tell("Please check", str(error)[0].upper() + str(error)[1:])
+            self.window.tell("Please check", said(error))
             return
         entry = Gtk.Entry(activates_default=True, placeholder_text="ERASE")
         entry.update_property([Gtk.AccessibleProperty.LABEL], ["Type ERASE"])
-        ask(self.window, f"Erase {self.drive.name}?", "Every file on this drive is destroyed and cannot be brought "
-            "back. Type ERASE to go on.", "Erase everything", lambda: self.reset(psid, label, entry.get_text().strip()),
+        ask(self.window, f"Erase {self.drive.name}?", f"{self.on_it()}. Every file on it is destroyed and cannot be "
+            "brought back. Type ERASE to go on.", "Erase everything", lambda: self.reset(psid, label, entry.get_text().strip()),
             danger=True, extra=entry)
 
     def reset(self, psid, label, word):
         def done(_, error):
             self.window.refresh()
             if error:
-                self.window.tell("That did not work", str(error)[0].upper() + str(error)[1:])
+                self.window.tell("That did not work", said(error))
                 return
             self.ready = True
             self.fill()
@@ -798,7 +829,7 @@ class SwitchPage(Page):
             self.window.toast("Nothing was erased")
             return
         self.window.wait("Resetting the drive. Do not unplug it", lambda: security.request(
-            "erase", self.drive.path, psid=psid, label=label, confirm=word), done)
+            "erase", self.drive.path, serial=self.drive.serial, psid=psid, label=label, confirm=word), done)
 
     def set_password(self):
         self.window.pop()
@@ -865,7 +896,7 @@ class SetupPage(Page):
                 if self.service.get_active():
                     self.window.switch_service(True)
         except (jobs.JobError, OSError, ValueError) as error:
-            self.window.tell("Please check", str(error))
+            self.window.tell("Please check", said(error))
             return
         self.window.back("You are all set")
 
@@ -928,8 +959,10 @@ class Window(Adw.ApplicationWindow):
             fresh = (listing, str(error or ""), service, config.load(), config.history(5), set(self.running))
             if fresh != getattr(self, "_shown", None):
                 self._shown = fresh
-                self.drives, self.problem, self.service = fresh[:3]
+                before, (self.drives, self.problem, self.service) = self.drives, fresh[:3]
                 self.home.fill()
+                for page in self.pages if self.drives != before else ():
+                    page.drives_changed()
             if then:
                 then()
         background(lambda: (drives.external(), daemon.service_state()), done)
@@ -985,7 +1018,14 @@ class Window(Adw.ApplicationWindow):
     def wait(self, text, work, done):
         """Show that the drive is busy, unless it answers at once."""
         shown = []
-        timer = GLib.timeout_add(250, lambda: shown.append(busy(self, text)) or False)
+
+        def show():
+            # Not while the system asks for permission, which takes the focus away. Ubuntu's desktop would then
+            # lose track of the mouse, and ignore clicks until it moves.
+            if WINDOWS or self.is_active():
+                shown.append(busy(self, text))
+            return not shown
+        timer = GLib.timeout_add(250, show)
 
         def finish(result, error):
             if shown:
@@ -1008,7 +1048,7 @@ class Window(Adw.ApplicationWindow):
                 self.toast(f"{name}: {result.copied} copied"
                            + (f", {len(result.problems)} not handled" if result.problems else ""))
             elif not (failed and failed(error)):
-                self.tell(f"{name} did not finish", str(error))
+                self.tell(f"{name} did not finish", said(error))
             self.refresh()
         background(action, done)
 
@@ -1047,12 +1087,12 @@ class Window(Adw.ApplicationWindow):
         try:
             jobs.pause(job["id"], not job.get("paused"))
         except (jobs.JobError, OSError) as error:
-            self.tell("That did not work", str(error))
+            self.tell("That did not work", said(error))
         self.refresh()
 
     def health(self, drive):
-        self.wait("Asking the drive", lambda: security.request("health", drive.path), lambda found, error: self.tell(
-            drive.name, str(error) if error else "\n".join(health.describe(found))))
+        self.wait("Asking the drive", lambda: security.request("health", drive.path, serial=drive.serial), lambda found, error: self.tell(
+            drive.name, said(error) if error else "\n".join(health.describe(found))))
 
     def remove_job(self, job):
         def go():
@@ -1084,19 +1124,19 @@ class Window(Adw.ApplicationWindow):
 
         def done(_, error):
             if error:
-                self.tell("Background service", str(error))
+                self.tell("Background service", said(error))
                 self._shown = None
             self.refresh()
         background(lambda: daemon.service_switch(on), done)
 
     def mount(self, volume):
         background(lambda: drives.mount(volume),
-                   lambda _, e: self.tell("Could not mount", str(e)) if e else self.refresh())
+                   lambda _, e: self.tell("Could not mount", said(e)) if e else self.refresh())
 
     def eject(self, drive):
         def done(_, error):
             if error:
-                self.tell("Could not eject", str(error))
+                self.tell("Could not eject", said(error))
             else:
                 self.toast("It is safe to unplug the drive")
             self.refresh()

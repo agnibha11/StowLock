@@ -160,7 +160,8 @@ def external():
                 placed.append((parts[0], volume))
     for (number, _), volume in sorted(placed, key=lambda p: p[0]):
         found[number].volumes.append(volume)
-    return list(found.values())
+    # Only a USB drive can be locked. A blank card in a built-in reader has nothing to offer.
+    return [d for d in found.values() if d.usb or d.volumes or os.environ.get("STOWLOCK_ALLOW_LOOP") == "1"]
 
 
 def read_only(root):
