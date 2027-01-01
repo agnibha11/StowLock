@@ -427,8 +427,10 @@ def movement(window):
             assert outer[:] == area[:], ("it fills the screen without the taskbar", outer[:], area[:])
         if change != window.minimize:
             assert [outer[2] - outer[0], outer[3] - outer[1]] == inner[2:], (change.__name__, outer[:], inner[:])
+            shadow = inner[3] - window.get_height()
             sizes.append((window.get_width(), window.get_height()))
-    assert sizes[0] > sizes[1] == sizes[2] == (640, 760), sizes
+    usual = 640, min(760, user32.GetSystemMetrics(1) - shadow)  # GTK makes no window higher than the screen
+    assert sizes[0] > sizes[1] == sizes[2] == usual, (sizes, usual)
     frame.caption = real
     usual, frame.animate = frame.animate, None
     gui.animate_windows()  # the window has to open even where this does not work
