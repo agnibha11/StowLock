@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import errno
 import io
@@ -16,6 +17,12 @@ from stowlock.opal import recovery
 from stowlock.opal.protocol import Named
 from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword, drive_key
 from stowlock.opal.transport import TransportError, command
+
+if os.name == "nt":
+    @pytest.fixture(autouse=True)
+    def no_disk_of_ubuntu(monkeypatch):
+        """The drives here are listed as on Ubuntu, which reserves the whole disk. Windows holds its volumes."""
+        monkeypatch.setattr(security, "_alone", lambda path: contextlib.nullcontext())
 
 
 def test_known_encodings():
