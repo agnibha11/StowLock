@@ -8,7 +8,8 @@ import time
 from ..popup import NO_WINDOW, TimeLeft
 
 try:
-    from .widgets import Adw, GLib, Gtk, Loader, Pango, Smooth, animate_windows, apply_theme, button, clean
+    from .widgets import (NO_HYPHENS, Adw, GLib, Gtk, Loader, Pango, Smooth, animate_windows, apply_theme, button,
+                          clean)
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(NO_WINDOW)
@@ -31,7 +32,8 @@ class ProgressWindow(Adw.Window):
     def __init__(self, name, drive, **properties):
         super().__init__(title="StowLock", default_width=420, resizable=False, **properties)
         self.left = TimeLeft()
-        long = dict(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0)  # also a name without any space
+        long = dict(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0,  # also a name without any space
+                    attributes=NO_HYPHENS)
         self.heading = Gtk.Label(label=clean(f"Backing up {name}"), **long)
         self.heading.add_css_class("title-3")
         self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)

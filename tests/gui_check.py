@@ -155,7 +155,11 @@ def script():
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
     assert [j["schedule"]["every"] for j in config.load()["jobs"] if j["type"] == "backup"] == ["connect"]
     bar, = progress()
-    assert bar.phase == "done" and bar.bar.get_fraction() == 1, bar.phase
+    for _ in range(20):  # it glides to the end
+        if bar.bar.get_fraction() == 1:
+            break
+        yield 300
+    assert bar.phase == "done" and bar.bar.get_fraction() == 1, (bar.phase, bar.bar.get_fraction())
     shoot("3-complete")
     bar.update({"phase": "copy", "done": 6 * 10**9, "total": 14 * 10**9, "number": 412, "count": 968,
                 "name": "Pictures/Holiday/beach.jpg"})

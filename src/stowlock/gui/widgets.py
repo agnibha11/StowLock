@@ -173,6 +173,9 @@ class Glide:
         return False
 
 
+NO_HYPHENS = Pango.AttrList.from_string("0 -1 insert-hyphens false")  # they would look like a part of a name
+
+
 class Smooth:
     """Moves a progress bar to each new value instead of jumping there."""
 
@@ -279,7 +282,7 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     for words, style in ((title, "title-3"), (text, None)):
         label = Gtk.Label(label=clean(words), wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44,
                           selectable=not style, justify=Gtk.Justification.CENTER, focusable=False)
-        label.set_attributes(Pango.AttrList.from_string("0 -1 insert-hyphens false"))  # they would look like a part of a name
+        label.set_attributes(NO_HYPHENS)
         if style:
             label.add_css_class(style)
         elif sum(1 + len(line) // 44 for line in words.splitlines()) > 16:  # the buttons must stay on the screen
