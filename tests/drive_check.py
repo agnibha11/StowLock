@@ -397,7 +397,10 @@ def main(quick):
     drive, volume = choose()
     top = os.path.join(volume.mount, "StowLock")
     while others_at_work():
-        input(f"Seagate Toolkit is running ({', '.join(others_at_work())}). Quit it, then press Enter: ")
+        say(f"Seagate Toolkit is still running: {', '.join(others_at_work())}")
+        say("Right-click its symbol near the clock and choose Quit. Its service goes on after that: press the Windows")
+        say('key, type Services, open it, right-click "Toolkit Service" and choose Stop. It is back after a restart.')
+        input("Then press Enter: ")
     if os.path.lexists(top):
         say(f"{top} is there already, and this test only uses a new one. Nothing was done.")
         return

@@ -27,7 +27,8 @@ How StowLock protects your drive and your computer, and what no software can pro
 ## Files on a drive
 
 StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
-restore never follow links that lead out of their own folders. Restoring puts files back only into folders
+restore never follow links that lead out of their own folders. File names that Windows cannot use are
+reported and left alone. Restoring puts files back only into folders
 that are in your settings, or into one that you choose.
 
 ## Known flaws in similar tools
@@ -41,6 +42,8 @@ StowLock is checked against published flaws of drive and backup software:
 | Passwords are turned into keys too weakly | [CVE-2021-36750](https://www.cve.org/CVERecord?id=CVE-2021-36750), ENC DataVault, sold with USB drives of several brands | scrypt, with a different result on every drive |
 | Links make a restore write to other places | [CVE-2025-8612](https://www.cve.org/CVERecord?id=CVE-2025-8612), AOMEI Backupper | Such links are refused, and restoring runs without administrator rights |
 | OpenSSL reads settings from a folder that anyone can create | [CVE-2020-10138](https://www.cve.org/CVERecord?id=CVE-2020-10138), Acronis Cyber Backup | It looks only in StowLock's own folder |
+| A service with full rights takes commands from a file that anyone can change | [CVE-2026-1995](https://www.cve.org/CVERecord?id=CVE-2026-1995), IDrive | There is no such service, and the helper takes its request only through the private channel |
+| A packed program loads code from a folder that another program names | [GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr), PyInstaller | StowLock is packed in the way that is not affected, and its own test tries this |
 | A driver does not check who uses it | [CVE-2026-12780](https://www.cve.org/CVERecord?id=CVE-2026-12780), AOMEI Backupper | StowLock installs no driver |
 
 ## What StowLock cannot protect you from

@@ -7,7 +7,9 @@ It takes about 30 minutes. Extract the whole ZIP file first, for example to your
 Before you start
 ----------------
 
-* Quit Seagate Toolkit if it is installed: right-click its symbol near the clock and choose Quit.
+* Quit Seagate Toolkit if it is installed: right-click its symbol near the clock and choose Quit. Then press
+  the Windows key, type Services, open it, right-click "Toolkit Service" and choose Stop. It starts again
+  with Windows.
 * Do not set a password on the drive yet.
 * Never choose "Start" under "Coming from Seagate Toolkit?". It erases the drive.
 * Everything in the drive's StowLock folder will be deleted after the test. Use only copies there.
