@@ -1127,7 +1127,7 @@ def test_a_drive_that_does_not_answer_is_not_an_empty_place(pair, monkeypatch):
     real, looks = os.lstat, []
 
     def lstat(path, *args, **more):
-        if str(path) == str(usb / "a"):
+        if str(path).endswith(str(usb / "a")):  # Windows has two spellings
             looks.append(path)
             if len(looks) == fails:
                 raise OSError(errno.EBUSY, "Device or resource busy")
@@ -1284,7 +1284,7 @@ def test_an_import_goes_on_after_a_bad_spot_but_not_without_the_card(tmp_path, b
     bad_spots.update({card / "a", card / "b", card / "c"})
     shutil.rmtree(to)
     real = os.path.isdir
-    monkeypatch.setattr(os.path, "isdir", lambda path: str(card) != str(path) and real(path))
+    monkeypatch.setattr(os.path, "isdir", lambda path: not str(path).endswith(str(card)) and real(path))
     with pytest.raises(OSError, match="card was unplugged"):
         importer.run(str(card), str(to), today="day")
 
