@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -289,6 +289,29 @@ def test_everything_but_the_password_works_on_any_drive(pc, monkeypatch):
     assert jobs.run_import(card, drive).copied == 1
 
 
+def test_a_wrong_clock_after_switching_systems_skips_no_backup(pc):
+    home, plugged = pc
+    docs, clock = home / "home/Documents", [0.0]
+    (docs / "a").write_text("one")
+    jobs.add_backup("C", [str(docs)], plugged[0], jobs.schedule("connect"))
+    jobs.add_backup("D", [str(docs)], plugged[0], jobs.schedule("daily", "00:00"))
+    for name in "CD":
+        jobs.run(name)
+    now = datetime.now()
+    assert not jobs.is_due(jobs.get("D"), now)
+    with config.edit() as data:  # both ran while the clock was some hours ahead
+        for job in data["jobs"]:
+            job["last_ok"] = (now + timedelta(hours=5, minutes=30)).isoformat(timespec="seconds")
+    (docs / "a").write_text("second")
+    service = daemon.Service(lambda: clock[0], lambda *a: None, popup=FakePopup)
+    for _ in range(3):
+        service.step()
+        clock[0] += 5
+    service.close()
+    assert [len(i["runs"]) for i in jobs.backup_sets()] == [2, 2]  # each once more, not at every step
+    assert datetime.fromisoformat(jobs.get("C")["last_ok"]) < now + timedelta(minutes=5)
+
+
 def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
     """The same drive, used from both systems of one computer, each with its own settings."""
     home, plugged = pc
@@ -483,7 +506,15 @@ def test_guided_setup(pc, monkeypatch, capsys):
     data = config.load()
     assert data["profile"] == {"name": "Asha", "email": ""}
     assert [j["name"] for j in data["jobs"]] == ["My backup", "Mirror"]
-    assert os.stat(config._path()).st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert os.stat(config._path()).st_mode & 0o077 == 0
+    # the same drive on a system without settings: it knows its owner
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "fresh"))
+    capsys.readouterr()
+    answers = iter(["", "", "1", "n", "n"])
+    assert cli.main(["setup"]) == 0
+    assert "Welcome back, Asha" in capsys.readouterr().out
+    assert config.load()["profile"] == {"name": "Asha", "email": ""} and not config.load()["jobs"]
 
 
 def test_locking_out_a_second_run(pc):

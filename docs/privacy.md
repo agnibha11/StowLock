@@ -11,6 +11,10 @@ and its developer receives no data from it.
 Your settings, job list and history stay on your computer. Your files are copied only between
 your computer and the drives you choose. Drive passwords and recovery codes are never stored or logged.
 
+The drives you back up to also keep the name and optional email you entered, and the names of the
+computers that use them (`StowLock/profile.json`). That way StowLock recognizes your drive on
+another computer or system. Anyone who can open the drive can read this file, and you can delete it.
+
 ## Google recovery (optional)
 
 StowLock contacts Google only if you choose to use Google recovery.

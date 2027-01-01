@@ -59,10 +59,19 @@ def last_due(plan, now):
     return due if due <= now else (due - timedelta(days=1)).replace(day=1)
 
 
+def done_since(job, moment, now):
+    """Whether a job ran after a moment.
+
+    A run in the future does not count: Windows and Ubuntu read a computer's clock differently,
+    so after switching between them the time can be hours off until it is corrected online.
+    """
+    done = job.get("last_ok")
+    return bool(done) and moment <= datetime.fromisoformat(done) <= now + timedelta(minutes=1)
+
+
 def is_due(job, now):
     due = last_due(job["schedule"], now) if job["type"] == "backup" else None
-    done = job.get("last_ok")
-    return due is not None and (not done or datetime.fromisoformat(done) < due)
+    return due is not None and not done_since(job, due, now)
 
 
 def get(key):

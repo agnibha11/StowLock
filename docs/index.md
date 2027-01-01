@@ -3,10 +3,10 @@ title: StowLock
 ---
 <img src="images/home.png" width="420" alt="The StowLock window">
 
-**Backup, sync and password security for external drives on Ubuntu.**
+**Backup, sync and password security for external drives on Windows and Ubuntu.**
 
-StowLock is a free, open-source app for Ubuntu 20.04 to 26.10. It works from a desktop window
-or the terminal.
+StowLock is a free, open-source app for Windows 10 and 11 and Ubuntu 20.04 to 26.10. It works from
+a desktop window, and on Ubuntu also from the terminal.
 
 - **Backup and restore:** copies the folders you choose when your drive is connected, and keeps older versions.
 - **Mirror and sync:** keeps folders the same on your computer and your drive.

@@ -126,6 +126,7 @@ class Popup:
 
 def connect():
     """What the background program does when the drive appears."""
+    time.sleep(1.1)  # times are kept in whole seconds, and nobody plugs a drive in twice in one
     Popup.shown.clear()
     told = []
     service = daemon.Service(tell=lambda *a: told.append(a), popup=Popup, show=lambda: True)

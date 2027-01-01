@@ -82,7 +82,7 @@ class Service:
             key = job["id"]
             waiting = self.retry.get(key, 0) > self.clock()
             if job["type"] == "backup":
-                if not waiting and (self._just_connected(job) or jobs.is_due(job, now)):
+                if not waiting and (self._just_connected(job, now) or jobs.is_due(job, now)):
                     self._backup(job, ready[job["drive"]].label, data["progress"])
             elif job["live"]:
                 active.add(key)
@@ -127,12 +127,11 @@ class Service:
             del self.arrived[uuid]
             self.served -= {job["id"] for job in listed if job["drive"] == uuid}
 
-    def _just_connected(self, job):
+    def _just_connected(self, job, now):
         """Once per connection, unless it was already run by hand since."""
         if job["schedule"]["every"] != "connect" or job["id"] in self.served:
             return False
-        done = job.get("last_ok")
-        return not done or datetime.fromisoformat(done) < self.arrived[job["drive"]]
+        return not jobs.done_since(job, self.arrived[job["drive"]], now)
 
     def _backup(self, job, label, show):
         key, name = job["id"], job["name"]

@@ -98,8 +98,14 @@ def new_recovery_code():
 # ---------- commands ----------
 
 def cmd_setup(args):
-    print("Welcome to StowLock. This takes about a minute. Nothing leaves this computer.\n")
-    old = config.load()["profile"] or {}
+    print("Welcome to StowLock. This takes about a minute. Your name and email are kept on this computer\n"
+          "and on the drives you back up to, never online.\n")
+    old = config.load()["profile"]
+    card = None if old else next(filter(None, (config.read_card(v.mount) for v in drives.volumes() if v.mount)), None)
+    if card:
+        show(f"Welcome back, {card['name']}. Your drive is already set up on {' and '.join(card['computers'])}.\n"
+             "This system gets its own backup plan, and its backups are kept apart on the drive.\n")
+    old = old or card or {}
     config.set_profile(ask("Your name", old.get("name", "") or getpass.getuser()),
                        ask("Email (optional, only shown to you)", old.get("email", "")))
     while not (ready := [v for v in drives.volumes() if v.mount]):
