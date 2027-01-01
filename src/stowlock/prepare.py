@@ -18,7 +18,7 @@ ALIGN = 1 << 20
 
 def check(label):
     """Everything that could stop it, so that it is found before the drive is erased."""
-    if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9 _-]{1,11}", label) or not label.strip():
+    if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9 _-]{0,10}", label):
         raise DriveError("use 1 to 11 letters and numbers for the drive's name")
     if not WINDOWS:
         for tool, package in (("mkfs.exfat", "exfatprogs"), ("busctl", "systemd")):

@@ -129,7 +129,8 @@ class Syncer:
                 base.pop(rel, None)
                 if before:
                     base[rel] = before
-        self.before = {rel: before for rel, before in unsure.items() if scans[1].unknown(rel)}
+        unseen = {rel: before for rel, before in unsure.items() if scans[1].unknown(rel)}
+        self.before = dict(unseen)
         result = Result()
         for side, found in enumerate(scans):
             for bad, why in found.unreadable.items():
@@ -230,7 +231,7 @@ class Syncer:
                 fsops.save_names(drive, *([old] if fsops.exists(old) else ()))
             finished = True
         finally:
-            save_baseline(self.baseline, base, () if finished else self.before)
+            save_baseline(self.baseline, base, unseen if finished else self.before)
         return result
 
     def _on_drive(self, rel, base):

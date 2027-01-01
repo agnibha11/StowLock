@@ -138,11 +138,11 @@ def history(limit=50, job=None):
     """Newest first."""
     records = []
     try:
-        with open(os.path.join(state_dir(), "history.jsonl"), encoding="utf-8") as file:
+        with open(os.path.join(state_dir(), "history.jsonl"), encoding="utf-8", errors="replace") as file:
             for line in file:
                 try:
-                    records.append(json.loads(line))
-                except ValueError:
+                    records += [r for r in [json.loads(line)] if isinstance(r, dict)]
+                except (ValueError, RecursionError):
                     continue  # a half-written line after a power cut
     except FileNotFoundError:
         pass

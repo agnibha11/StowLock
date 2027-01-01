@@ -54,6 +54,8 @@ StowLock is checked against published flaws of drive and backup software:
 | OpenSSL reads settings from a folder that anyone can create | [CVE-2020-10138](https://www.cve.org/CVERecord?id=CVE-2020-10138), Acronis Cyber Backup | It looks only in StowLock's own folder |
 | A service with full rights takes commands from a file that anyone can change | [CVE-2026-1995](https://www.cve.org/CVERecord?id=CVE-2026-1995), IDrive | There is no such service, and the helper takes its request only through the private channel |
 | A packed program loads code from a folder that another program names | [GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr), PyInstaller | StowLock is packed in the way that is not affected, and its own test tries this |
+| Installed in a folder of its own, other people who use the computer can change a program that runs with full rights | [CVE-2026-16157](https://www.cve.org/CVERecord?id=CVE-2026-16157), Duplicati | The installer accepts only Windows' protected folder for programs |
+| A drive's name that starts with a dash is taken for a command | [CVE-2026-111581](https://www.cve.org/CVERecord?id=CVE-2026-111581), libblockdev, which Ubuntu uses for drives | Such names are refused |
 | A driver does not check who uses it | [CVE-2026-12780](https://www.cve.org/CVERecord?id=CVE-2026-12780), AOMEI Backupper | StowLock installs no driver |
 
 ## What StowLock cannot protect you from

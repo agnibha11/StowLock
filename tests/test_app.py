@@ -903,3 +903,11 @@ def test_a_notification_about_a_name_that_is_not_text_still_appears(monkeypatch)
         monkeypatch.setattr(service, "notify", lambda *args: shown.append(args))
         daemon.notify("x", "\ud800")
         assert shown[-1] == ("x", "?")
+
+
+def test_a_damaged_history_is_still_shown(pc):
+    config.log({"job": "a", "time": "1"})
+    with open(os.path.join(config.state_dir(), "history.jsonl"), "ab") as file:
+        file.write(b'{"job": "b"\n\x00\xff\xfe\n12\n[]\n' + b"[" * 100_000 + b"\n")
+    config.log({"job": "c", "time": "2"})
+    assert [r["job"] for r in config.history()] == ["c", "a"]

@@ -61,6 +61,13 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Code: Integer;
 begin
+  { The command line can name another folder. Other people who use the computer could change the files there,
+    and StowLock asks the drive for its password with administrator rights. }
+  if CompareText(ExtractFileDir(ExpandFileName(ExpandConstant('{app}'))), ExpandConstant('{autopf}')) <> 0 then begin
+    Result := 'StowLock can only be installed in ' + ExpandConstant('{autopf}') + ', where other people who use ' +
+      'this computer cannot change it.';
+    Exit;
+  end;
   { An earlier version may be running in the background, and would keep its files in use. }
   if FileExists(ExpandConstant('{app}\StowLock.exe')) then
     Exec(ExpandConstant('{app}\StowLock.exe'), '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code);

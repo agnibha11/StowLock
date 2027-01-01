@@ -1034,7 +1034,8 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, faul
     print(steps, "pulls")
 
 
-def test_a_sync_that_was_cut_off_does_not_trust_a_forgetful_drive(pair, monkeypatch):
+@pytest.mark.parametrize("unread", [None, "edited", "both", "new", ""])
+def test_a_sync_that_was_cut_off_does_not_trust_a_forgetful_drive(pair, monkeypatch, unread):
     """A drive can lose what it got in the last seconds. That must not look as if somebody had changed it there."""
     pc, usb, job, archive = pair
     for name in ("same", "edited", "deleted", "both", "d/later"):
@@ -1057,6 +1058,18 @@ def test_a_sync_that_was_cut_off_does_not_trust_a_forgetful_drive(pair, monkeypa
     mine = {k: v for k, v in tree(pc).items()}
     assert mine["both"] == "mine" and "theirs" in mine.values()
     shutil.rmtree(usb), shutil.copytree(before, usb), shutil.rmtree(archive, ignore_errors=True)  # it forgot everything
+    if unread is not None:  # and for a while, a part of it cannot even be read
+        def scan(root, *args):
+            found = look(root, *args)
+            if root == job.roots[1]:
+                found.unreadable[unread] = "it does not answer"
+                found.files = {rel: item for rel, item in found.files.items() if not found.unknown(rel)}
+            return found
+        with monkeypatch.context() as patch:
+            look = fsops.scan
+            patch.setattr(fsops, "scan", scan)
+            for _ in range(2):
+                assert len(job.run().problems) == 1
     assert not job.run().problems
     assert tree(pc) == mine == {k: v for k, v in tree(usb).items() if k != sync.MARKER}
     (usb / "new/1").unlink()  # what a person deletes after a run that ended well stays deleted

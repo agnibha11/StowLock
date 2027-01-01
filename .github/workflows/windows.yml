@@ -79,6 +79,14 @@ jobs:
       - name: Libraries next to the installer are not used
         shell: pwsh
         run: tests\installer_check.ps1 (Get-Item dist\StowLock-*-setup.exe).FullName
+      - name: It installs only where others cannot change it
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\StowLock-*-setup.exe).FullName
+          foreach ($folder in 'C:\StowLock', "$env:ProgramFiles\..\StowLock", "$env:PUBLIC\StowLock") {
+            $done = Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES',"/DIR=`"$folder`"" -Wait -PassThru
+            if ($done.ExitCode -eq 0 -or (Test-Path "$folder\StowLock.exe")) { throw "it installed into $folder" }
+          }
       - name: Install it
         shell: pwsh
         run: |

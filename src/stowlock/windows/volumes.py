@@ -285,7 +285,7 @@ $null = $p | Format-Volume -FileSystem exFAT -NewFileSystemLabel '{label}' -Conf
 
 def format_disk(number, label, run):
     """Give an erased drive one empty exFAT partition. Needs administrator rights."""
-    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,11}", label):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9 _-]{0,10}", label):
         raise drives.DriveError("use 1 to 11 letters and numbers for the drive's name")
     room = ctypes.create_unicode_buffer(300)
     api.kernel32.GetSystemWindowsDirectoryW(room, 300)
