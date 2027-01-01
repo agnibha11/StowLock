@@ -47,7 +47,7 @@ class BackupSet:
             names = os.listdir(folder)
         except FileNotFoundError:
             return []
-        names = [n.removesuffix(suffix) for n in names if n.endswith(suffix)]
+        names = [n[:len(n) - len(suffix)] for n in names if n.endswith(suffix)]
         return sorted(n for n in names if STAMP_RE.fullmatch(n))
 
     def runs(self):
@@ -78,7 +78,8 @@ class BackupSet:
         fsops.remove_stale_temps(self.current)
         result = Result()
         runs = self.runs()
-        before = self.manifest(runs[-1])["files"] if runs else {}
+        previous = self.manifest(runs[-1]) if runs else {}
+        before = previous.get("files", {})
         run = next_stamp(runs + self._stamps(self.versions), now)
         archive = os.path.join(self.versions, run)
 
@@ -96,9 +97,29 @@ class BackupSet:
         if stored.unreadable:
             raise OSError("the existing backup on the drive could not be read: "
                           + "; ".join(stored.unreadable.values()))
-        state = {rel: [e.size, e.mtime_ns, e.link, before.get(rel, [0, 0, None, None])[3]]
+        state = {rel: [e.size, e.mtime_ns, e.link, *before.get(rel, [0, 0, None, None, e.mode])[3:5]]
                  for rel, e in stored.files.items()}
-        if fsops.ignores_case(self.current):
+        can = fsops.traits(self.current)
+        # Names and links the drive cannot hold are kept in the manifest instead.
+        names, links = {}, {}
+        if not can.links:
+            links = {rel: wanted.pop(rel)[1].link for rel, (_, item) in list(wanted.items())
+                     if item.link is not None}
+            links.update({rel: link for rel, link in previous.get("links", {}).items()
+                          if any(rel == p or rel.startswith(p + "/") for p in keep_prefixes)})
+        if can.plain_names:
+            keep_prefixes = [fsops.portable(p) for p in keep_prefixes]
+            spelled = {}
+            for rel, found in wanted.items():
+                name = fsops.portable(rel)
+                if name in spelled or name != rel and name in wanted:
+                    result.problems.append([found[0], "its name clashes with another file on the drive"])
+                    continue
+                spelled[name] = found
+                if name != rel:
+                    names[name] = rel
+            wanted = spelled
+        if can.case_blind:
             for rel in fsops.case_clashes(wanted):
                 result.problems.append([wanted.pop(rel)[0],
                                         "another file has the same name apart from upper/lower case"])
@@ -110,7 +131,7 @@ class BackupSet:
         for rel, (path, item) in wanted.items():
             old = stored.files.get(rel)
             if old and self._unchanged(path, item, rel, old, before):
-                state[rel][3] = item.mtime_ns
+                state[rel][3:] = [item.mtime_ns, item.mode]
             else:
                 todo.append((rel, path, old))
         needed = sum(wanted[rel][1].size for rel, _, _ in todo)
@@ -135,7 +156,7 @@ class BackupSet:
                 progress(number, len(todo), rel)
             try:
                 source, copy = fsops.put(path, self.current, rel, archive, expect=old)
-                state[rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns]
+                state[rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
                 result.copied += 1
                 result.bytes += source.size
             except (OSError, FileProblem) as error:
@@ -146,8 +167,12 @@ class BackupSet:
                     state.pop(rel, None)
                 result.problems.append([path, fsops.explain(error)])
 
-        if result.changed or not runs:
-            self._save_manifest(run, {"sources": {labels[s]: s for s in sources}, "files": state})
+        names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
+        names = {k: v for k, v in names.items() if k in state}
+        modes_changed = any(before.get(rel, item)[4] != item[4] for rel, item in state.items())
+        if (result.changed or not runs or modes_changed or links != previous.get("links", {})):
+            self._save_manifest(run, {"sources": {labels[s]: s for s in sources}, "files": state,
+                                      "names": names, "links": links})
             self.prune(keep)
         else:
             run = runs[-1]
@@ -190,6 +215,32 @@ class BackupSet:
                     return path
         return os.path.join(self.current, rel)
 
+    def files(self, run):
+        """Original paths in a run, for listing."""
+        data = self.manifest(run)
+        return sorted([data["names"].get(rel, rel) for rel in data["files"]] + list(data["links"]))
+
+    def _keep_existing(self, destination, result):
+        stem, ext = os.path.splitext(destination)
+        when = datetime.now().strftime("%Y-%m-%d %H%M%S")
+        aside = fsops._free_name(f"{stem} (before restore {when}){ext}")
+        os.rename(destination, aside)
+        result.conflicts.append(aside)
+
+    def _restore_link(self, link, root, place, result):
+        destination = os.path.join(root, place)
+        os.makedirs(root, exist_ok=True)
+        fsops.make_parent(root, place)
+        if os.path.lexists(destination):
+            found = fsops.entry(destination)
+            if found is None:
+                raise FileProblem("a folder with the same name is in the way")
+            if found.link == link:
+                return
+            self._keep_existing(destination, result)
+        os.symlink(link, destination)
+        result.copied += 1
+
     def restore(self, run=None, only=(), target=None, progress=None):
         """Restore files from a run.
 
@@ -202,12 +253,14 @@ class BackupSet:
         run = run or runs[-1]
         data = self.manifest(run)
         only = [p.strip("/") for p in only]
-        chosen = {rel: item for rel, item in data["files"].items()
+        chosen = {data["names"].get(rel, rel): (rel, *item) for rel, item in data["files"].items()}
+        chosen.update({rel: (None, 0, 0, link, None, None) for rel, link in data["links"].items()})
+        chosen = {rel: item for rel, item in chosen.items()
                   if not only or any(rel == p or rel.startswith(p + "/") for p in only)}
         if only and not chosen:
             raise ValueError("nothing in that version matches: " + ", ".join(only))
         result = Result()
-        for number, (rel, (size, mtime, link, _)) in enumerate(sorted(chosen.items()), 1):
+        for number, (rel, (kept, size, _, link, _, mode)) in enumerate(sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
             label, _, inner = rel.partition("/")
@@ -218,7 +271,10 @@ class BackupSet:
             try:
                 if not root:
                     raise FileProblem("its original folder is unknown; restore to another folder")
-                stored = self.locate(rel, run)
+                if kept is None:
+                    self._restore_link(link, root, place, result)
+                    continue
+                stored = self.locate(kept, run)
                 found = fsops.entry(stored)
                 if found is None or (found.link, found.size) != (link, size):
                     raise FileProblem("the stored copy is missing or damaged")
@@ -228,12 +284,8 @@ class BackupSet:
                         continue
                     if fsops.entry(destination) is None:
                         raise FileProblem("a folder with the same name is in the way")
-                    stem, ext = os.path.splitext(destination)
-                    when = datetime.now().strftime("%Y-%m-%d %H%M%S")
-                    aside = fsops._free_name(f"{stem} (before restore {when}){ext}")
-                    os.rename(destination, aside)
-                    result.conflicts.append(aside)
-                fsops.put(stored, root, place)
+                    self._keep_existing(destination, result)
+                fsops.put(stored, root, place, mode=mode)
                 result.copied += 1
                 result.bytes += size
             except (OSError, FileProblem) as error:

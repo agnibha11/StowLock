@@ -278,3 +278,48 @@ def test_import_skips_known_and_keeps_same_names(tmp_path):
     assert importer.run(str(card), str(to), today="2027-01-01").copied == 1
     assert tree(to) == {"2027-01-01/DCIM/1.jpg": "sunset", "2027-01-01/DCIM/1 (2).jpg": "sunris"}
     assert tree(card) == {"DCIM/1.jpg": "sunris"}
+
+
+# ---------- drives that cannot store everything ----------
+
+def test_names_links_and_permissions_survive_a_limited_drive(tmp_path, monkeypatch):
+    monkeypatch.setattr(fsops, "traits", lambda _: fsops.Traits(True, True, False, False))
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "a:b?/c. ", "odd")
+    write(src, "a%3Ab", "percent")
+    write(src, "key", "secret").chmod(0o600)
+    (src / "link").symlink_to("key")
+    first, result = store.run([str(src)])
+    assert not result.problems
+    stored = tree(tmp_path / "d" / "current")
+    assert set(stored) == {"s/a%3Ab%3F/c.%20", "s/a%3Ab", "s/key"}
+    for path in (tmp_path / "d/current").rglob("*"):
+        path.chmod(0o777)
+    assert store.run([str(src)])[0] == first  # nothing new to save
+    (src / "link").unlink()
+    second, _ = store.run([str(src)])
+    assert second != first
+    store.restore(first, target=str(tmp_path / "o"))
+    assert tree(tmp_path / "o/s") == {"a:b?/c. ": "odd", "a%3Ab": "percent", "key": "secret",
+                                      "link": ("link", "key")}
+    assert (tmp_path / "o/s/key").stat().st_mode & 0o777 == 0o600
+    store.restore(second, target=str(tmp_path / "p"))
+    assert "link" not in tree(tmp_path / "p/s")
+
+
+def test_sync_from_a_drive_without_permissions_keeps_ours(pair, monkeypatch):
+    a, b, s, _ = pair
+    monkeypatch.setattr(fsops, "traits", lambda p: fsops.Traits(False, False, True, p == str(a)))
+    write(a, "key", "1").chmod(0o600)
+    s.run()
+    write(b, "key", "22").chmod(0o777)
+    write(b, "new", "3").chmod(0o777)
+    s.run()
+    assert (a / "key").read_text() == "22"
+    assert (a / "key").stat().st_mode & 0o777 == 0o600
+    assert (a / "new").stat().st_mode & 0o777 == 0o644
+
+
+def test_probe_leaves_nothing_behind(tmp_path):
+    assert fsops.traits(str(tmp_path)) == fsops.Traits(False, False, True, True)
+    assert os.listdir(tmp_path) == []

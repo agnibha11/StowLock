@@ -3,9 +3,12 @@
 Nothing here overwrites or deletes user data directly: old content is always
 moved to an archive path first, and new content appears by atomic rename.
 """
+from __future__ import annotations
+
 import errno
 import fnmatch
 import os
+import re
 import secrets
 import stat
 from dataclasses import dataclass, field
@@ -27,6 +30,7 @@ class Entry:
     size: int
     mtime_ns: int
     link: str | None = None
+    mode: int | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -86,9 +90,9 @@ def entry(path):
     except (FileNotFoundError, NotADirectoryError):
         return None
     if stat.S_ISLNK(info.st_mode):
-        return Entry(0, 0, os.readlink(path))
+        return Entry(0, 0, os.readlink(path), None)
     if stat.S_ISREG(info.st_mode):
-        return Entry(info.st_size, info.st_mtime_ns)
+        return Entry(info.st_size, info.st_mtime_ns, None, info.st_mode & 0o777)
     return None
 
 
@@ -164,6 +168,10 @@ def _sync_folder(path):
         os.close(fd)
 
 
+def _private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def _free_name(path):
     if not os.path.lexists(path):
         return path
@@ -174,7 +182,7 @@ def _free_name(path):
     raise FileProblem("too many archived copies of this file")
 
 
-def _write_temp(source, folder):
+def _write_temp(source, folder, mode=None):
     """Copy source next to its destination. Returns (temp path, source Entry)."""
     before = entry(source)
     if before is None:
@@ -182,17 +190,19 @@ def _write_temp(source, folder):
     temp = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}")
     try:
         if before.link is not None:
-            os.symlink(before.link, temp)
+            try:
+                os.symlink(before.link, temp)
+            except PermissionError:
+                raise FileProblem("links cannot be stored on that drive") from None
             return temp, before
         # O_NOFOLLOW: the file must not turn into a link after we looked at it.
         fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as reader, open(temp, "xb") as writer:
-            mode = os.fstat(reader.fileno()).st_mode & 0o777
+        with os.fdopen(fd, "rb") as reader, open(temp, "xb", opener=_private) as writer:
             while chunk := reader.read(1 << 20):
                 writer.write(chunk)
             writer.flush()
             try:
-                os.fchmod(writer.fileno(), mode | 0o600)
+                os.fchmod(writer.fileno(), (before.mode if mode is None else mode) | 0o600)
             except OSError:
                 pass  # exFAT and NTFS have no Unix permissions
             os.fsync(writer.fileno())
@@ -239,16 +249,17 @@ def prune_empty_parents(root, rel):
         parent = os.path.dirname(parent)
 
 
-def put(source, root, rel, archive_root=None, expect=...):
+def put(source, root, rel, archive_root=None, expect=..., mode=None):
     """Copy source to root/rel, archiving what was there.
 
     expect is the Entry (or None) the caller saw at the destination. If it has
-    changed since, nothing is touched. Returns (source Entry, destination Entry).
+    changed since, nothing is touched. mode overrides the source permissions.
+    Returns (source Entry, destination Entry).
     """
     os.makedirs(root, exist_ok=True)
     make_parent(root, rel)
     target = os.path.join(root, rel)
-    temp, copied = _write_temp(source, os.path.dirname(target))
+    temp, copied = _write_temp(source, os.path.dirname(target), mode)
     try:
         if expect is not ... and entry(target) != expect:
             raise FileProblem("the destination changed meanwhile; it will be retried")
@@ -269,16 +280,54 @@ def put(source, root, rel, archive_root=None, expect=...):
     return copied, entry(target)
 
 
-def ignores_case(folder):
-    """True when names differing only in case are the same file here."""
-    name = f"{PREFIX}case-{secrets.token_hex(4)}"
-    path = os.path.join(folder, name)
-    with open(path, "x"):
-        pass
+@dataclass(frozen=True)
+class Traits:
+    """What the filesystem under a folder can store."""
+    case_blind: bool
+    plain_names: bool   # refuses characters such as ? and :
+    links: bool
+    modes: bool
+
+
+def traits(folder):
+    stem = os.path.join(folder, f"{PREFIX}probe-{secrets.token_hex(4)}")
+    made = []
+
+    def attempt(action, path):
+        try:
+            action(path)
+        except OSError as error:
+            if is_fatal(error):
+                raise
+            return False
+        made.append(path)
+        return True
+
+    def touch(path):
+        with open(path, "x"):
+            pass
     try:
-        return os.path.lexists(os.path.join(folder, name.upper()))
+        touch(stem)
+        made.append(stem)
+        os.chmod(stem, 0o600) if os.stat(stem).st_mode & 0o77 else None
+        return Traits(
+            case_blind=os.path.lexists(os.path.join(folder, os.path.basename(stem).upper())),
+            plain_names=not attempt(touch, stem + "?:"),
+            links=attempt(lambda p: os.symlink("x", p), stem + "-link"),
+            modes=not os.stat(stem).st_mode & 0o77)
     finally:
-        os.unlink(path)
+        for path in made:
+            os.unlink(path)
+
+
+def portable(rel):
+    """Spell a path so that exFAT and NTFS accept it: what?.txt -> what%3F.txt"""
+    def fix(part):
+        out = re.sub(r'[<>:"\\|?*\x00-\x1f]', lambda m: f"%{ord(m[0]):02X}", part)
+        if out[-1] in " .":
+            out = out[:-1] + f"%{ord(out[-1]):02X}"
+        return out
+    return "/".join(map(fix, rel.split("/")))
 
 
 def case_clashes(names):

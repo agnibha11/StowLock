@@ -216,15 +216,18 @@ def cmd_restore(args):
             print("No backups found on the connected drives.")
         return 0
     found = [i for i in found if args.backup in (i["name"], f"{i['computer']}/{i['name']}")]
+    if args.drive:
+        uuid = drives.find(args.drive).uuid
+        found = [i for i in found if i["uuid"] == uuid]
     if len(found) != 1:
         raise jobs.JobError("no such backup on the connected drives" if not found else
-                            "several backups have this name; write it as COMPUTER/NAME")
+                            "several backups have this name; add --drive, or write it as COMPUTER/NAME")
     item = found[0]
     version = args.version or item["runs"][-1]
     if version not in item["runs"]:
         raise jobs.JobError(f"there is no version {version}")
     if args.list:
-        for path in sorted(item["store"].manifest(version)["files"]):
+        for path in item["store"].files(version):
             show(path)
         return 0
     if args.to is None and not args.in_place:
@@ -303,7 +306,13 @@ def cmd_security(args):
 
 
 def cmd_gui(args):
-    from .gui.app import main as gui
+    try:
+        from .gui.app import main as gui
+    except (ImportError, ValueError):
+        text = ("the window needs Ubuntu 22.04 or newer with GTK 4 and libadwaita. Try: sudo apt "
+                "install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1. All commands work without it")
+        daemon.notify("StowLock", text)
+        raise jobs.JobError(text) from None
     return gui()
 
 
@@ -353,6 +362,7 @@ def parser():
     s = add("restore", cmd_restore, "list backups, or restore files from one")
     s.add_argument("backup", nargs="?")
     s.add_argument("--version", help="default: the newest")
+    s.add_argument("--drive", help="when several drives hold a backup with this name")
     s.add_argument("--only", action="append", default=[], metavar="PATH", help="a file or folder from --list")
     where = s.add_mutually_exclusive_group()
     where.add_argument("--to", metavar="FOLDER")
@@ -361,8 +371,10 @@ def parser():
     s = add("import", cmd_import, "copy files from a card or USB stick to a drive")
     s.add_argument("source")
     s.add_argument("--to", required=True, metavar="DRIVE")
-    s.add_argument("--auto", action=argparse.BooleanOptionalAction,
-                   help="also do this whenever the card is connected")
+    auto = s.add_mutually_exclusive_group()
+    auto.add_argument("--auto", action="store_true", default=None,
+                      help="also do this whenever the card is connected")
+    auto.add_argument("--no-auto", dest="auto", action="store_false", help="stop doing that")
     s = add("security", cmd_security, "password security of self-encrypting drives")
     s.add_argument("action", choices=security.ACTIONS)
     s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")

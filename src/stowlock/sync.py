@@ -100,8 +100,10 @@ class Syncer:
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
                                           or fsops.excluded(n, self.patterns))}
-        for side, root in enumerate(self.roots):
-            if fsops.ignores_case(root):
+        can = [fsops.traits(root) for root in self.roots]
+        self.modes = [t.modes for t in can]
+        for side in (0, 1):
+            if can[side].case_blind:
                 # Only an addition on the other side can clash here.
                 for rel in fsops.case_clashes(set(scans[0].files) | set(scans[1].files)):
                     if rel in names and rel not in base:
@@ -190,10 +192,17 @@ class Syncer:
     def _copy(self, item, base, aside, result, names):
         rel, source, now_ = item
         copied, placed = fsops.put(self._path(source, rel), self.roots[1 - source], rel,
-                                   aside, expect=now_[1 - source])
+                                   aside, expect=now_[1 - source],
+                                   mode=self._mode(source, now_[1 - source]))
         base[rel] = (copied, placed) if source == 0 else (placed, copied)
         result.copied += 1
         result.bytes += copied.size
+
+    def _mode(self, source, existing):
+        """Permissions for a copy. A drive without permissions must not loosen ours."""
+        if self.modes[source]:
+            return None
+        return existing.mode if existing and existing.mode is not None else 0o644
 
     def _conflict(self, item, base, aside, result, names):
         """Keep both: the newer keeps the name, the older gets a conflict name."""
@@ -203,7 +212,8 @@ class Syncer:
         spare = conflict_name(rel, self.SIDES[loser], names)
         names.add(spare)
         # Copy rather than rename, so a failure halfway leaves both originals.
-        first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None)
+        first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
+                                  mode=self._mode(loser, now_[winner]))
         kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
         base[spare] = (second, twin) if winner == 0 else (twin, second)
         result.conflicts.append(spare)
