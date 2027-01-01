@@ -10,6 +10,11 @@ lib=$root/usr/lib/python3/dist-packages
 share=$root/usr/share
 mkdir -p "$lib" "$root/DEBIAN" dist
 cp -r src/stowlock "$lib/"
+# A release may carry the Google client, which is kept outside the source:
+# STOWLOCK_GOOGLE_CLIENT=/path/to/google-client.json sh packaging/build-deb.sh
+if [ -n "${STOWLOCK_GOOGLE_CLIENT:-}" ]; then
+    install -m644 "$STOWLOCK_GOOGLE_CLIENT" "$lib/stowlock/google-client.json"
+fi
 find "$lib" -name __pycache__ -prune -exec rm -rf {} +
 install -Dm755 packaging/stowlock "$root/usr/bin/stowlock"
 install -Dm755 packaging/security-helper "$root/usr/libexec/stowlock/security-helper"

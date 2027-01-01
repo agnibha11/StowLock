@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import time
@@ -20,10 +21,22 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from .opal import recovery
 
-# From a "Desktop app" client in Google Cloud. Google does not treat its secret as
-# confidential; PKCE protects the sign-in. Empty: the feature is turned off.
-CLIENT_ID = ""
-CLIENT_SECRET = ""
+
+def _client(path=os.path.join(os.path.dirname(__file__), "google-client.json")):
+    """The app's Google client, added when a release is packaged and never kept in the source.
+
+    Google requires the secret of a desktop client but does not treat it as confidential
+    once installed; PKCE protects the sign-in. Without the file the feature is turned off.
+    """
+    try:
+        with open(path, encoding="utf-8") as file:
+            found = json.load(file)["installed"]
+        return str(found["client_id"]), str(found["client_secret"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", ""
+
+
+CLIENT_ID, CLIENT_SECRET = _client()
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com"

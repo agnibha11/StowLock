@@ -156,7 +156,8 @@ Commands marked *Pending* are built but turned off until they have been tested o
 
 ### Privacy
 
-- StowLock sends nothing over the internet and has no tracking.
+- StowLock has no tracking and no server, and sends nothing over the internet. The only exception is
+  the optional Google recovery, once it is turned on. See the [privacy policy](docs/privacy.md).
 - Drive passwords and recovery codes are never stored or logged.
 - Internal and system disks are always refused by the security commands.
 

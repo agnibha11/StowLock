@@ -29,6 +29,16 @@ def test_turned_off_in_this_version(monkeypatch, capsys):
     assert not google.available()  # a Google client alone is not enough
 
 
+def test_the_client_comes_from_the_package(tmp_path):
+    path = tmp_path / "google-client.json"
+    assert google._client(str(path)) == ("", "")
+    for bad in ("", "[]", '{"web": {}}', '{"installed": {"client_id": "a"}}', '{"installed": 1}'):
+        path.write_text(bad)
+        assert google._client(str(path)) == ("", "")
+    path.write_text('{"installed": {"client_id": "a", "client_secret": "b"}}')
+    assert google._client(str(path)) == ("a", "b")
+
+
 def test_the_copy_needs_the_psid_and_the_drive():
     code = recovery.new()
     blob = google.seal(code, PSID, "S-1")
