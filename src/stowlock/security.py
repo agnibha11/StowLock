@@ -10,7 +10,7 @@ import re
 import stat
 import subprocess
 
-from . import drives
+from . import config, drives
 from .opal.drive import USERS, OpalDrive, SecurityError
 from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
@@ -19,6 +19,8 @@ HELPER = "/usr/libexec/stowlock/security-helper"
 # recover stays available: it needs a code that can only exist once settings were changed.
 ACTIONS = ("status", "unlock", "lock", "recover", "recovery-code", "enable", "change", "disable", "erase")
 CHANGES_SETTINGS = ("enable", "change", "disable", "recovery-code", "erase")
+PROTECTS = ("unlock", "recover", "recovery-code", "enable", "change")
+UNPROTECTS = ("disable", "erase")
 # Models on which changing settings has been tried on real hardware.
 TESTED_MODELS = ()
 BLKRRPART = 0x125F
@@ -115,6 +117,19 @@ def helper_main(stdin, stdout):
     return 0 if answer["ok"] else 1
 
 
+def remember(action, device):
+    """Keep a list of protected drives, so the window can open when one is connected."""
+    if action not in PROTECTS + UNPROTECTS:
+        return
+    serial = next((d.serial for d in drives.external() if d.path == device), "")
+    known = config.load()["protected"]
+    if serial and (serial in known) != (action in PROTECTS):
+        with config.edit() as data:
+            data["protected"] = [s for s in data["protected"] if s != serial]
+            if action in PROTECTS:
+                data["protected"].append(serial)
+
+
 def request(action, device, **extra):
     """Run a security action, asking for administrator rights when needed."""
     message = {"action": action, "device": device, **extra}
@@ -133,6 +148,10 @@ def request(action, device, **extra):
         raise SecurityError("the security helper failed to start") from None
     if not answer["ok"]:
         raise SecurityError(answer["error"])
+    try:
+        remember(action, device)
+    except (OSError, ValueError, drives.DriveError, subprocess.SubprocessError):
+        pass  # the drive itself is done; only opening by itself is affected
     return answer["info"]
 
 

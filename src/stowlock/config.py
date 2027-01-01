@@ -41,6 +41,8 @@ def load():
     data.setdefault("imports", [])
     data.setdefault("progress", True)
     data.setdefault("theme", "system")
+    data.setdefault("protected", [])  # serial numbers of password-protected drives
+    data.setdefault("auto_open", True)
     return data
 
 

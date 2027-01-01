@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from stowlock import cli, config, daemon, drives, jobs, popup, sync
+from stowlock import cli, config, daemon, drives, jobs, popup, security, sync
 
 
 @pytest.fixture
@@ -201,6 +201,36 @@ def test_progress_window_can_be_missing_or_closed(monkeypatch):
         window.finish(True, "ok")
         assert len(missing) == (code == 3)
         monkeypatch.undo()
+
+
+def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsys):
+    plugged, shown, told = [], [], []
+    ours = drives.Drive("/dev/sdx", "One Touch", "S-1", 10**12, True)
+    other = drives.Drive("/dev/sdy", "Stick", "S-2", 10**9, True)
+    monkeypatch.setattr(drives, "external", lambda: list(plugged))
+    works = [True]
+    service = daemon.Service(lambda: 1.0, lambda *a: told.append(a), show=lambda: shown.append(1) or works[0])
+
+    def connect(*found):
+        plugged[:] = found
+        service.step()
+        return len(shown)
+    assert connect(ours) == 0  # never protected through StowLock
+    security.remember("status", "/dev/sdx")
+    security.remember("unlock", "/dev/sdx")
+    security.remember("unlock", "/dev/sdx")
+    assert config.load()["protected"] == ["S-1"]
+    assert connect(ours) == 0  # it was already there
+    assert connect() == 0 and connect(other) == 0
+    assert connect(ours, other) == 1 and connect(ours, other) == 1
+    assert cli.main(["service", "--auto-open", "off"]) == 0
+    assert connect() == 1 and connect(ours) == 1
+    assert cli.main(["service", "--auto-open", "on"]) == 0
+    assert connect(ours) == 1
+    works[0] = False  # no desktop window, as on Ubuntu 20.04
+    assert not told and connect() == 1 and connect(ours) == 2 and "security unlock" in told[0][1]
+    security.remember("disable", "/dev/sdx")
+    assert config.load()["protected"] == [] and connect() == 2 and connect(ours) == 2
 
 
 def test_service_reports_mass_deletion_once(pc):

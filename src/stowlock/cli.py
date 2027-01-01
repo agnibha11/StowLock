@@ -270,6 +270,10 @@ def cmd_history(args):
 
 
 def cmd_service(args):
+    if args.auto_open:
+        with config.edit() as data:
+            data["auto_open"] = args.auto_open == "on"
+        print(f"Open when a protected drive is connected: {args.auto_open}")
     if args.progress:
         with config.edit() as data:
             data["progress"] = args.progress == "on"
@@ -423,6 +427,8 @@ def parser():
     add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
     s = add("service", cmd_service, "background service")
     s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")
+    s.add_argument("--auto-open", choices=("on", "off"),
+                   help="open StowLock when a password-protected drive is connected")
     s.add_argument(
         "state", choices=("on", "off", "status"), nargs="?", default="status")
     add("daemon", lambda _: daemon.main(), "run the background service in this terminal")

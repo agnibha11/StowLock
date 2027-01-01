@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 
 from . import config, drives, jobs, sync
-from .popup import Popup, files, result_text
+from .popup import Popup, files, open_window, result_text
 from .watch import Watcher
 
 FULL_CHECK = 15 * 60   # live syncs are also fully checked this often
@@ -22,8 +22,9 @@ def notify(title, text):
 
 
 class Service:
-    def __init__(self, clock=time.monotonic, tell=notify, popup=Popup):
-        self.clock, self.tell, self.popup = clock, tell, popup
+    def __init__(self, clock=time.monotonic, tell=notify, popup=Popup, show=open_window):
+        self.clock, self.tell, self.popup, self.show = clock, tell, popup, show
+        self.attached = None
         self.arrived, self.served = {}, set()
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
         self.seen = set()
@@ -62,6 +63,7 @@ class Service:
         now = now or datetime.now()
         data, listing = config.load(), drives.volumes()
         ready = {v.uuid: v for v in listing if v.mount and os.path.ismount(v.mount)}
+        self._protected(data)
         self._arrivals(ready, data["jobs"], now)
         active = set()
         for job in data["jobs"]:
@@ -87,6 +89,19 @@ class Service:
                 if done is not False:
                     self.seen.add(card.uuid)
         self.seen &= set(ready)
+
+    def _protected(self, data):
+        """Open the window when a password-protected drive is plugged in, locked or not."""
+        if not data["protected"]:
+            self.attached = None
+            return
+        before, self.attached = self.attached, {d.serial: d.name for d in drives.external()}
+        if before is None or not data["auto_open"]:
+            return
+        new = [s for s in self.attached if s not in before and s in data["protected"]]
+        if new and not self.show():
+            self.tell(f"{self.attached[new[0]]} connected",
+                      "If it is locked, unlock it with: stowlock security unlock")
 
     def _arrivals(self, ready, listed, now):
         for uuid in set(ready) - set(self.arrived):

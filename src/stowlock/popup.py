@@ -61,6 +61,25 @@ def _environment():
     return env
 
 
+def open_window():
+    """Open StowLock on the desktop. False when that is not possible."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+    except (ImportError, ValueError):
+        return False
+    env = _environment()
+    passed = [f"--setenv={name}={env[name]}" for name in (*_SESSION, "PYTHONPATH") if env.get(name)]
+    try:
+        # Its own unit: stopping the service must not close it, nor slow its work down.
+        return not subprocess.run(
+            ["systemd-run", "--user", "--collect", "--quiet", *passed, sys.executable, "-m", "stowlock", "gui"],
+            capture_output=True, timeout=10).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class Popup:
     """Opens when first needed. Closing the window never disturbs the backup."""
 

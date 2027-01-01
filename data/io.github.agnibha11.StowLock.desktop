@@ -6,5 +6,5 @@ Exec=stowlock gui
 Icon=stowlock
 Terminal=false
 Categories=Utility;Archiving;
-Keywords=backup;sync;mirror;drive;password;
+Keywords=backup;restore;sync;mirror;drive;disk;external;usb;seagate;toolkit;password;unlock;encryption;
 StartupNotify=true

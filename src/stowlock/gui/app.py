@@ -162,8 +162,10 @@ class HomePage(Page):
                     item.add_suffix(button("Mount", run=lambda v=volume: window.mount(v)))
                 group.add(item)
             if not drive.volumes:
-                group.add(row(drive.name, "No readable files. The drive may be locked; see Security",
-                              "drive-harddisk-usb-symbolic"))
+                item = row(drive.name, "No readable files. The drive may be locked",
+                           "drive-harddisk-usb-symbolic")
+                item.add_suffix(button("Unlock", run=lambda: window.open(SecurityPage)))
+                group.add(item)
         if not window.drives:
             group.add(row("No external drive connected", "Plug one in and it appears here",
                           "drive-harddisk-usb-symbolic"))
@@ -202,6 +204,11 @@ class HomePage(Page):
                         active=data["progress"])
         bar.on_change(window.switch_progress)
         group.add(bar)
+        opener = SwitchRow(title="Open when a protected drive is connected",
+                           subtitle="For drives with a password. Needs background jobs turned on",
+                           active=data["auto_open"])
+        opener.on_change(window.switch_auto_open)
+        group.add(opener)
         theme = Adw.ComboRow(title="Theme", model=Gtk.StringList.new([t[0] for t in THEMES.values()]))
         theme.set_selected(list(THEMES).index(data["theme"]) if data["theme"] in THEMES else 0)
         theme.connect("notify::selected", lambda r, _: window.switch_theme(list(THEMES)[r.get_selected()]))
@@ -719,6 +726,10 @@ class Window(Adw.ApplicationWindow):
     def switch_progress(self, on):
         with config.edit() as data:
             data["progress"] = on
+
+    def switch_auto_open(self, on):
+        with config.edit() as data:
+            data["auto_open"] = on
 
     def switch_service(self, on):
         if on == (self.service == "active"):

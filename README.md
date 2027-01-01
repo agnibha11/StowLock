@@ -61,8 +61,10 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.3.1_all.deb
+sudo apt install ./dist/stowlock_0.4.0_all.deb
 ```
+
+StowLock then appears in your app list. Press the Super key and type its name.
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
 
@@ -159,6 +161,11 @@ changed files are copied. A backup that was interrupted carries on at the next c
 Ubuntu's notifications cannot show a progress bar. You can hide the window at any time, and a
 notification still tells you when the backup is complete. To turn the window off, use
 `stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
+
+**Why does StowLock open when I connect my drive?**
+It opens for drives with a password that you have unlocked or set up with StowLock, so you can
+get started right away. The background service must be on. To turn this off, use the switch on
+the home page or `stowlock service --auto-open off`.
 
 **Can I read my backups without StowLock?**
 Yes. They are ordinary files in the `StowLock` folder on your drive.
