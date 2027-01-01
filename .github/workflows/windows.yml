@@ -25,13 +25,14 @@ jobs:
             mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
             mingw-w64-ucrt-x86_64-pyinstaller
       - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
+      # Without MSYSTEM, Python writes paths as it does for everyone outside the build tools.
       - name: Tests
         run: |
           bad=0
-          for part in windows files security google app; do python -m pytest -q -rs --tb=short tests/test_$part.py || bad=1; done
+          for part in windows files security google app; do env -u MSYSTEM python -m pytest -q -rs --tb=short tests/test_$part.py || bad=1; done
           exit $bad
       - name: Window check
-        run: PYTHONPATH=src python tests/gui_check.py shots
+        run: env -u MSYSTEM PYTHONPATH=src python tests/gui_check.py shots
       - name: Build the installer
         run: sh packaging/windows/build.sh
       - name: Install it
@@ -45,8 +46,8 @@ jobs:
       - name: Test the installed program
         run: |
           export STOWLOCK_EXE="$(cygpath -w "$PROGRAMFILES")\\StowLock\\StowLock.exe"
-          python -m pytest -q tests/test_windows.py -k "helper or background"
-          PYTHONPATH=src python tests/program_check.py shots
+          env -u MSYSTEM python -m pytest -q tests/test_windows.py -k "helper or background"
+          env -u MSYSTEM PYTHONPATH=src python tests/program_check.py shots
       - name: Remove it
         shell: pwsh
         run: |
