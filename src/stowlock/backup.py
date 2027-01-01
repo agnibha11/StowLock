@@ -310,7 +310,7 @@ class BackupSet:
         if fsops.exists(destination):
             found = fsops.entry(destination)
             if found is None:
-                raise FileProblem("a folder with the same name is in the way")
+                raise FileProblem(fsops.IN_THE_WAY)
             if found.link == link:
                 return
             kept = self._keep_existing(destination)
@@ -382,7 +382,7 @@ class BackupSet:
                     if fsops.same_content(stored, destination):
                         continue
                     if fsops.entry(destination) is None:
-                        raise FileProblem("a folder with the same name is in the way")
+                        raise FileProblem(fsops.IN_THE_WAY)
                 os.makedirs(root, exist_ok=True)
                 kept = []
                 try:

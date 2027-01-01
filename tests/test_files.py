@@ -537,9 +537,29 @@ def test_never_writes_through_a_link(pair, tmp_path):
     assert list(outside.iterdir()) == []
 
 
-def test_random_sync_converges_without_losing_content(pair):
+def test_a_folder_that_became_a_file_takes_one_run(pair):
     a, b, s, archive = pair
-    rng = random.Random(3)
+    for side in (a, b), (b, a):
+        write(side[0], "was a folder/x", "1"), write(side[0], "was a folder/deep/y", "2"), write(side[0], "was a file", "3")
+        assert not s.run().problems
+        shutil.rmtree(side[0] / "was a folder"), (side[0] / "was a file").unlink()
+        write(side[0], "was a folder", "4"), write(side[0], "was a file/z", "5")
+        assert not s.run(allow_deletes=True).problems
+        for one in side:
+            assert {k: v for k, v in tree(one).items() if k != sync.MARKER} == {"was a folder": "4", "was a file/z": "5"}
+            (one / "was a folder").unlink(), shutil.rmtree(one / "was a file")
+        assert not s.run(allow_deletes=True).changed
+    assert {"1", "2", "3"} <= set(tree(archive).values())
+    write(a, "both/x", "1")
+    write(b, "both", "2")  # only a person can say which one it should be
+    for _ in range(2):
+        assert [why for _, why in s.run().problems] and (a / "both/x").read_text() == "1" and (b / "both").read_text() == "2"
+
+
+@pytest.mark.parametrize("seed", range(3, 3 + int(os.environ.get("SEEDS", 1))))
+def test_random_sync_converges_without_losing_content(pair, seed):
+    a, b, s, archive = pair
+    rng = random.Random(seed)
     for step in range(300):
         for side in (a, b):
             for _ in range(rng.randint(0, 3)):

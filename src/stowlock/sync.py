@@ -201,7 +201,20 @@ class Syncer:
             number += 1
             if progress:
                 progress(number, total, file.rel)
+
+        def one_by_one(work, items):
+            nonlocal number
+            for item in items:
+                number += 1
+                if progress:
+                    progress(number, total, item[0])
+                try:
+                    work(item, base, aside, result, names)
+                except (OSError, FileProblem) as error:
+                    fsops.stop_if_fatal(error, drive)
+                    result.problems.append([item[0], fsops.explain(error)])
         try:
+            one_by_one(self._delete, deletes)  # first, as a folder may have become a file, or a file a folder
             for file, copied, placed, error in fsops.put_all(new, drive, aside, start=start):
                 if error is None:
                     self._on_drive(file.rel, base)
@@ -210,17 +223,8 @@ class Syncer:
                     result.bytes += copied.size
                 else:
                     result.problems.append([file.rel, fsops.explain(error)])
-            for work, items in ((self._delete, deletes), (self._copy, copies),
-                                (self._conflict, clashes)):
-                for item in items:
-                    number += 1
-                    if progress:
-                        progress(number, total, item[0])
-                    try:
-                        work(item, base, aside, result, names)
-                    except (OSError, FileProblem) as error:
-                        fsops.stop_if_fatal(error, drive)
-                        result.problems.append([item[0], fsops.explain(error)])
+            one_by_one(self._copy, copies)
+            one_by_one(self._conflict, clashes)
             if total:
                 old = fsops.at(*aside)
                 fsops.save_names(drive, *([old] if fsops.exists(old) else ()))

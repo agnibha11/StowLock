@@ -35,6 +35,7 @@ IN_USE = (32, 33)
 BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
 DAMAGED = "a part of it could not be read, so its disk may be failing"
+IN_THE_WAY = "a folder with the same name is in the way"
 CHANGED = "the destination changed meanwhile; it will be retried"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
@@ -643,7 +644,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
             raise FileProblem(CHANGED)
         if exists(target):
             if stat.S_ISDIR(os.lstat(target).st_mode):
-                raise FileProblem("a folder with the same name is in the way")
+                raise FileProblem(IN_THE_WAY)
             if archive is None:
                 raise FileProblem("a file with this name already exists")
             old = archive(target) if callable(archive) else move_aside(root, rel, archive)
@@ -735,7 +736,7 @@ def _put_group(group, root, moved, start):
             target = at(root, file.rel)
             try:
                 if exists(target):
-                    raise FileProblem(CHANGED)
+                    raise FileProblem(CHANGED if entry(target) else IN_THE_WAY)
                 patient(rename, temp, target)
                 del temps[file]
                 found.append((file, copied, entry(target), None))
