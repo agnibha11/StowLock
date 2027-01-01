@@ -37,6 +37,18 @@ def patient(action, *args):
     return action(*args)
 
 
+def reading(path):
+    """Open a file to read it, as a file descriptor."""
+    if not WINDOWS:
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # it must not turn into a link after we looked at it
+    from .windows import api
+    # Python's own way would keep other programs from saving or deleting the file meanwhile.
+    file = api.Device(path, api.READ, share=7)
+    number = msvcrt.open_osfhandle(file.handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    file.handle = None  # closing the number closes it
+    return number
+
+
 def long(path):
     """Windows needs a special spelling for paths of more than 260 letters."""
     if not WINDOWS or path.startswith("\\\\?\\"):

@@ -6,7 +6,7 @@ import subprocess
 import time
 from datetime import datetime
 
-from . import config, drives, jobs, security, sync
+from . import config, drives, fsops, jobs, security, sync
 from .popup import Popup, files, open_window, result_text
 from .system import WINDOWS
 
@@ -50,7 +50,7 @@ class Service:
         except sync.TooManyDeletions as error:
             self._tell_once(key, f"{name} is paused", str(error))
         except Exception as error:
-            self._tell_once(key, f"{name} did not finish", str(error))
+            self._tell_once(key, f"{name} did not finish", fsops.explain(error))
         else:
             self.retry.pop(key, None)
             self.told.pop(key, None)

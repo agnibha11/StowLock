@@ -1,4 +1,5 @@
 import os
+import sys
 from datetime import datetime, timedelta
 
 import pytest
@@ -174,7 +175,7 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
 
     def broken(key, meter=None, background=False):
         meter({"phase": "look"})
-        raise OSError("the drive was unplugged")
+        raise OSError(19, "the drive was unplugged")
     monkeypatch.setattr(jobs, "run", broken)
     service.step()
     service.step()
@@ -188,12 +189,34 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     assert told[-1][0] == "Backup complete: B"
 
 
+def test_pulled_out_during_a_backup(pc, monkeypatch):
+    home, plugged = pc
+    docs, usb = home / "home/Documents", home / "usb"
+    for n in range(30):
+        (docs / f"{n:02}").write_text("x" * n)
+    jobs.add_backup("B", [str(docs)], plugged[0], jobs.schedule("connect"))
+    tried = []
+
+    def pull(state):
+        tried.append(state.get("name"))
+        if state.get("number") == 5 and usb.exists():
+            usb.rename(home / "away")
+    with pytest.raises(OSError, match="the drive was unplugged"):
+        jobs.run("B", meter=pull)
+    assert len(set(tried)) < 8, "it stops at once instead of failing for every file"
+    assert config.history()[0]["error"] == "the drive was unplugged" and not usb.exists()
+    (home / "away").rename(usb)
+    assert jobs.run("B").copied == 26
+    item, = jobs.backup_sets()
+    assert jobs.restore(item, target=str(home / "out")).copied == 30
+
+
 def test_progress_window_can_be_missing_or_closed(monkeypatch):
     for code in (3, 0):
         missing = []
-        monkeypatch.setattr(popup.sys, "executable", "/bin/sh")
         real = popup.subprocess.Popen
-        monkeypatch.setattr(popup.subprocess, "Popen", lambda args, **k: real(["/bin/sh", "-c", f"exit {code}"], **k))
+        monkeypatch.setattr(popup.subprocess, "Popen", lambda args, code=code, **k: real(
+            [sys.executable, "-c", f"raise SystemExit({code})"], **k))
         window = popup.Popup("B", "Stick", missing=lambda: missing.append(1))
         window._progress({"phase": "look"})
         window.process.wait()
@@ -229,7 +252,8 @@ def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsy
     assert cli.main(["service", "--auto-open", "on"]) == 0
     assert connect(ours) == 1
     works[0] = False  # no desktop window, as on Ubuntu 20.04
-    assert not told and connect() == 1 and connect(ours) == 2 and "security unlock" in told[0][1]
+    assert not told and connect() == 1 and connect(ours) == 2 and "to unlock it" in told[0][1].replace(
+        "unlock it with: stowlock security unlock", "to unlock it")
     security.remember("disable", "/dev/sdx")
     assert config.load()["protected"] == [] and connect() == 2 and connect(ours) == 2
 
@@ -321,13 +345,14 @@ def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
     jobs.add_backup("My backup", [str(docs)], drive, jobs.schedule("connect"))
     jobs.run("My backup")
     first = config.load()["computer"]
-    assert first.endswith(" (Ubuntu)")
+    here, there = ("Windows", "Ubuntu") if config.system.WINDOWS else ("Ubuntu", "Windows")
+    assert first.endswith(f" ({here})")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "other-config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / "other-state"))
-    monkeypatch.setattr(config.system, "WINDOWS", True)
+    monkeypatch.setattr(config.system, "WINDOWS", here == "Ubuntu")
     second = config.load()["computer"]
-    monkeypatch.setattr(config.system, "WINDOWS", False)
-    assert second == first.replace("(Ubuntu)", "(Windows)") and config.load()["profile"] is None
+    monkeypatch.setattr(config.system, "WINDOWS", here == "Windows")
+    assert second == first.replace(f"({here})", f"({there})") and config.load()["profile"] is None
     with config.edit() as data:
         data["computer"] = second
     card = config.read_card(drive.mount)
@@ -437,6 +462,7 @@ def test_moving_a_mirror_to_an_empty_folder_deletes_nothing(pc):
     assert set("0123") <= set(os.listdir(new)) & set(os.listdir(jobs.folder(mirror, plugged[0].mount)))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has its own way, in test_windows.py")
 def test_computer_stays_awake_only_while_copying(pc, monkeypatch, tmp_path):
     started, real = [], awake.subprocess.Popen
 
@@ -466,6 +492,7 @@ def test_computer_stays_awake_only_while_copying(pc, monkeypatch, tmp_path):
     assert not awake.on_battery(str(supply))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has its own way, in test_windows.py")
 def test_drive_condition(pc, monkeypatch):
     home, plugged = pc
     assert drives.condition(plugged[0]) == ""

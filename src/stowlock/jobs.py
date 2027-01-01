@@ -1,5 +1,6 @@
 """Create, schedule and run backup, sync and import jobs."""
 import contextlib
+import errno
 import os
 import re
 import secrets
@@ -280,9 +281,11 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
                 result = sync.Syncer(job["id"], job["path"], place, archive, _baseline(job),
                                      patterns).run(allow_deletes, progress)
         except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
+            if isinstance(error, OSError) and not os.path.isdir(mount):
+                error = OSError(errno.ENODEV, fsops.UNPLUGGED)
             _record(job["id"], job["name"], error=fsops.explain(error)
                     if isinstance(error, OSError) and error.errno else str(error))
-            raise
+            raise error
         _record(job["id"], job["name"], result, quiet=quiet)
     with config.edit() as data:
         for saved in data["jobs"]:

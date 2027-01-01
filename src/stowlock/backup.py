@@ -155,8 +155,7 @@ class BackupSet:
                 del state[rel]
                 result.removed += 1
             except (OSError, FileProblem) as error:
-                if fsops.is_fatal(error):
-                    raise
+                fsops.stop_if_fatal(error, self.current)
                 result.problems.append([rel, fsops.explain(error)])
         finished = 0
         for number, (rel, path, old) in enumerate(todo, 1):
@@ -177,8 +176,7 @@ class BackupSet:
                 result.copied += 1
                 result.bytes += source.size
             except (OSError, FileProblem) as error:
-                if fsops.is_fatal(error):
-                    raise
+                fsops.stop_if_fatal(error, self.current)
                 # put() may have archived the old copy before failing.
                 if fsops.entry(fsops.at(self.current, rel)) is None:
                     state.pop(rel, None)
@@ -307,11 +305,11 @@ class BackupSet:
                     if fsops.entry(destination) is None:
                         raise FileProblem("a folder with the same name is in the way")
                     self._keep_existing(destination, result)
+                os.makedirs(root, exist_ok=True)
                 fsops.put(stored, root, place, mode=mode)
                 result.copied += 1
                 result.bytes += size
             except (OSError, FileProblem) as error:
-                if fsops.is_fatal(error):
-                    raise
+                fsops.stop_if_fatal(error, self.root)
                 result.problems.append([rel, fsops.explain(error)])
         return run, result

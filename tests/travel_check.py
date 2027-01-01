@@ -231,5 +231,6 @@ if __name__ == "__main__":
     with open(notes, "w", encoding="utf-8") as file:
         json.dump(result, file)
     with tarfile.open("travel.tar.gz", "w:gz", compresslevel=1) as pack:
-        pack.add(HOME, "travel")
+        # each system has its own disk in real life, so Ubuntu's own files do not go to Windows
+        pack.add(HOME, "travel", filter=lambda item: None if item.name.startswith("travel/ubuntu") else item)
     print(f"travel check passed: {STAGE}")

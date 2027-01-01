@@ -13,7 +13,7 @@ import secrets
 import stat
 from dataclasses import dataclass, field
 
-from .system import WINDOWS, patient
+from .system import WINDOWS, patient, reading
 
 PREFIX = ".stowlock-"
 TOLERANCE_NS = 2_000_000_000  # FAT stores times to two seconds
@@ -25,6 +25,7 @@ DEFAULT_EXCLUDES = (
 # Windows' own numbers for a drive that is full, missing, broken or write-protected.
 DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
 IN_USE = (32, 33)
+UNPLUGGED = "the drive was unplugged"
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
@@ -93,6 +94,14 @@ def is_fatal(error):
     """Errors about the whole drive rather than about one file."""
     return isinstance(error, OSError) and (getattr(error, "winerror", None) in DRIVE_TROUBLE or error.errno in (
         errno.ENOSPC, errno.EIO, errno.EROFS, errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN))
+
+
+def stop_if_fatal(error, drive):
+    """Called inside except: go on after a problem with one file, but not with the whole drive."""
+    if is_fatal(error):
+        raise error
+    if not os.path.isdir(drive):
+        raise OSError(errno.ENODEV, UNPLUGGED) from error
 
 
 def excluded(rel, patterns):
@@ -231,9 +240,7 @@ def _write_temp(source, folder, mode=None, moved=None):
                     raise
                 raise FileProblem("links cannot be stored on that drive") from None
             return temp, before
-        # O_NOFOLLOW: the file must not turn into a link after we looked at it.
-        fd = os.open(source, os.O_RDONLY | (os.O_BINARY | os.O_NOINHERIT if WINDOWS else os.O_NOFOLLOW))
-        with os.fdopen(fd, "rb") as reader, open(temp, "xb", opener=_private) as writer:
+        with os.fdopen(reading(source), "rb") as reader, open(temp, "xb", opener=_private) as writer:
             unsaved = 0
             while chunk := reader.read(1 << 20):
                 writer.write(chunk)
@@ -268,6 +275,7 @@ def _write_temp(source, folder, mode=None, moved=None):
 def move_aside(root, rel, archive_root):
     """Move root/rel under archive_root, keeping its relative path."""
     source = at(root, rel)
+    os.lstat(source)  # nothing is created when the drive is gone
     os.makedirs(archive_root, exist_ok=True)
     make_parent(archive_root, rel)
     target = _free_name(at(archive_root, rel))
@@ -295,14 +303,14 @@ def prune_empty_parents(root, rel):
 
 
 def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None):
-    """Copy source to root/rel, archiving what was there.
+    """Copy source to root/rel, archiving what was there. root must exist: if it is on a
+    drive that was unplugged, it must not appear again on the computer.
 
     expect is the Entry (or None) the caller saw at the destination. If it has
     changed since, nothing is touched. mode overrides the source permissions.
     moved is called with the size of each piece copied.
     Returns (source Entry, destination Entry).
     """
-    os.makedirs(root, exist_ok=True)
     make_parent(root, rel)
     target = at(root, rel)
     temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)

@@ -99,9 +99,13 @@ def diskpart(tmp_path, *lines):
 
 
 @pytest.fixture(scope="module")
-def disk(tmp_path_factory):
+def folder(tmp_path_factory):
+    return tmp_path_factory.mktemp("disk")
+
+
+@pytest.fixture(scope="module")
+def disk(folder):
     """A virtual disk, made ready by StowLock itself."""
-    folder = tmp_path_factory.mktemp("disk")
     os.environ["STOWLOCK_ALLOW_LOOP"] = "1"
     before = {d.path for d in drives.external()}
     diskpart(folder, f'create vdisk file="{folder}\\d.vhdx" maximum=400 type=expandable', "attach vdisk")
@@ -273,6 +277,89 @@ def test_backup_sync_and_restore_on_a_windows_drive(disk, tmp_path, monkeypatch)
     assert not jobs.run("Mirror").changed
     with pytest.raises(jobs.JobError, match="on the drive itself"):
         jobs.add_sync("bad", volume.mount.lower() + "x", volume)
+
+
+def attach(folder, on=True):
+    diskpart(folder, f'select vdisk file="{folder}\\d.vhdx"', "attach vdisk" if on else "detach vdisk")
+
+
+@windows
+def test_pulling_the_cable_during_a_backup(disk, folder, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    docs = tmp_path / "Photos"
+    docs.mkdir()
+    for n in range(40):
+        (docs / f"{n}.jpg").write_bytes(bytes([n]) * (2 << 20))
+    jobs.add_backup("Pulled", [str(docs)], current(disk).volumes[0], jobs.schedule("connect"))
+    seen = []
+
+    def pull(state):
+        seen.append(state)
+        if state.get("number") == 15 and len(seen) < 1000:
+            seen.extend([None] * 1000)
+            attach(folder, on=False)
+    try:
+        with pytest.raises(OSError, match="unplugged"):
+            jobs.run("Pulled", meter=pull)
+        with pytest.raises(jobs.DriveAway):
+            jobs.run("Pulled")
+    finally:
+        attach(folder)
+    assert until(lambda: any(d.path.endswith(f"PhysicalDrive{disk}") and d.volumes for d in drives.external()), 20)
+    result = jobs.run("Pulled")
+    assert 20 < result.copied <= 40 and not result.problems
+    item, = [i for i in jobs.backup_sets() if i["name"] == "Pulled"]
+    assert jobs.restore(item, target=str(tmp_path / "out")).copied == 40
+    for n in range(40):
+        assert (tmp_path / f"out/Photos/{n}.jpg").read_bytes() == bytes([n]) * (2 << 20)
+    assert not [f for _, _, names in os.walk(item["store"].root) for f in names if f.startswith(fsops.PREFIX + "tmp")]
+
+
+@windows
+def test_other_programs_can_save_a_file_while_it_is_copied(tmp_path):
+    (tmp_path / "a").write_text("old")
+    (tmp_path / "new").write_text("new")
+    with os.fdopen(system.reading(str(tmp_path / "a")), "rb") as file:
+        os.rename(tmp_path / "a", tmp_path / "b")
+        os.rename(tmp_path / "new", tmp_path / "a")
+        os.unlink(tmp_path / "b")
+        assert file.read() == b"old"
+
+
+@windows
+def test_password_work_keeps_the_real_disk_still(disk):
+    """The whole path of a request, with a pretend lock on a real disk."""
+    from fake_opal import FakeOpal
+    fake, mount = FakeOpal(), current(disk).volumes[0].mount
+    device = {"number": disk, "vendor": "Seagate", "model": "One Touch w/PW"}
+    with open(mount + "mine.txt", "w") as file:
+        file.write("mine")
+    tries = []
+
+    def connect(path):
+        try:
+            open(mount + "mine.txt").close()
+            tries.append("open")
+        except OSError:
+            tries.append("held")
+        fake.closed = False
+        return fake
+
+    def perform(action, **more):
+        return security.perform({"action": action, "device": f"\\\\.\\PhysicalDrive{disk}", "has_copy": True, **more},
+                                connect, lambda _: device)
+    perform("enable", password="first one")
+    perform("change", password="first one", new_password="second one")
+    perform("disable", password="second one")
+    assert tries[0] == "held" and tries[-1] == "held", tries
+    with open(mount + "mine.txt") as file:
+        assert file.read() == "mine"
+    info = perform("erase", psid="LABELPSID123", confirm="ERASE", label="Fresh")
+    assert info["replug_hint"] is False
+    volume, = current(disk).volumes
+    assert (volume.label, volume.fstype) == ("Fresh", "exfat") and not os.path.exists(volume.mount + "mine.txt")
+    prepare.make_ready(current(disk).path, device, "One")
 
 
 @windows

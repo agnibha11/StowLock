@@ -36,8 +36,7 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
             result.copied += 1
             result.bytes += item.size
         except (OSError, FileProblem) as error:
-            if fsops.is_fatal(error):
-                raise
+            fsops.stop_if_fatal(error, destination)
             result.problems.append([rel, fsops.explain(error)])
     if not result.copied:
         try:

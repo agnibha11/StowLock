@@ -294,6 +294,7 @@ def smart(passed, temperature=31, **counts):
 
 
 def test_drive_health(monkeypatch):
+    monkeypatch.setattr(health, "WINDOWS", False)  # Windows has its own way, in test_windows.py
     assert health.assess(smart(True, a5=0, a9=99, a197=0))["state"] == "good"
     found = health.assess(smart(True, a5=8, a197=2))
     assert found["state"] == "warning" and len(found["notes"]) == 2
@@ -312,6 +313,7 @@ def test_drive_health(monkeypatch):
     found = security.perform({"action": "health", "device": "/dev/sdx"}, open_transport=None, check=lambda p: device)
     assert found["state"] == "good"
     monkeypatch.undo()
+    monkeypatch.setattr(health, "WINDOWS", False)
     monkeypatch.setattr(health.os.path, "exists", lambda p: True)
     asked.clear()
     assert health.read("/dev/sdx", run)["state"] == "good" and len(asked) == 2 and asked[1][-1] == "/dev/sdx"
@@ -478,6 +480,8 @@ def test_only_supported_drives_after_confirming_a_copy():
 
 
 def test_the_drive_is_unmounted_and_mounted_again(monkeypatch):
+    for part in (security, drives):  # on Windows the helper holds the drive instead
+        monkeypatch.setattr(part, "WINDOWS", False)
     volume = drives.Volume("/dev/sdx1", "U", "Photos", "exfat", 10, 5, "/media/x")
     done = []
     monkeypatch.setattr(drives, "external", lambda: [drives.Drive("/dev/sdx", "Seagate", "s", 10, True, [volume])])

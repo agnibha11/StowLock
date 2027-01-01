@@ -161,8 +161,7 @@ class Syncer:
                     try:
                         work(item, base, aside, result, names)
                     except (OSError, FileProblem) as error:
-                        if fsops.is_fatal(error):
-                            raise
+                        fsops.stop_if_fatal(error, drive)
                         result.problems.append([item[0], fsops.explain(error)])
         finally:
             save_baseline(self.baseline, base)

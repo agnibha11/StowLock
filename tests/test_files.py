@@ -1,11 +1,14 @@
 import errno
 import os
 import random
+import subprocess
 
 import pytest
 
 from stowlock import fsops, importer, sync
 from stowlock.backup import BackupSet
+
+ubuntu = pytest.mark.skipif(os.name == "nt", reason="Windows has no such names and permissions")
 
 
 def write(root, rel, text, mtime=None):
@@ -226,11 +229,16 @@ def test_unreadable_folder_is_not_a_deletion(pair, monkeypatch):
     a, b, s, _ = pair
     write(a, "d/f", "x")
     s.run()
-    os.chmod(a / "d", 0)
+    if os.name == "nt":
+        def allow(*change):
+            subprocess.run(["icacls", str(a / "d"), *change], check=True, capture_output=True)
+        allow("/deny", "*S-1-1-0:(RD)")
+    else:
+        os.chmod(a / "d", 0)
     try:
         result = s.run()
     finally:
-        os.chmod(a / "d", 0o755)
+        allow("/remove:d", "*S-1-1-0") if os.name == "nt" else os.chmod(a / "d", 0o755)
     assert result.problems
     assert (b / "d/f").read_text() == "x"
 
@@ -282,6 +290,7 @@ def test_import_skips_known_and_keeps_same_names(tmp_path):
 
 # ---------- drives that cannot store everything ----------
 
+@ubuntu
 def test_names_links_and_permissions_survive_a_limited_drive(tmp_path, monkeypatch):
     monkeypatch.setattr(fsops, "traits", lambda _: fsops.Traits(True, True, False, False))
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
@@ -307,6 +316,7 @@ def test_names_links_and_permissions_survive_a_limited_drive(tmp_path, monkeypat
     assert "link" not in tree(tmp_path / "p/s")
 
 
+@ubuntu
 def test_sync_from_a_drive_without_permissions_keeps_ours(pair, monkeypatch):
     a, b, s, _ = pair
     monkeypatch.setattr(fsops, "traits", lambda p: fsops.Traits(False, False, True, p == str(a)))
@@ -321,5 +331,6 @@ def test_sync_from_a_drive_without_permissions_keeps_ours(pair, monkeypatch):
 
 
 def test_probe_leaves_nothing_behind(tmp_path):
-    assert fsops.traits(str(tmp_path)) == fsops.Traits(False, False, True, True)
+    found = fsops.traits(str(tmp_path))
+    assert (found.case_blind, found.plain_names, found.modes) == ((True, True, False) if os.name == "nt" else (False, False, True))
     assert os.listdir(tmp_path) == []
