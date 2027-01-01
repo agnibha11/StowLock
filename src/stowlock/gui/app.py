@@ -19,8 +19,8 @@ from ..popup import result_text, throttled  # noqa: E402
 from ..system import WINDOWS  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
-    SWITCH, THEMES, EntryRow, Loader, NumberRow, SwitchRow, apply_theme, ask, busy, button, choose_folder, clean,
-    loading, logo, moving, row)
+    SWITCH, THEMES, EntryRow, Glide, Loader, NumberRow, SwitchRow, animate_windows, apply_theme, ask, busy, button,
+    choose_folder, clean, loading, logo, moving, row)
 
 APP_ID = "io.github.agnibha11.StowLock"
 
@@ -46,11 +46,17 @@ def later(milliseconds, run):
     GLib.timeout_add(milliseconds + 60, lambda: run() and False)
 
 
-def scrolled(widget):
-    """The scroll position inside a page."""
+def view(widget):
+    """The part of a page that scrolls."""
     while widget and not isinstance(widget, Gtk.ScrolledWindow):
         widget = widget.get_first_child()
-    return widget.get_vadjustment() if widget else None
+    return widget
+
+
+def scrolled(widget):
+    """The scroll position inside a page."""
+    found = view(widget)
+    return found.get_vadjustment() if found else None
 
 
 class Page(Gtk.Box):
@@ -73,6 +79,8 @@ class Page(Gtk.Box):
         """Build the rows, or build them again in place of the old ones."""
         old, self.body = self.body, Adw.PreferencesPage(vexpand=True)
         self.holder.add_child(self.body)
+        if WINDOWS and view(self.body):
+            Glide(view(self.body))
         self.build()
         self.holder.set_visible_child(self.body)
         if old:
@@ -1098,6 +1106,7 @@ class App(Adw.Application):
                          Gio.ApplicationFlags.FLAGS_NONE)
 
     def do_activate(self):
+        animate_windows()
         apply_theme(config.load()["theme"])
         Gtk.Window.set_default_icon_name("stowlock")
         (self.get_active_window() or Window(self)).present()

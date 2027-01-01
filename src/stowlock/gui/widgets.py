@@ -1,5 +1,7 @@
 """Small widgets that exist in newer libadwaita but not in Ubuntu 22.04's."""
+import math
 import os
+import sys
 
 import gi
 
@@ -7,6 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
+from ..system import WINDOWS  # noqa: E402
 
 THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
           "light": ("Light", Adw.ColorScheme.FORCE_LIGHT),
@@ -21,12 +24,16 @@ LOOKS = """
 button.suggested-action {{ background-image: linear-gradient(160deg, {top}, {bottom}); }}
 progressbar > trough > progress {{ background-image: linear-gradient(90deg, {bottom}, {top}); }}
 progressbar > text {{ color: @window_fg_color; opacity: 1; }}
-window.stowlock {{ background-image: linear-gradient(170deg, {above}, {below} 55%); }}
+window.stowlock {{ background-image: linear-gradient(180deg, {above}, {below} 55%); }}
 window.message {{ background-image: linear-gradient(170deg, mix({above}, {top}, {lift}), {above}); }}
 button, row.activatable {{ transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms; }}
 @keyframes rise {{ from {{ opacity: 0; transform: translateY(10px); }} to {{ opacity: 1; transform: none; }} }}
 .rise {{ animation: rise 260ms cubic-bezier(0.2, 0, 0, 1); }}
 """
+# On Windows GTK draws with the processor. Soft shadows, and colours that run at an angle across the
+# whole window, take so long there that a maximized window could not follow the screen.
+if WINDOWS:
+    LOOKS += ".boxed-list, .card {{ box-shadow: 0 0 0 1px alpha(black, 0.07); }}\n"
 SWITCH = 260  # milliseconds for moving between pages
 _css = Gtk.CssProvider()
 
@@ -59,6 +66,16 @@ def _picture(name):
 
 def logo(size):
     return Gtk.Image(file=_picture("logo.png"), pixel_size=size, accessible_role=Gtk.AccessibleRole.PRESENTATION)
+
+
+def animate_windows():
+    """Minimizing and maximizing, which GTK does without any animation on Windows."""
+    if WINDOWS:
+        try:
+            from ..windows import frame
+            frame.animate(lambda run: GLib.timeout_add(0, lambda: run() and False))
+        except Exception as error:  # the window matters more than how it moves
+            print(f"no animations: {error}", file=sys.stderr)
 
 
 def moving():
@@ -116,6 +133,44 @@ def loading(text, size=64):
     box.append(Loader(size))
     box.append(Gtk.Label(label=clean(text), wrap=True, css_classes=["dim-label"]))
     return box
+
+
+class Glide:
+    """Lets a page glide to where the mouse wheel sends it. GTK itself jumps there in one step."""
+    PACE = 0.06  # seconds in which it covers most of the way that is left
+
+    def __init__(self, view):
+        self.place, self.goal, self.at, self.time = view.get_vadjustment(), None, 0, 0
+        wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        wheel.connect("scroll", self._turn)
+        view.get_child().add_controller(wheel)  # asked before the view itself, and after a row that uses the wheel
+
+    def _turn(self, wheel, _, steps):
+        other = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK
+        if wheel.get_unit() != Gdk.ScrollUnit.WHEEL or wheel.get_current_event_state() & other or not moving():
+            return False  # a touchpad glides already
+        place, resting = self.place, self.goal is None
+        goal = (place.get_value() if resting else self.goal) + steps * place.get_page_size() ** (2 / 3)
+        goal = max(place.get_lower(), min(goal, place.get_upper() - place.get_page_size()))
+        if resting and goal == place.get_value():
+            return False
+        if resting:
+            self.at, self.time = place.get_value(), 0
+            wheel.get_widget().add_tick_callback(self._tick)
+        self.goal = goal
+        return True
+
+    def _tick(self, _, clock):
+        now, before = clock.get_frame_time() / 1e6, self.place.get_value()
+        passed, self.time = min(now - self.time, 0.05) if self.time else 1 / 60, now
+        left = self.goal - before
+        if before == self.at:  # otherwise something else moved it, such as the scroll bar
+            self.place.set_value(self.goal if abs(left) < 0.5 else before + left * (1 - math.exp(-passed / self.PACE)))
+            self.at = self.place.get_value()
+            if self.at not in (before, self.goal):
+                return True
+        self.goal = None
+        return False
 
 
 class Smooth:

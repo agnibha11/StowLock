@@ -10,10 +10,10 @@ import traceback
 
 home = tempfile.mkdtemp(prefix="stowlock-gui-")
 os.environ.update(HOME=home, XDG_CONFIG_HOME=home + "/c", XDG_STATE_HOME=home + "/s",
-                  GSK_RENDERER="cairo", GTK_A11Y="none")
+                  GTK_A11Y="none")
 WINDOWS = os.name == "nt"
 if not WINDOWS:
-    os.environ["GDK_BACKEND"] = "x11"
+    os.environ.update(GDK_BACKEND="x11", GSK_RENDERER="cairo")
 if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--installed" not in sys.argv:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -169,6 +169,8 @@ def script():
         assert config.load()["theme"] == name
         assert name == "system" or style.get_dark() == (name == "dark"), name
         shoot("3-" + name)
+    if WINDOWS:
+        yield from movement(window)
     for paused, tip in ((True, "Pause My backup"), (False, "Resume My backup")):
         next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
         yield 900
@@ -376,6 +378,63 @@ def script():
     assert len(config.load()["jobs"]) == 1
 
 
+def movement(window):
+    """What GTK leaves out on Windows: gliding with the mouse wheel, and the animations of the window itself."""
+    assert os.environ.get("GSK_RENDERER") == "cairo", "GTK loses time with trying what it cannot use"
+    window.set_default_size(640, 420)
+    window.refresh()  # the theme has just changed, and the page is built again for that
+    yield 800
+    view = gui.view(window.home.body)
+    place, seen = view.get_vadjustment(), []
+    place.connect("value-changed", lambda a: seen.append(a.get_value()))
+    wheel, = (c for c in list(view.get_child().observe_controllers()) if isinstance(c, Gtk.EventControllerScroll))
+    step, end = place.get_page_size() ** (2 / 3), place.get_upper() - place.get_page_size()
+    assert end > 3 * step, "the page is long enough to try this"
+    for turns, goal in ((1, step), (1, 2 * step), (-1, step), (-9, 0), (99, end)):
+        del seen[:]
+        assert wheel.emit("scroll", 0, turns)
+        yield 900
+        assert abs(place.get_value() - goal) < 1, (turns, goal, place.get_value())
+        assert len(seen) > 5 and seen == sorted(seen, reverse=turns < 0), (turns, seen)
+    assert not wheel.emit("scroll", 0, 1), "at the end, the wheel is left to others"
+    assert view is gui.view(window.home.body), "still the same page"
+    for _ in range(3):  # quick turns add up
+        wheel.emit("scroll", 0, -1)
+    yield 30
+    place.set_value(5)  # as with the scroll bar, while it still glides
+    yield 400
+    assert place.get_value() == 5
+    window.set_default_size(640, 760)
+    yield 400
+
+    import ctypes
+    from stowlock.windows import frame
+    marks, real, user32 = [], frame.caption, ctypes.windll.user32
+    frame.caption = lambda hwnd, on: marks.append((hwnd, on)) or real(hwnd, on)
+    sizes = []
+    for change in (window.maximize, window.unmaximize, window.minimize, window.unminimize):
+        del marks[:]
+        change()
+        yield 700
+        assert [on for _, on in marks] == [True, False], (change.__name__, marks)
+        hwnd, outer, inner = ctypes.c_void_p(marks[0][0]), (ctypes.c_long * 4)(), (ctypes.c_long * 4)()
+        user32.GetWindowRect(hwnd, outer)
+        user32.GetClientRect(hwnd, inner)
+        assert not user32.GetWindowLongW(hwnd, -16) & 0x800000, "no title bar of Windows is left behind"
+        if change == window.maximize:
+            area = (ctypes.c_long * 4)()
+            user32.SystemParametersInfoW(0x30, 0, area, 0)
+            assert outer[:] == area[:], ("it fills the screen without the taskbar", outer[:], area[:])
+        if change != window.minimize:
+            assert [outer[2] - outer[0], outer[3] - outer[1]] == inner[2:], (change.__name__, outer[:], inner[:])
+            sizes.append((window.get_width(), window.get_height()))
+    assert sizes[0] > sizes[1] == sizes[2] == (640, 760), sizes
+    frame.caption = real
+    usual, frame.animate = frame.animate, None
+    gui.animate_windows()  # the window has to open even where this does not work
+    frame.animate = usual
+
+
 def start(_):
     steps = script()
 
@@ -395,7 +454,7 @@ def start(_):
 
 
 app.connect_after("activate", start)
-GLib.timeout_add_seconds(70, lambda: failures.append("timed out") or app.quit())
+GLib.timeout_add_seconds(120, lambda: failures.append("timed out") or app.quit())
 app.run([])
 print("\n".join(failures) or "window check passed")
 sys.exit(bool(failures))

@@ -8,7 +8,7 @@ import time
 from ..popup import NO_WINDOW, TimeLeft
 
 try:
-    from .widgets import Adw, GLib, Gtk, Loader, Smooth, apply_theme, button, clean
+    from .widgets import Adw, GLib, Gtk, Loader, Smooth, animate_windows, apply_theme, button, clean
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(NO_WINDOW)
@@ -96,6 +96,7 @@ def main(name, drive):
     if not Gtk.init_check():
         return NO_WINDOW
     Adw.init()
+    animate_windows()
     apply_theme(config.load()["theme"])
     GLib.set_prgname("io.github.agnibha11.StowLock")  # gives the window StowLock's icon
     loop = GLib.MainLoop()

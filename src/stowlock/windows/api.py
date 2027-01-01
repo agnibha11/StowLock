@@ -56,6 +56,7 @@ if os.name == "nt":
         "SetThreadExecutionState": (LONG, LONG),
         "GetSystemPowerStatus": (w.BOOL, POINTER),
         "GetCurrentProcess": (HANDLE,),
+        "GetCurrentThreadId": (LONG,),
         "K32EnumProcesses": (w.BOOL, POINTER, LONG, POINTER),
         "OpenProcess": (HANDLE, LONG, w.BOOL, LONG),
         "QueryFullProcessImageNameW": (w.BOOL, HANDLE, LONG, w.LPWSTR, POINTER),
