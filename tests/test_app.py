@@ -366,7 +366,7 @@ def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
     found = {item["computer"]: item for item in jobs.backup_sets()}
     assert set(found) == {first, second} and all(len(i["runs"]) == 1 for i in found.values())
     for name, text in ((first, "from ubuntu"), (second, "from windows")):
-        with open(os.path.join(found[name]["store"].current, "Documents/a")) as file:
+        with open(os.path.join(found[name]["store"].current, "Documents", "a")) as file:
             assert file.read() == text
     assert config.read_card(drive.mount)["computers"] == sorted([first, second])
     with pytest.raises(jobs.JobError, match="another computer"):

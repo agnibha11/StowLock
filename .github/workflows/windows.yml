@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  windows:
+  tests:
     strategy:
       fail-fast: false
       matrix:
@@ -42,13 +42,37 @@ jobs:
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           $env:PYTHONPATH = 'src'; python tests/gui_check.py shots; exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]  # the same systems underneath as Windows 10 and 11
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libadwaita mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-pyinstaller
+      - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
       - name: Build the installer
-        id: build
-        if: success() || failure()
         run: sh packaging/windows/build.sh
       - name: Install it
-        id: install
-        if: steps.build.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           $setup = (Get-Item dist\StowLock-*-setup.exe).FullName
@@ -57,7 +81,6 @@ jobs:
           Get-Item "$env:ProgramFiles\StowLock\StowLock.exe" | Select-Object -ExpandProperty VersionInfo | Format-List
           Get-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StowLock.lnk"
       - name: Test the installed program
-        if: steps.install.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
@@ -65,7 +88,6 @@ jobs:
           python -m pytest -q --tb=short tests/test_windows.py -k "helper or background"; $bad = $LASTEXITCODE
           python tests/program_check.py shots; exit ($bad + $LASTEXITCODE)
       - name: Remove it
-        if: steps.install.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait
@@ -74,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: StowLock-${{ matrix.os }}
+          name: installer-${{ matrix.os }}
           path: |
             dist/*-setup.exe
             shots
