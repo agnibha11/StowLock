@@ -1,0 +1,77 @@
+name: USB drive
+on: [push, pull_request]
+permissions:
+  contents: read
+# A simulated One Touch with Password, which each system attaches as a real USB drive.
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+        check: [life, life --bridge ata --locked aborted, cable, backup --locked unreadable]
+        include:
+          - {os: ubuntu-26.04, check: other-tools, tools: sedutil}  # only there is it a package
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tests/usb_setup.sh ${{ matrix.tools }}
+      - run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          timeout 1200 /usr/bin/python3 tests/usb_check.py ${{ matrix.check }}
+      - if: failure()
+        run: sudo dmesg | tail -60; lsblk -O | head -5; sudo journalctl -u udisks2 -n 30 --no-pager
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]  # the same systems underneath as Windows 10 and 11
+        check: [life, life --bridge ata --locked aborted, cable, backup --locked unreadable]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/usb_setup.ps1
+      - run: python -X utf8 tests/usb_check.py ${{ matrix.check }}
+      - if: failure()
+        run: |
+          & "$env:ProgramFiles\USBip\usbip.exe" port; Get-Disk | Format-List; Get-Volume | Format-Table
+          Get-WinEvent -LogName System -MaxEvents 25 | Format-Table TimeCreated, ProviderName, Message -Wrap
+  # One drive whose password is set on Windows, used and changed on Ubuntu, and used on Windows again.
+  travel-windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/usb_setup.ps1
+      - run: |
+          python -X utf8 tests/usb_check.py make-travel --folder drive; if ($LASTEXITCODE) { exit 1 }
+          tar -czf drive.tar.gz drive
+      - uses: actions/upload-artifact@v4
+        with: {name: usb-drive-1, path: drive.tar.gz, retention-days: 1}
+  travel-ubuntu:
+    needs: travel-windows
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: usb-drive-1}
+      - run: sh tests/usb_setup.sh && tar -xzf drive.tar.gz
+      - run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          timeout 900 /usr/bin/python3 tests/usb_check.py use-travel --folder drive
+          tar -czf drive.tar.gz drive
+      - uses: actions/upload-artifact@v4
+        with: {name: usb-drive-2, path: drive.tar.gz, retention-days: 1}
+  travel-back:
+    needs: travel-ubuntu
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: usb-drive-2}
+      - run: tests/usb_setup.ps1
+      - run: |
+          tar -xzf drive.tar.gz
+          python -X utf8 tests/usb_check.py use-travel --folder drive; exit $LASTEXITCODE

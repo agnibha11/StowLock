@@ -31,3 +31,14 @@ jobs:
         run: |
           apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb xauth dbus-x11 adwaita-icon-theme
           su tester -c 'xvfb-run -a -s "-screen 0 700x1000x24" dbus-run-session -- python3 tests/gui_check.py --installed'
+  update:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the first release with jobs and backups
+        run: |
+          curl -fsSLO https://github.com/agnibha11/StowLock/releases/download/v0.6.0/stowlock_0.6.0_all.deb
+          sudo apt-get update -q; sudo apt-get install -qy --no-install-recommends ./stowlock_0.6.0_all.deb
+          /usr/bin/python3 tests/upgrade_check.py old /tmp/up
+          sh packaging/build-deb.sh && sudo apt-get install -qy --no-install-recommends ./dist/*.deb
+          /usr/bin/python3 tests/upgrade_check.py new /tmp/up
