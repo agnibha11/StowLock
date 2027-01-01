@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from .. import config, daemon, drives, health, jobs, security, sync  # noqa: E402
+from .. import config, daemon, drives, google, health, jobs, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
@@ -543,6 +543,14 @@ class SecurityPage(Page):
                 item = row(drive.name, "Choose a new password", "dialog-password-symbolic")
                 item.add_suffix(button("Use recovery code", run=lambda d=drive: self.recover(d)))
                 group.add(item)
+        if found and google.available():
+            group = self.group("Google recovery", "Keeps your recovery code in your own Google account, locked with "
+                               "the PSID from the drive's label. You need both to use it.")
+            for drive in found:
+                item = row(drive.name, "Sign-in opens in your browser", "dialog-password-symbolic")
+                item.add_suffix(button("Save", run=lambda d=drive: self.google_save(d)))
+                item.add_suffix(button("Forgot password?", run=lambda d=drive: self.google_recover(d)))
+                group.add(item)
         group = self.group("Setting, changing or removing a password")
         group.add(row("Turned off in this version",
                       "It works on a simulated drive but has not been tried on a real one yet. "
@@ -560,28 +568,62 @@ class SecurityPage(Page):
         ask(self.window, f"{title} {drive.name}", "A drive accepts only a few wrong passwords "
             "before it must be unplugged.", title, go, extra=entry)
 
-    def recover(self, drive):
+    def form(self, title, text, action, names, go):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         fields = []
-        for name in ("Recovery code", "New password", "Repeat the new password"):
+        for name in names:
             field = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True, placeholder_text=name)
             field.update_property([Gtk.AccessibleProperty.LABEL], [name])
             box.append(field)
             fields.append(field)
 
-        def go():
-            code, new, again = (f.get_text() for f in fields)
+        def send():
+            typed = [f.get_text() for f in fields]
             for field in fields:
                 field.set_text("")
             try:
-                code = recovery.parse(code)
-            except ValueError as error:
-                return self.window.tell("Please check", str(error).capitalize())
-            if not new or new != again:
-                return self.window.tell("Please check", "The two new passwords are empty or different.")
+                go(*typed)
+            except (ValueError, google.GoogleError) as error:
+                self.window.tell("Please check", str(error)[0].upper() + str(error)[1:])
+        ask(self.window, title, text, action, send, extra=box)
+
+    def recover(self, drive):
+        def go(code, new, again):
+            code = recovery.parse(code)
+            self.same(new, again)
             self.ask("recover", drive, recovery_code=code, new_password=new)
-        ask(self.window, f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten "
-            "password. Your files stay.", "Recover", go, extra=box)
+        self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
+                  "stay.", "Recover", ("Recovery code", "New password", "Repeat the new password"), go)
+
+    @staticmethod
+    def same(new, again):
+        if not new or new != again:
+            raise ValueError("the two new passwords are empty or different")
+
+    def google_save(self, drive):
+        def go(code, psid, again):
+            code, psid = recovery.parse(code), google.clean_psid(psid)
+            if google.clean_psid(again) != psid:
+                raise ValueError("the two PSIDs differ")
+            self.window.toast("Sign in to Google in your browser")
+            background(lambda: google.save(code, psid, drive.serial), lambda _, error: self.window.tell(
+                "That did not work" if error else "Saved to your Google account",
+                str(error) if error else "To use it you need this account and the PSID, so keep a copy of the PSID "
+                "away from the drive. Keep the recovery code on paper too: removing StowLock from your Google "
+                "account also deletes this copy."))
+        self.form(f"Save recovery for {drive.name}", "The code is locked with the PSID before it leaves this computer.",
+                  "Sign in to Google", ("Recovery code", "PSID from the label", "Repeat the PSID"), go)
+
+    def google_recover(self, drive):
+        def go(psid, new, again):
+            psid = google.clean_psid(psid)
+            self.same(new, again)
+            self.window.toast("Sign in to Google in your browser")
+            background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
+                "That did not work", str(error)) if error else self.ask(
+                    "recover", drive, recovery_code=code, new_password=new))
+        self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
+                  "stay.", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
 
     def ask(self, action, drive, **extra):
         def done(info, error):

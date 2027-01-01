@@ -62,7 +62,7 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.5.0_all.deb
+sudo apt install ./dist/stowlock_0.5.1_all.deb
 ```
 
 StowLock then appears in your app list. Press the Super key and type its name.
@@ -137,6 +137,7 @@ stowlock security status
 | `security recover` | Set a new password using your recovery code | ✓ |
 | `security recovery-code` | Create a recovery code | Pending |
 | `security enable`, `change`, `disable` | Set, change or remove the password | Pending |
+| `security google-save`, `google-recover`, `google-delete` | Keep a recovery code in your own Google account, locked with the PSID | Pending |
 | `security erase` | Factory reset using the PSID on the drive's label | Pending |
 
 Commands marked *Pending* are built but turned off until they have been tested on real drives.

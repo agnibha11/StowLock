@@ -190,6 +190,31 @@ def script():
                 press("OK", dialog())
                 yield 200
             assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "new one"})
+            page = window.pages[-1]
+            assert not any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
+            kept = []
+            gui.google.available = lambda: True  # this part is turned off in the released version
+            gui.google.save = lambda code, psid, serial: kept.append((code, psid, serial))
+            gui.google.fetch = lambda psid, serial: kept[0][0]
+            page.fill()
+            yield 300
+            shoot("5-google")
+            psid = "ABCD1234EFGH5678JKLM9012NPQR3456"
+            for name, texts, count in (("Save", (typed, psid, "1234"), 0), ("Save", (typed, psid.lower(), psid), 1),
+                                       ("Forgot password?", (psid, "newer", "newer"), 1)):
+                press(name, page)
+                yield 300
+                box = dialog()
+                shoot("5-google-" + name.strip("?"))
+                for field, text in zip([w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)], texts):
+                    field.set_text(text)
+                press("Sign in to Google", box)
+                yield 400
+                assert len(kept) == count, (name, kept)
+                press("OK", dialog())
+                yield 200
+            assert kept == [(recovery.parse(typed), psid, "x")], kept
+            assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "newer"}), asked
         window.pop()
     with open(docs + "/Tom & <b>Jerry</b>/note.txt", "w") as f:
         f.write("second version")

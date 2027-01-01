@@ -110,6 +110,10 @@ def condition(volume):
     return "full" if volume.free is not None and volume.free < 100_000_000 else ""
 
 
+def serial_of(path):
+    return next((d.serial for d in external() if d.path == path), "")
+
+
 def volumes():
     return [v for d in external() for v in d.volumes if v.uuid]
 

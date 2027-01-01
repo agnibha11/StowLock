@@ -5,14 +5,17 @@ import json
 import os
 import sys
 
-from . import __version__, config, daemon, drives, health, jobs, security, sync
+from . import __version__, config, daemon, drives, google, health, jobs, security, sync
 from .opal import recovery
 from .opal.drive import SecurityError
 from .opal.protocol import ProtocolError
 from .opal.transport import TransportError
 
-ERRORS = (jobs.JobError, drives.DriveError, SecurityError, ProtocolError, TransportError,
+ERRORS = (jobs.JobError, google.GoogleError, drives.DriveError, SecurityError, ProtocolError, TransportError,
           sync.TooManyDeletions, ValueError, OSError)
+
+
+GOOGLE = ("google-save", "google-recover", "google-delete")
 
 
 def size(number):
@@ -347,8 +350,37 @@ def security_device(name):
     return found[0].path
 
 
+def cmd_google(args, device):
+    """Save, use or delete the locked recovery copy in the user's Google account."""
+    if not google.available():
+        raise SecurityError("Google recovery is turned off until recovery codes have been tested on "
+                            "real drives. Keep your recovery code on paper")
+    serial = drives.serial_of(device)
+    if args.action == "google-save":
+        code = recovery.parse(read_password("Recovery code: "))
+        psid = google.clean_psid(ask("PSID from the drive's label"))
+        if google.clean_psid(ask("Type the PSID again")) != psid:
+            raise SecurityError("the two PSIDs differ; nothing was saved")
+        print("Sign in to Google in your browser to go on.")
+        google.save(code, psid, serial)
+        print("Saved. To use it you need this Google account and the PSID, so keep a copy of the PSID\n"
+              "away from the drive. Keep the recovery code on paper too: removing StowLock from your\n"
+              "Google account also deletes this copy.")
+    elif args.action == "google-delete":
+        print("Sign in to Google in your browser to go on.")
+        print("Deleted." if google.forget(serial) else "There was no copy for this drive.")
+    else:
+        psid = google.clean_psid(ask("PSID from the drive's label"))
+        print("Sign in to Google in your browser to go on.")
+        code = google.fetch(psid, serial)
+        info = security.request("recover", device, recovery_code=code, new_password=new_password())
+        print("\n".join(describe(info)) + "\nYour new password is set.")
+
+
 def cmd_security(args):
     device, extra = security_device(args.device), {}
+    if args.action in GOOGLE:
+        return cmd_google(args, device)
     if args.action in security.CHANGES_SETTINGS and args.untested_hardware:
         show(f"This changes the security settings of {device} on a model that has not been tested.\n"
              "In the worst case the drive becomes unusable and everything on it is lost.")
@@ -481,7 +513,7 @@ def parser():
                       help="also do this whenever the card is connected")
     auto.add_argument("--no-auto", dest="auto", action="store_false", help="stop doing that")
     s = add("security", cmd_security, "password security of self-encrypting drives")
-    s.add_argument("action", choices=security.ACTIONS)
+    s.add_argument("action", choices=(*security.ACTIONS, *GOOGLE))
     s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
     s.add_argument("--json", action="store_true")
     s.add_argument("--untested-hardware", action="store_true", help=argparse.SUPPRESS)

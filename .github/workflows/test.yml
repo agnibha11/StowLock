@@ -12,7 +12,7 @@ jobs:
     container: ubuntu:${{ matrix.ubuntu }}
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y --no-install-recommends python3-pytest util-linux
+      - run: apt-get update && apt-get install -y --no-install-recommends python3-pytest python3-cryptography util-linux
       - run: useradd -m tester && chown -R tester . && su tester -c "python3 -m pytest -q"
       - run: sh packaging/build-deb.sh && apt-get install -y --no-install-recommends ./dist/*.deb && stowlock --version
       - name: Window check

@@ -120,7 +120,7 @@ def remember(action, device):
     """Keep a list of protected drives, so the window can open when one is connected."""
     if action not in PROTECTS + UNPROTECTS:
         return
-    serial = next((d.serial for d in drives.external() if d.path == device), "")
+    serial = drives.serial_of(device)
     known = config.load()["protected"]
     if serial and (serial in known) != (action in PROTECTS):
         with config.edit() as data:
