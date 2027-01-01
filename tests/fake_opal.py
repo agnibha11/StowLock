@@ -139,6 +139,8 @@ class FakeOpal:
                 self.pins[p.ADMIN1 if target == p.PIN_ADMIN1 else p.ADMIN2] = values[3]
             elif target == p.ADMIN2 and auth & {p.ADMIN1, p.ADMIN2}:
                 (self.enabled.add if values[5] else self.enabled.discard)(p.ADMIN2)
+            elif target == p.GLOBAL_RANGE and values.get(9, [0]) not in ([0], [0, 3]):
+                return [], 0x0C  # the only values a drive must accept
             elif target == p.GLOBAL_RANGE and sp == p.LOCKING_SP and auth:
                 self.range.update(values)
             elif target == p.MBR_CONTROL and auth & {p.ADMIN1, p.ADMIN2}:

@@ -144,6 +144,8 @@ MBR_DONE = 2
 
 
 class OpalDrive:
+    range = p.GLOBAL_RANGE  # the whole drive
+
     def __init__(self, transport):
         self.transport = transport
         self.info = {}
@@ -169,7 +171,7 @@ class OpalDrive:
         secret = password_bytes(password)
         with self._session(p.LOCKING_SP) as session:
             session.authenticate(p.ADMIN1, secret)
-            session.set(p.GLOBAL_RANGE, {READ_LOCKED: int(locked), WRITE_LOCKED: int(locked)})
+            session.set(self.range, {READ_LOCKED: int(locked), WRITE_LOCKED: int(locked)})
             if not locked and self.info["mbr_enabled"]:
                 # Otherwise the drive keeps showing its small unlock-tool disk.
                 session.set(p.MBR_CONTROL, {MBR_DONE: 1})
@@ -210,7 +212,7 @@ class OpalDrive:
                 raise SecurityError("password security is already turned on for this drive")
             if found != secret:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
-            session.set(p.GLOBAL_RANGE, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,
+            session.set(self.range, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,
                                          WRITE_LOCKED: 0, LOCK_ON_RESET: [0]})
         return self.refresh()
 
@@ -302,7 +304,7 @@ class OpalDrive:
                 raise SecurityError("the drive did not accept this recovery code. It may belong to "
                                     "another drive, or a newer code replaced it") from None
             # Unlock first, so the files are reachable even if the next step fails.
-            session.set(p.GLOBAL_RANGE, {READ_LOCKED: 0, WRITE_LOCKED: 0})
+            session.set(self.range, {READ_LOCKED: 0, WRITE_LOCKED: 0})
             if self.info["mbr_enabled"]:
                 session.set(p.MBR_CONTROL, {MBR_DONE: 1})
             try:
@@ -339,8 +341,8 @@ class OpalDrive:
         secret, msid = password_bytes(password), self._msid()
         with self._session(p.LOCKING_SP) as session:
             session.authenticate(p.ADMIN1, secret)
-            session.set(p.GLOBAL_RANGE, {READ_LOCKED: 0, WRITE_LOCKED: 0,
-                                         READ_ENABLED: 0, WRITE_ENABLED: 0, LOCK_ON_RESET: []})
+            session.set(self.range, {READ_LOCKED: 0, WRITE_LOCKED: 0,
+                                         READ_ENABLED: 0, WRITE_ENABLED: 0})
             session.set(p.ADMIN2, {AUTHORITY_ENABLED: 0})
             session.set(p.PIN_ADMIN1, {PIN_COLUMN: msid})
         self.refresh()["turned_off"] = True  # the drive itself keeps reporting "enabled"
