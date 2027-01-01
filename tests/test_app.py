@@ -12,6 +12,7 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # the same on Windows
     for name in ("home/Documents", "usb", "card"):
         (tmp_path / name).mkdir(parents=True)
     plugged = [drives.Volume("/dev/sdx1", "U-1", "Stick", "exfat", 10**9, 10**8, str(tmp_path / "usb")),

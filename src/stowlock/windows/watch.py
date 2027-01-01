@@ -46,7 +46,8 @@ class Watcher:
     complete = True
 
     def __init__(self, root):
-        self.lost, self.guard, self.notice = False, threading.Lock(), None
+        self.lost, self.guard, self.notice, self.event = False, threading.Lock(), None, None
+        self.folder = None
         self.folder = api.Device(root, 0x1, 0x02000000 | api.OVERLAPPED, share=7)
         self.event = api.kernel32.CreateEventW(None, True, False, None)
         self.buffer = (w.DWORD * (ROOM // 4))()
@@ -73,7 +74,7 @@ class Watcher:
 
     def _let_go(self):
         self.lost = True
-        if self.folder.handle is not None:
+        if self.folder and self.folder.handle is not None:
             size = w.DWORD()
             if api.kernel32.CancelIoEx(self.folder.handle, None):
                 api.kernel32.GetOverlappedResult(self.folder.handle, ctypes.byref(self.state), ctypes.byref(size), True)
@@ -92,6 +93,9 @@ class Watcher:
                 seen = matters(bytes(self.buffer)[:size.value]) or seen  # nothing at all: too much to list
                 self._listen()
         return seen
+
+    def __del__(self):
+        self.close()  # Windows would go on writing into the buffer after Python freed it
 
     def close(self):
         with self.guard:

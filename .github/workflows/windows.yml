@@ -26,7 +26,10 @@ jobs:
             mingw-w64-ucrt-x86_64-pyinstaller
       - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
       - name: Tests
-        run: python -m pytest -q -rs
+        run: |
+          bad=0
+          for part in windows files security google app; do python -m pytest -q -rs --tb=short tests/test_$part.py || bad=1; done
+          exit $bad
       - name: Window check
         run: PYTHONPATH=src python tests/gui_check.py shots
       - name: Build the installer
