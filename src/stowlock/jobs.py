@@ -292,8 +292,7 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
         except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
             if isinstance(error, OSError) and not os.path.isdir(mount):
                 error = OSError(errno.ENODEV, fsops.UNPLUGGED)
-            _record(job["id"], job["name"], error=fsops.explain(error)
-                    if isinstance(error, OSError) and error.errno else str(error))
+            _record(job["id"], job["name"], error=fsops.tell(error))
             raise error
         _record(job["id"], job["name"], result, quiet=quiet)
         with config.edit() as data:  # before anyone else can start it
@@ -316,7 +315,7 @@ def run_import(source, volume, progress=None):
             fsops.make_folder(volume.mount, place)
             result = importer.run(source.mount, place, progress=progress)
         except OSError as error:
-            _record("import", f"Import from {source.label}", error=fsops.explain(error))
+            _record("import", f"Import from {source.label}", error=fsops.tell(error))
             raise
         _record("import", f"Import from {source.label}", result)
     return result
@@ -363,7 +362,7 @@ def restore(item, run_name=None, only=(), target=None, progress=None):
             known = {os.path.normcase(s) for j in config.load()["jobs"] for s in j.get("sources", ())}
             _, result = item["store"].restore(run_name, only, target, progress, known)
     except OSError as error:
-        _record("restore", f"Restore {item['name']}", error=fsops.explain(error))
+        _record("restore", f"Restore {item['name']}", error=fsops.tell(error))
         raise
     _record("restore", f"Restore {item['name']}", result)
     return result

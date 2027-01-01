@@ -101,6 +101,10 @@ class BackupSet:
                 return self.manifest(run)
             except ValueError:
                 pass
+            except OSError as error:
+                if not fsops.is_damage(error):
+                    raise
+                continue  # the drive may have it again next time
             path = os.path.join(self.manifests, run + ".json.gz")
             system.patient(os.replace, path, path + ".damaged")
         return {}
@@ -291,25 +295,33 @@ class BackupSet:
         data = self.manifest(run)
         return sorted([data["names"].get(rel, rel) for rel in data["files"]] + list(data["links"]))
 
-    def _keep_existing(self, destination, result):
+    def _keep_existing(self, destination):
         stem, ext = os.path.splitext(destination)
         when = datetime.now().strftime("%Y-%m-%d %H%M%S")
         aside = fsops._free_name(fsops.longer(stem, f" (before restore {when}){ext}"))
         system.patient(fsops.rename, destination, aside)
-        result.conflicts.append(system.short(aside))
+        return aside
 
     def _restore_link(self, link, root, place, result):
         destination = fsops.at(root, place)
         os.makedirs(root, exist_ok=True)
         fsops.make_parent(root, place)
+        kept = None
         if fsops.exists(destination):
             found = fsops.entry(destination)
             if found is None:
                 raise FileProblem("a folder with the same name is in the way")
             if found.link == link:
                 return
-            self._keep_existing(destination, result)
-        os.symlink(link, destination)
+            kept = self._keep_existing(destination)
+        try:
+            os.symlink(link, destination)
+        except OSError:
+            if kept:
+                system.patient(fsops.rename, kept, destination)
+            raise
+        if kept:
+            result.conflicts.append(system.short(kept))
         result.copied += 1
 
     def restore(self, run=None, only=(), target=None, progress=None, known=None):
@@ -371,14 +383,20 @@ class BackupSet:
                         continue
                     if fsops.entry(destination) is None:
                         raise FileProblem("a folder with the same name is in the way")
-                    self._keep_existing(destination, result)
                 os.makedirs(root, exist_ok=True)
-                # The list could ask for a program with its owner's rights, and one from Windows
-                # lets everyone change every file.
-                fsops.put(stored, root, place, mode=None if mode is None else mode & 0o775)
+                kept = []
+                try:
+                    # The list could ask for a program with its owner's rights, and one from Windows
+                    # lets everyone change every file.
+                    fsops.put(stored, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
+                              mode=None if mode is None else mode & 0o775)
+                finally:  # it is back in its place if the stored copy could not be
+                    result.conflicts += [system.short(path) for path in kept if fsops.exists(path)]
                 result.copied += 1
                 result.bytes += size
             except (OSError, FileProblem) as error:
+                if fsops.is_damage(error):  # the drive may be failing, so that everything else has to come first
+                    error = FileProblem(fsops.DAMAGED)
                 fsops.stop_if_fatal(error, self.root)
                 result.problems.append([rel, fsops.explain(error)])
         return run, result

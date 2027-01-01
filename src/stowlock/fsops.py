@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from . import system
 from .system import WINDOWS, patient, reading, set_date
 
 PREFIX = ".stowlock-"
@@ -29,9 +30,11 @@ DEFAULT_EXCLUDES = (
 )
 # Windows' own numbers for a drive that is full, missing, broken or write-protected.
 DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
+BAD_SPOT = (23, 27, 30, 1117)
 IN_USE = (32, 33)
 BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
+DAMAGED = "a part of it could not be read, so its disk may be failing"
 CHANGED = "the destination changed meanwhile; it will be retried"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
@@ -96,16 +99,50 @@ def explain(error):
             return error.strerror
         if error.errno == errno.ENOSPC:
             return "the drive is full"
+        if is_damage(error):
+            return "the drive did not answer. Check its cable, and the drive for errors"
+        if error.errno == errno.EROFS:
+            return "the drive can only be read now. It may be write-protected or have errors"
         if error.errno == errno.EINVAL:
             return "this name or file type is not allowed on that drive"
         return error.strerror
     return str(error)
 
 
+def tell(error):
+    """explain(), with the file that it is about."""
+    name = getattr(error, "filename", None)
+    return explain(error) + (f": {system.short(name)}" if isinstance(name, str) and error.strerror else "")
+
+
 def is_fatal(error):
     """Errors about the whole drive rather than about one file."""
     return isinstance(error, OSError) and (getattr(error, "winerror", None) in DRIVE_TROUBLE or error.errno in (
         errno.ENOSPC, errno.EIO, errno.EROFS, errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN))
+
+
+def is_damage(error):
+    """A bad spot on a disk, or a drive that is about to fail."""
+    return isinstance(error, OSError) and (
+        error.errno == errno.EIO or getattr(error, "winerror", None) in BAD_SPOT)
+
+
+def _exact(error):
+    """Python on Windows says "Invalid argument" for most of what can go wrong while it reads or writes a file."""
+    if WINDOWS and isinstance(error, OSError) and not error.winerror:
+        from .windows import api
+        error.winerror = api.file_error() or None
+
+
+def _reading(action, *args):
+    """Read what a copy is made from. A bad spot there ends this file and not the whole job: the others may be fine."""
+    try:
+        return action(*args)
+    except OSError as error:
+        _exact(error)
+        if is_damage(error):
+            raise FileProblem(DAMAGED) from None
+        raise
 
 
 def stop_if_fatal(error, drive):
@@ -183,7 +220,15 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
 
 
 def same_content(one, two):
-    first, second = entry(one), entry(two)
+    """Whether two files or links are the same. What cannot be read is not."""
+    try:
+        return _same_content(one, two)
+    except FileProblem:
+        return False
+
+
+def _same_content(one, two):
+    first, second = _reading(entry, one), _reading(entry, two)
     if first is None or second is None:
         return False
     if first.link is not None or second.link is not None:
@@ -192,7 +237,7 @@ def same_content(one, two):
         return False
     with open(one, "rb") as a, open(two, "rb") as b:
         while True:
-            left, right = a.read(1 << 20), b.read(1 << 20)
+            left, right = _reading(a.read, 1 << 20), _reading(b.read, 1 << 20)
             if left != right:
                 return False
             if not left:
@@ -452,7 +497,7 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
 
     later is a list that gets the open file, for a caller that has it on the drive with _settle().
     """
-    before = entry(source)
+    before = _reading(entry, source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
     if before.size >= 4 << 30 and _holds_less(folder):
@@ -467,9 +512,9 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
                     raise
                 raise FileProblem("links cannot be stored on that drive") from None
             return temp, before
-        with os.fdopen(reading(source), "rb") as reader, open(temp, "xb", opener=_private) as writer:
+        with os.fdopen(_reading(reading, source), "rb") as reader, open(temp, "xb", opener=_private) as writer:
             unsaved = 0
-            while chunk := reader.read(1 << 20):
+            while chunk := _reading(reader.read, 1 << 20):
                 writer.write(chunk)
                 if moved:
                     unsaved += len(chunk)
@@ -498,7 +543,8 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
         if kept is not None:
             later.append(kept)
         return temp, before
-    except BaseException:
+    except BaseException as error:
+        _exact(error)
         if kept is not None:
             os.close(kept)  # Windows does not delete open files
         try:
@@ -570,7 +616,8 @@ def _put_back(old, target, archive):
             temp, _ = _write_temp(old, os.path.dirname(target))
             rename(temp, target)
             os.unlink(old)
-        prune_empty_parents(archive, os.path.relpath(old, archive))
+        if archive:
+            prune_empty_parents(archive, os.path.relpath(old, archive))
     except (OSError, FileProblem):
         pass  # it stays in the archive, and the next run copies the new file again
 
@@ -580,7 +627,8 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     drive that was unplugged, it must not appear again on the computer.
 
     expect is the Entry (or None) the caller saw at the destination. If it has
-    changed since, nothing is touched. mode overrides the source permissions.
+    changed since, nothing is touched. archive can also be a function that renames what was there
+    and returns where it is now. mode overrides the source permissions.
     moved is called with the size of each piece copied.
     Returns (source Entry, destination Entry).
     """
@@ -598,7 +646,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
                 raise FileProblem("a folder with the same name is in the way")
             if archive is None:
                 raise FileProblem("a file with this name already exists")
-            old = move_aside(root, rel, archive)
+            old = archive(target) if callable(archive) else move_aside(root, rel, archive)
             above = os.path.dirname(old)
             if WINDOWS or _kind(above) in NO_LOG:  # a power cut could leave the new file, but the old one nowhere
                 save_names(above, sure=False)
@@ -611,7 +659,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
         if isinstance(error, FileExistsError):
             raise FileProblem(CHANGED) from None
         if old:
-            _put_back(old, target, archive[0])
+            _put_back(old, target, None if callable(archive) else archive[0])
         raise
     save_names(os.path.dirname(target), sure=False)
     placed = entry(target)
@@ -676,7 +724,11 @@ def _put_group(group, root, moved, start):
                 stopped = error
                 break
         if numbers:
-            _settle(numbers)
+            try:
+                _settle(numbers)
+            except OSError as error:
+                _exact(error)
+                raise
         while numbers:
             os.close(numbers.pop())  # Windows does not rename open files
         for file, (temp, copied) in list(temps.items()):

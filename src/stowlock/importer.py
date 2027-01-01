@@ -1,4 +1,5 @@
 """Copy photos and files from a card or USB stick. The source is never changed."""
+import errno
 import os
 from datetime import datetime
 
@@ -53,6 +54,8 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
             result.bytes += copied.size
         else:
             result.problems.append([names[spelled(file.rel)], fsops.explain(error)])
+            if not os.path.isdir(source):
+                raise OSError(errno.ENODEV, "the card was unplugged")
     if not result.copied:
         try:
             os.rmdir(root)

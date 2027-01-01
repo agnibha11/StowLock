@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-from . import __version__, config, daemon, drives, google, health, jobs, security, sync
+from . import __version__, config, daemon, drives, fsops, google, health, jobs, security, sync
 from .opal import recovery
 from .opal.drive import SecurityError
 from .opal.protocol import ProtocolError
@@ -570,7 +570,7 @@ def main(argv=None):
     try:
         return args.run(args) or 0
     except ERRORS as error:
-        show(f"stowlock: {error}", file=sys.stderr)
+        show(f"stowlock: {fsops.tell(error)}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nStopped.", file=sys.stderr)

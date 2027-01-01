@@ -16,6 +16,7 @@ import pytest
 from stowlock import backup, fsops, importer, sync, system
 from stowlock.backup import BackupSet
 
+on_windows = pytest.mark.skipif(os.name != "nt", reason="Windows' own habits")
 ubuntu = pytest.mark.skipif(os.name == "nt", reason="Windows has no such names and permissions")
 
 
@@ -1132,6 +1133,149 @@ def test_the_old_file_comes_back_when_the_new_one_cannot_take_its_place(tmp_path
     assert os.stat(tmp_path / "pc/d/a").st_mtime == 1_000_000_000
 
 
+@pytest.fixture
+def bad_spots(monkeypatch):
+    """Files whose content cannot be read, as on a disk that begins to fail."""
+    bad, fdopen, real_open = set(), os.fdopen, open
+
+    class Failing:
+        def __init__(self, file):
+            self.file = file
+
+        def read(self, size=-1):
+            raise OSError(errno.EIO, "Input/output error")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.file.close()
+
+    def is_bad(number):
+        return any(os.path.exists(path) and os.path.samestat(os.fstat(number), os.stat(path)) for path in bad)
+
+    def wrapped(number, mode="r", *args, **more):
+        file = fdopen(number, mode, *args, **more)
+        return Failing(file) if mode == "rb" and is_bad(number) else file
+
+    def opened(path, mode="r", *args, **more):
+        file = real_open(path, mode, *args, **more)
+        return Failing(file) if mode == "rb" and is_bad(file.fileno()) else file
+    monkeypatch.setattr(os, "fdopen", wrapped)
+    monkeypatch.setattr(fsops, "open", opened, raising=False)
+    return bad
+
+
+def test_a_bad_spot_on_the_computer_does_not_stop_the_backup(tmp_path, bad_spots):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "set"))
+    for name in "abcd":
+        write(src, name, f"first {name}", 1_000_000_000)
+    first, _ = store.run([str(src)])
+    for name in "bcd":
+        write(src, name, f"second {name}", 1_500_000_000)
+    write(src, "new", "new")
+    bad_spots.update({src / "b", src / "new"})
+    run, result = store.run([str(src)])
+    assert result.copied == 2 and {os.path.basename(p) for p, _ in result.problems} == {"b", "new"}
+    assert all("disk may be failing" in why for _, why in result.problems)
+    out = tmp_path / "out"
+    assert not store.restore(run, target=str(out))[1].problems
+    assert tree(out) == {"s/a": "first a", "s/b": "first b", "s/c": "second c", "s/d": "second d"}
+
+
+def test_a_bad_spot_on_the_drive_costs_one_file_when_restoring(tmp_path, bad_spots):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "set"))
+    for name in "abcd":
+        write(src, name, f"saved {name}", 1_000_000_000)
+    store.run([str(src)])
+    for name in "abc":
+        write(src, name, f"edited {name}", 1_500_000_000)
+    (src / "d").unlink()
+    bad_spots.add(tmp_path / "set/current/s/a")
+    _, result = store.restore()
+    assert [p[0] for p in result.problems] == ["s/a"] and "disk may be failing" in result.problems[0][1]
+    now = tree(src)
+    assert now["a"] == "edited a", "nothing may move before the stored copy is known to be good"
+    assert {k: now[k] for k in "bcd"} == {k: f"saved {k}" for k in "bcd"} and len(result.conflicts) == 2
+    write(src, "a", "edited a", 1_600_000_000)
+    assert not store.run([str(src)])[1].problems  # this replaces it with a good one
+    bad_spots.clear()
+    assert not store.restore()[1].problems and tree(src)["a"] == "edited a"
+
+
+def test_a_bad_spot_in_the_newest_list_does_not_end_all_backups(tmp_path, monkeypatch):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "set"))
+    write(src, "a", "1")
+    one, _ = store.run([str(src)], now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    write(src, "a", "22")
+    two, _ = store.run([str(src)], now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    write(src, "a", "333")
+    load = fsops.load
+    with monkeypatch.context() as patch:
+        def failing(path, room):
+            if two in path:
+                raise OSError(errno.EIO, "Input/output error")
+            return load(path, room)
+        patch.setattr(fsops, "load", failing)
+        three, result = store.run([str(src)], now=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    assert not result.problems and store.runs() == [one, two, three]  # it may be readable again next time
+    for run, text in ((one, "1"), (two, "22"), (three, "333")):
+        assert not store.restore(run, target=str(tmp_path / run))[1].problems
+        assert tree(tmp_path / run) == {"s/a": text}
+
+
+def test_a_bad_spot_does_not_stop_a_sync(pair, bad_spots):
+    pc, usb, job, archive = pair
+    for name in "abcd":
+        write(pc, name, f"first {name}", 1_000_000_000)
+    job.run()
+    write(usb, "a", "from the drive", 1_500_000_000), write(pc, "b", "from the computer", 1_500_000_000)
+    write(pc, "c", "mine", 1_500_000_000), write(usb, "c", "theirs", 1_600_000_000), write(usb, "d", "edited", 1_500_000_000)
+    bad_spots.update({usb / "a", usb / "c"})
+    result = job.run()
+    assert {p[0] for p in result.problems} == {"a", "c"}
+    now = tree(pc)
+    assert now["a"] == "first a" and now["c"] == "mine" and now["d"] == "edited" and tree(usb)["b"] == "from the computer"
+    bad_spots.clear()  # the drive could read them after all
+    assert not job.run().problems
+    assert tree(pc)["a"] == "from the drive" and tree(pc)["c"] == "theirs" and "mine" in tree(pc).values()
+
+
+def test_an_import_goes_on_after_a_bad_spot_but_not_without_the_card(tmp_path, bad_spots, monkeypatch):
+    card, to = tmp_path / "card", tmp_path / "Imports"
+    for name in "abc":
+        write(card, name, f"photo {name}")
+    bad_spots.add(card / "b")
+    result = importer.run(str(card), str(to), today="day")
+    assert result.copied == 2 and [p[0] for p in result.problems] == ["b"]
+    bad_spots.update({card / "a", card / "b", card / "c"})
+    shutil.rmtree(to)
+    real = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda path: str(card) != str(path) and real(path))
+    with pytest.raises(OSError, match="card was unplugged"):
+        importer.run(str(card), str(to), today="day")
+
+
+def test_errors_are_sentences_with_the_file_they_are_about():
+    assert fsops.tell(OSError(errno.EIO, "Input/output error", "/x/a")) == (
+        "the drive did not answer. Check its cable, and the drive for errors: /x/a")
+    assert "can only be read" in fsops.tell(OSError(errno.EROFS, "Read-only file system", "/x/a"))
+    assert fsops.tell(ValueError("this is wrong")) == "this is wrong" and fsops.tell(OSError("no number")) == "no number"
+
+
+@on_windows
+def test_a_part_that_a_program_has_locked_is_said(tmp_path):
+    """Python only knows "Permission denied" here, as for everything else that goes wrong while it reads."""
+    import msvcrt
+    write(tmp_path, "s/mail", "x" * 5000)
+    with open(tmp_path / "s/mail", "r+b") as file:
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 5000)
+        _, result = BackupSet(str(tmp_path / "set")).run([str(tmp_path / "s")])
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 5000)
+    assert "another program is using this file" in result.problems[0][1]
+
+
 @pytest.mark.parametrize("modern", [True, False])
 def test_a_rename_never_replaces_a_file(tmp_path, monkeypatch, modern):
     write(tmp_path, "one", "1"), write(tmp_path, "two", "2")
@@ -1206,7 +1350,6 @@ def test_names_are_saved_on_drives_without_a_log(tmp_path, monkeypatch):
 
 # ---------- what people have on Windows ----------
 
-on_windows = pytest.mark.skipif(os.name != "nt", reason="Windows' own habits")
 
 
 def every_file(root):

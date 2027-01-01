@@ -128,6 +128,13 @@ def save_names(path):
         return False
 
 
+def file_error():
+    """Windows' own number for the last failed read or write of a file, for which Python only has a rough one."""
+    number = ctypes.CDLL("ucrtbase").__getattr__("__doserrno")
+    number.restype, number.argtypes = ctypes.POINTER(ctypes.c_ulong), ()
+    return number()[0]
+
+
 def error():
     return ctypes.WinError(ctypes.get_last_error())
 

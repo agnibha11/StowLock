@@ -53,7 +53,7 @@ class Service:
         except sync.TooManyDeletions as error:
             self._tell_once(key, f"{name} is paused", str(error))
         except Exception as error:
-            self._tell_once(key, f"{name} did not finish", fsops.explain(error))
+            self._tell_once(key, f"{name} did not finish", fsops.tell(error))
         else:
             self.retry.pop(key, None)
             self.told.pop(key, None)

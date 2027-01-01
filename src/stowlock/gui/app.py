@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from .. import config, daemon, drives, google, health, jobs, prepare, security, sync  # noqa: E402
+from .. import config, daemon, drives, fsops, google, health, jobs, prepare, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import FINISHED, describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
@@ -32,7 +32,7 @@ def when(stamp):
 
 def said(error):
     """An error as a sentence of its own."""
-    text = str(error) or type(error).__name__
+    text = fsops.tell(error) or type(error).__name__
     return text[0].upper() + text[1:]
 
 
@@ -478,7 +478,7 @@ class RestorePage(Page):
         def done(found, error):
             group.remove(waiting)
             if error or not found:
-                group.add(row("No backups found", str(error) if error else
+                group.add(row("No backups found", said(error) if error else
                               "Connect the drive that holds your backup"))
                 return
             for item in found:
@@ -531,7 +531,7 @@ class RestoreVersionPage(Page):
                 return
             self.ticked = set()
             self.names = data or []
-            self.files.set_description(GLib.markup_escape_text(clean(str(error))) if error else
+            self.files.set_description(GLib.markup_escape_text(clean(said(error))) if error else
                                        f"{len(self.names)} files. Tick what you need, or nothing "
                                        "to restore everything.")
             self.show_files()
