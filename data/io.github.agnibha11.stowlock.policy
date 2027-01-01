@@ -4,7 +4,7 @@
 <policyconfig>
   <action id="io.github.agnibha11.stowlock.security">
     <description>Check or unlock an external drive</description>
-    <message>Administrator permission is needed to talk to the drive's security chip</message>
+    <message>Administrator permission is needed to check or unlock the drive directly</message>
     <icon_name>stowlock</icon_name>
     <defaults>
       <allow_any>no</allow_any>

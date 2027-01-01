@@ -35,7 +35,7 @@ class Service:
             result = action()
         except jobs.Busy:
             return False
-        except jobs.DriveAway:
+        except (jobs.DriveAway, jobs.Paused):
             return False
         except sync.TooManyDeletions as error:
             self._tell_once(key, f"{name} is paused", str(error))
@@ -67,7 +67,7 @@ class Service:
         self._arrivals(ready, data["jobs"], now)
         active = set()
         for job in data["jobs"]:
-            if job["drive"] not in ready:
+            if job["drive"] not in ready or job.get("paused"):
                 continue
             key = job["id"]
             waiting = self.retry.get(key, 0) > self.clock()
@@ -127,7 +127,8 @@ class Service:
         window = self.popup(name, label, connected and key not in self.told, lambda: self.tell(
             f"Backup started: {name}", f"Backing up to {label}. You will be told when it is complete"))
         try:
-            result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None))
+            result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None,
+                                                           background=True))
             if result is False:
                 if key in self.told:
                     window.finish(False, self.told[key])
@@ -153,7 +154,7 @@ class Service:
         if (quiet or now - self.checked.get(key, now) >= FULL_CHECK) and not waiting:
             self.dirty.pop(key, None)
             self.checked[key] = now
-            self._run(key, job["name"], lambda: jobs.run(key, quiet=True))
+            self._run(key, job["name"], lambda: jobs.run(key, quiet=True, background=True))
         self.checked.setdefault(key, now)
 
     def close(self):

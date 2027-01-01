@@ -2,6 +2,7 @@
 # (TCGstorageAPI/tcgapi.py), Copyright (c) 2020 Seagate Technology LLC and/or
 # its Affiliates, Apache License 2.0; see LICENSES/Apache-2.0-TCGstorageAPI.md.
 """Password operations on a TCG Opal 2 self-encrypting drive."""
+import re
 import time
 
 from . import protocol as p
@@ -28,6 +29,14 @@ def password_bytes(password):
     if len(raw) > MAX_PASSWORD:
         raise SecurityError(f"the password is too long; the drive accepts at most {MAX_PASSWORD} bytes")
     return raw
+
+
+def sid_bytes(sid):
+    """The secure code on a Seagate or LaCie label: the first 8 characters of the PSID."""
+    sid = sid.strip()
+    if not re.fullmatch(r"[A-Za-z0-9]{8}", sid):
+        raise SecurityError("the secure code (SID) is 8 letters and numbers, printed on the drive's label")
+    return sid.encode()
 
 
 def _code_bytes(code):
@@ -121,7 +130,6 @@ READ_ENABLED, WRITE_ENABLED, READ_LOCKED, WRITE_LOCKED, LOCK_ON_RESET = 5, 6, 7,
 PIN_COLUMN = 3
 AUTHORITY_ENABLED = 5
 MBR_DONE = 2
-USERS = {"Admin1": (p.ADMIN1, p.PIN_ADMIN1), "User1": (p.USER1, p.PIN_USER1)}
 
 
 class OpalDrive:
@@ -145,38 +153,49 @@ class OpalDrive:
         if not self.info["locking_enabled"]:
             raise SecurityError("password security is not turned on for this drive")
 
-    def _set_lock(self, password, user, locked):
+    def _set_lock(self, password, locked):
         self._need_enabled()
         secret = password_bytes(password)
         with self._session(p.LOCKING_SP) as session:
-            session.authenticate(USERS[user][0], secret)
+            session.authenticate(p.ADMIN1, secret)
             session.set(p.GLOBAL_RANGE, {READ_LOCKED: int(locked), WRITE_LOCKED: int(locked)})
             if not locked and self.info["mbr_enabled"]:
                 # Otherwise the drive keeps showing its small unlock-tool disk.
                 session.set(p.MBR_CONTROL, {MBR_DONE: 1})
         return self.refresh()
 
-    def unlock(self, password, user="Admin1"):
-        return self._set_lock(password, user, False)
+    def unlock(self, password):
+        return self._set_lock(password, False)
 
-    def lock(self, password, user="Admin1"):
-        return self._set_lock(password, user, True)
+    def lock(self, password):
+        return self._set_lock(password, True)
 
-    def enable(self, password):
-        """Set a first password. Data on the drive is kept."""
+    def enable(self, password, sid=""):
+        """Set a first password. Data on the drive is kept.
+
+        Some drives leave the factory with the public MSID as owner password, others
+        with a secret one on the label. Each try counts, so only one is ever sent.
+        """
         secret = password_bytes(password)
         if self.info["locking_enabled"]:
             raise SecurityError("password security is already turned on for this drive")
-        with self._session(p.ADMIN_SP) as session:
-            factory = session.get(p.PIN_MSID, PIN_COLUMN, PIN_COLUMN).get(PIN_COLUMN)
+        if sid:
+            factory = sid_bytes(sid)
+        else:
+            with self._session(p.ADMIN_SP) as session:
+                factory = session.get(p.PIN_MSID, PIN_COLUMN, PIN_COLUMN).get(PIN_COLUMN)
         if not isinstance(factory, bytes) or not factory:
             raise SecurityError("the drive did not give its factory password")
         with self._session(p.ADMIN_SP) as session:
             try:
                 session.authenticate(p.SID, factory)
             except WrongPassword:
-                raise SecurityError("this drive already has an owner password set by another "
-                                    "tool. Use that tool to remove it first") from None
+                raise SecurityError(
+                    "the drive did not accept this secure code (SID). Check capital and small letters, "
+                    "unplug the drive and try again. If another tool has set a password before, the "
+                    "drive expects that one" if sid else
+                    "this drive needs the secure code (SID) from its label, or already has an owner "
+                    "password set by another tool") from None
             session.set(p.PIN_SID, {PIN_COLUMN: secret})
         try:
             with self._session(p.ADMIN_SP) as session:

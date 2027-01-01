@@ -4,9 +4,11 @@ import fcntl
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 
 from . import config, drives, fsops, importer, sync
+from .awake import awake
 from .backup import BackupSet
 
 EVERY = ("connect", "manual", "hourly", "daily", "weekly", "monthly")
@@ -24,6 +26,10 @@ class DriveAway(JobError):
 
 class Busy(JobError):
     pass
+
+
+class Paused(JobError):
+    """Paused by the user while it ran in the background. Files already copied stay."""
 
 
 def schedule(every="daily", at="18:00", day="monday"):
@@ -104,32 +110,99 @@ def _add(kind, name, volume, fields):
     return job
 
 
-def add_backup(name, sources, volume, plan=None, keep=30, excludes=()):
-    paths = [_checked_folder(s, volume.mount) for s in sources]
+def _checked_sources(sources, mount):
+    paths = list(dict.fromkeys(_checked_folder(s, mount) for s in sources))
     if not paths:
         raise JobError("choose at least one folder to back up")
     for one in paths:
         if any(one != other and one.startswith(other.rstrip("/") + "/") for other in paths):
             raise JobError(f"{one} is already inside another chosen folder")
+    return paths
+
+
+def _check_keep(keep):
     if keep < 0:
         raise JobError("the number of versions cannot be negative")
+
+
+def add_backup(name, sources, volume, plan=None, keep=30, excludes=()):
+    paths = _checked_sources(sources, volume.mount)
+    _check_keep(keep)
     return _add("backup", name, volume, {
-        "sources": list(dict.fromkeys(paths)), "schedule": plan or schedule(), "keep": keep,
+        "sources": paths, "schedule": plan or schedule(), "keep": keep,
         "excludes": list(excludes)})
 
 
-def add_sync(name, path, volume, live=True, excludes=()):
-    path = _checked_folder(path, volume.mount, create=True)
+def _checked_sync(path, mount, own=None):
+    path = _checked_folder(path, mount, create=True)
     for job in config.load()["jobs"]:
         other = job.get("path")
-        if other and (path + "/").startswith(other + "/") or other and (other + "/").startswith(path + "/"):
+        if other and job["id"] != own and (
+                (path + "/").startswith(other + "/") or (other + "/").startswith(path + "/")):
             raise JobError(f"{path} overlaps the folder of the sync {job['name']!r}")
+    return path
+
+
+def add_sync(name, path, volume, live=True, excludes=()):
+    path = _checked_sync(path, volume.mount)
     return _add("sync", name, volume, {"path": path, "live": live, "excludes": list(excludes)})
 
 
 def add_mirror(volume, path="~/Mirror"):
     """A ready-made Mirror folder, like Toolkit's."""
     return add_sync("Mirror", path, volume)
+
+
+def pause(key, on=True):
+    """Paused jobs are skipped by the background service. They can still be run by hand."""
+    job = get(key)
+    with config.edit() as data:
+        for saved in data["jobs"]:
+            if saved["id"] == job["id"]:
+                saved["paused"] = on
+    return job
+
+
+def _baseline(job):
+    return os.path.join(config.state_dir(), "sync", job["id"] + ".json")
+
+
+def update(key, **changes):
+    """Change a job. Allowed: name, and sources, schedule, keep or path, live."""
+    job = get(key)
+    allowed = {"name", "sources", "schedule", "keep"} if job["type"] == "backup" else {"name", "path", "live"}
+    if set(changes) - allowed:
+        raise JobError(f"that setting does not belong to {job['name']!r}")
+    changes = {k: v for k, v in changes.items() if v != job[k]}
+    if "name" in changes:
+        changes["name"] = changes["name"].strip()
+        if not changes["name"] or "\n" in changes["name"]:
+            raise JobError("please give the job a name")
+    if "keep" in changes:
+        _check_keep(changes["keep"])
+    if "sources" in changes or "path" in changes:
+        mount = drives.mount_of(job["drive"])
+        if not mount:
+            raise DriveAway(f"connect {job['drive_label']} first to change the folders")
+        if "sources" in changes:
+            changes["sources"] = _checked_sources(changes["sources"], mount)
+        else:
+            changes["path"] = _checked_sync(changes["path"], mount, job["id"])
+    with _exclusive(job["id"]):
+        if changes.get("path", job.get("path")) != job.get("path"):
+            # What the old folder held must not make the new one look emptied: start
+            # from a merge, which deletes nothing.
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(_baseline(job))
+        with config.edit() as data:
+            if any(j["id"] != job["id"] and j["name"].casefold() == changes.get("name", job["name"]).casefold()
+                   for j in data["jobs"]):
+                raise JobError(f"there is already a job called {changes['name']!r}")
+            for saved in data["jobs"]:
+                if saved["id"] == job["id"]:
+                    saved.update(changes)
+                    return dict(saved)
+    raise JobError("this job no longer exists")
 
 
 def remove(job_id):
@@ -158,14 +231,34 @@ def _record(job, name, result=None, error=None, quiet=False):
                 "ok": error is None, "error": error, **(result.as_dict() if result else {})})
 
 
-def run(key, allow_deletes=False, progress=None, quiet=False, meter=None):
+def _stop_when_paused(job_id, call):
+    """Wrap a progress callback so that pausing also stops a run in progress."""
+    last = [time.monotonic()]
+
+    def report(*args):
+        if time.monotonic() - last[0] >= 1:
+            last[0] = time.monotonic()
+            if any(j["id"] == job_id and j.get("paused") for j in config.load()["jobs"]):
+                raise Paused("paused; it goes on from here when you resume it")
+        if call:
+            call(*args)
+    return report
+
+
+def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, background=False):
     """Run one job now. Returns a fsops.Result."""
     job = get(key)
     mount = drives.mount_of(job["drive"])
     if not mount:
         raise DriveAway(f"{job['drive_label']} is not connected. {job['name']} will wait for it")
-    patterns = (*fsops.DEFAULT_EXCLUDES, *job["excludes"])
-    with _exclusive(job["id"]):
+    with _exclusive(job["id"]), awake(job["name"]):
+        job = get(job["id"])  # it may have been edited a moment ago
+        patterns = (*fsops.DEFAULT_EXCLUDES, *job["excludes"])
+        if background:
+            if job["type"] == "backup":
+                meter = _stop_when_paused(job["id"], meter)
+            else:
+                progress = _stop_when_paused(job["id"], progress)
         started = datetime.now()
         try:
             place = folder(job, mount)
@@ -175,8 +268,7 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None):
                                                  progress=progress, meter=meter)
             else:
                 archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
-                baseline = os.path.join(config.state_dir(), "sync", job["id"] + ".json")
-                result = sync.Syncer(job["id"], job["path"], place, archive, baseline,
+                result = sync.Syncer(job["id"], job["path"], place, archive, _baseline(job),
                                      patterns).run(allow_deletes, progress)
         except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
             _record(job["id"], job["name"], error=fsops.explain(error)
@@ -196,7 +288,7 @@ def run_import(source, volume, progress=None):
         raise JobError("the card and the destination are the same drive")
     place = os.path.join(volume.mount, "StowLock", config.load()["computer"], "Imports",
                          config.safe_name(source.label, "Card"))
-    with _exclusive("import"):
+    with _exclusive("import"), awake("Import"):
         try:
             result = importer.run(source.mount, place, progress=progress)
         except OSError as error:
@@ -243,7 +335,8 @@ def restore(item, run_name=None, only=(), target=None, progress=None):
         raise JobError("this backup was made on another computer; choose a folder to restore into")
     target = os.path.abspath(os.path.expanduser(target)) if target else None
     try:
-        _, result = item["store"].restore(run_name, only, target, progress)
+        with awake("Restore"):
+            _, result = item["store"].restore(run_name, only, target, progress)
     except OSError as error:
         _record("restore", f"Restore {item['name']}", error=fsops.explain(error))
         raise

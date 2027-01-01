@@ -36,8 +36,9 @@ daemon.service_state = lambda: "inactive"
 daemon.service_switch = lambda on: None
 gui.usual_folders = lambda: [docs]
 asked = []
-security.request = lambda action, device, **extra: asked.append((action, extra)) or dict(
-    supported=True, locking_enabled=True, locked=False, tested=False)
+HEALTH = {"state": "warning", "notes": ["8 damaged sectors replaced"], "temperature": 34, "hours": 5120}
+security.request = lambda action, device, **extra: asked.append((action, extra)) or (HEALTH if action == "health" else dict(
+    supported=True, locking_enabled=True, locked=False, tested=False))
 
 failures = []
 
@@ -134,6 +135,28 @@ def script():
         assert config.load()["theme"] == name
         assert name == "system" or style.get_dark() == (name == "dark"), name
         shoot("3-" + name)
+    for paused, tip in ((True, "Pause My backup"), (False, "Resume My backup")):
+        next(w for w in walk(window.home) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
+        yield 900
+        assert bool(jobs.get("My backup").get("paused")) is paused
+    for name in ("My backup", "Mirror"):
+        next(w for w in walk(window.home) if isinstance(w, Gtk.Button)
+             and w.get_tooltip_text() == f"Edit {name}").emit("clicked")
+        yield 400
+        page = window.pages[-1]
+        shoot("4-edit-" + name)
+        if name == "My backup":
+            page.keep.number.set_value(7)
+        press("Save", page)
+        yield 600
+        assert len(window.pages) == 1
+    assert jobs.get("My backup")["keep"] == 7
+    press("Health")
+    yield 400
+    shoot("5-health")
+    assert asked.pop() == ("health", {})
+    press("OK", dialog())
+    yield 300
     for kind in (gui.NewBackupPage, gui.MirrorPage, gui.NewSyncPage, gui.ImportPage, gui.SecurityPage):
         window.open(kind)
         yield 400

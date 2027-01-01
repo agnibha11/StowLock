@@ -10,8 +10,8 @@ import re
 import stat
 import subprocess
 
-from . import config, drives
-from .opal.drive import USERS, OpalDrive, SecurityError
+from . import config, drives, health
+from .opal.drive import OpalDrive, SecurityError
 from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
 
@@ -46,10 +46,12 @@ def check_device(path):
 def perform(request, open_transport=SgTransport, check=check_device):
     """Carry out one request. Needs root."""
     action = request.get("action")
-    if action not in ACTIONS:
+    if action not in (*ACTIONS, "health"):
         raise SecurityError("unknown security action")
     path = request.get("device")
     device = check(path)
+    if action == "health":
+        return health.read(path)
     model = (device.get("model") or "").strip()
     if action in CHANGES_SETTINGS and model not in TESTED_MODELS and not request.get("accept_untested"):
         raise SecurityError(f"changing password settings has not been tested on {model or 'this drive'} "
@@ -61,18 +63,15 @@ def perform(request, open_transport=SgTransport, check=check_device):
         raise SecurityError("erasing was not confirmed")
     password = request.get("password") or ""
     code = request.get("recovery_code") or ""
-    user = request.get("user") or "Admin1"
-    if user not in USERS:
-        raise SecurityError("unknown drive user")
     transport = open_transport(path)
     try:
         drive = OpalDrive(transport)
         if action == "unlock":
-            drive.unlock(password, user)
+            drive.unlock(password)
         elif action == "lock":
-            drive.lock(password, user)
+            drive.lock(password)
         elif action == "enable":
-            drive.enable(password)
+            drive.enable(password, request.get("sid") or "")
             if code:
                 try:
                     drive.add_recovery(password, code)
@@ -112,7 +111,7 @@ def helper_main(stdin, stdout):
     except ValueError:
         answer = {"ok": False, "error": "the request was not understood"}
     except OSError as error:
-        answer = {"ok": False, "error": error.strerror or "the drive could not be opened"}
+        answer = {"ok": False, "error": error.strerror or str(error) or "the drive could not be opened"}
     json.dump(answer, stdout)
     return 0 if answer["ok"] else 1
 

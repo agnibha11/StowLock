@@ -43,6 +43,7 @@ def load():
     data.setdefault("theme", "system")
     data.setdefault("protected", [])  # serial numbers of password-protected drives
     data.setdefault("auto_open", True)
+    data.setdefault("keep_awake", True)
     return data
 
 

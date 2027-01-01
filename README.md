@@ -37,6 +37,7 @@ available in a desktop window and in the terminal, with no account and no cloud.
 | **Mirror** | One folder kept identical on your computer and your drive |
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
+| **Drive health** | Warns when a drive is failing, full or read-only |
 | **Drive security** | Status, unlock and password recovery for TCG Opal 2 self-encrypting USB drives |
 
 ## Compatibility
@@ -61,7 +62,7 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.4.0_all.deb
+sudo apt install ./dist/stowlock_0.5.0_all.deb
 ```
 
 StowLock then appears in your app list. Press the Super key and type its name.
@@ -102,12 +103,15 @@ stowlock restore "My files" --to ~/Restored
 |---|---|
 | `stowlock setup` | First-time setup, step by step |
 | `stowlock drives` | List external drives |
+| `stowlock health` | Check whether a drive is failing |
 | `stowlock backup` | Create a backup plan |
 | `stowlock restore` | List backups and restore files |
 | `stowlock mirror` | Create a Mirror folder |
 | `stowlock sync` | Keep a folder in sync |
 | `stowlock import` | Import from a card or USB stick |
 | `stowlock jobs` | List your jobs |
+| `stowlock pause`, `resume` | Stop a job from running by itself, or let it run again |
+| `stowlock edit` | Change the folders, schedule or versions of a job |
 | `stowlock run` | Run one job or all of them now |
 | `stowlock security` | Drive password security |
 | `stowlock service` | Turn background jobs on or off |
@@ -136,6 +140,10 @@ stowlock security status
 | `security erase` | Factory reset using the PSID on the drive's label | Pending |
 
 Commands marked *Pending* are built but turned off until they have been tested on real drives.
+
+> [!NOTE]
+> StowLock may not be able to unlock a drive whose password was set with Seagate Toolkit,
+> because Toolkit may store the password in a different form. This has not been tested yet.
 
 ### If you forget your password
 
@@ -172,6 +180,10 @@ Yes. They are ordinary files in the `StowLock` folder on your drive.
 
 **Are my backups encrypted?**
 Not by StowLock. They are protected only if the drive encrypts itself and has a password.
+
+**Does the computer stay awake during a backup?**
+Yes, while files are being copied, unless it is running on battery. Closing the lid can still
+put it to sleep. To turn this off, use `stowlock service --keep-awake off`.
 
 **How many versions are kept?**
 The newest 30. Change this with `--keep`, or use `--keep 0` to keep them all.

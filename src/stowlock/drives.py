@@ -98,6 +98,18 @@ def external():
     return parse(_lsblk(), allow_loop=os.environ.get("STOWLOCK_ALLOW_LOOP") == "1")
 
 
+def condition(volume):
+    """Why files cannot be stored on a mounted volume, or an empty text."""
+    if not volume.mount:
+        return ""
+    try:
+        if os.statvfs(volume.mount).f_flag & os.ST_RDONLY:
+            return "read-only"
+    except OSError:
+        return "not answering"
+    return "full" if volume.free is not None and volume.free < 100_000_000 else ""
+
+
 def volumes():
     return [v for d in external() for v in d.volumes if v.uuid]
 

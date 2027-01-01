@@ -4,7 +4,7 @@ import json
 import pytest
 
 from fake_opal import FakeOpal
-from stowlock import drives, security
+from stowlock import drives, health, security
 from stowlock import cli
 from stowlock.opal import protocol as p
 from stowlock.opal import recovery
@@ -122,6 +122,61 @@ def test_owned_drive_and_bad_passwords_are_refused():
             OpalDrive(FakeOpal()).enable(bad)
 
 
+def test_first_password_with_the_code_on_the_label():
+    fake = FakeOpal(sid=b"aB3dE6g8")
+    with pytest.raises(SecurityError, match="from its label"):
+        OpalDrive(fake).enable("pw")
+    for bad in ("short", "aB3dE6g89", "aB3dE-g8"):
+        tries = fake.tries
+        with pytest.raises(SecurityError, match="8 letters"):
+            OpalDrive(fake).enable("pw", bad)
+        assert fake.tries == tries  # a typing mistake never uses up an attempt
+    with pytest.raises(SecurityError, match="capital"):
+        OpalDrive(fake).enable("pw", "AB3DE6G8")
+    assert fake.pins[p.SID] == b"aB3dE6g8" and not fake.active
+    fake = FakeOpal(sid=b"aB3dE6g8", fail_on=(p.LOCKING_SP, p.ACTIVATE))
+    with pytest.raises(SecurityError):
+        OpalDrive(fake).enable("pw", "aB3dE6g8")
+    assert fake.pins[p.SID] == b"aB3dE6g8"  # back to the label's code
+    fake = FakeOpal(sid=b"aB3dE6g8")
+    drive = OpalDrive(fake)
+    drive.enable("pw", " aB3dE6g8 ")
+    drive.lock("pw")
+    assert not fake.readable and fake.data == "files"
+    drive.unlock("pw")
+    assert fake.readable
+
+
+def smart(passed, temperature=31, **counts):
+    return {"smart_status": {"passed": passed}, "temperature": {"current": temperature},
+            "power_on_time": {"hours": 1234}, "ata_smart_attributes": {"table": [
+                {"id": int(k[1:]), "raw": {"value": v}} for k, v in counts.items()]}}
+
+
+def test_drive_health(monkeypatch):
+    assert health.assess(smart(True, a5=0, a9=99, a197=0))["state"] == "good"
+    found = health.assess(smart(True, a5=8, a197=2))
+    assert found["state"] == "warning" and len(found["notes"]) == 2
+    assert health.assess(smart(False))["state"] == "failing"
+    assert health.assess({})["state"] == "unknown"
+    text = "\n".join(health.describe(found))
+    assert "8 damaged sectors replaced" in text and "31" in text and "1,234 hours" in text
+    asked = []
+
+    def run(args, **_):
+        asked.append(args)
+        return type("Done", (), {"stdout": json.dumps(smart(True) if "sat" in args else {"smartctl": {}})})
+    monkeypatch.setattr(health.os.path, "exists", lambda p: True)
+    device = {"model": "One Touch", "tran": "usb"}
+    monkeypatch.setattr(security.health, "read", lambda path, real=health.read: real(path, run))
+    found = security.perform({"action": "health", "device": "/dev/sdx"}, open_transport=None, check=lambda p: device)
+    assert found["state"] == "good"
+    monkeypatch.undo()
+    monkeypatch.setattr(health.os.path, "exists", lambda p: True)
+    asked.clear()
+    assert health.read("/dev/sdx", run)["state"] == "good" and len(asked) == 2 and asked[1][-1] == "/dev/sdx"
+
+
 def test_recovery_codes_catch_typing_mistakes():
     code = recovery.new()
     raw = recovery.parse(code)
@@ -210,7 +265,7 @@ def test_erase_with_the_label_code():
 
 
 def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
-    sent, typed = [], iter(["I HAVE A COPY", "WRONG", "I HAVE A COPY", "TAIL"])
+    sent, typed = [], iter(["I HAVE A COPY", "", "WRONG", "I HAVE A COPY", "aB3dE6g8", "TAIL"])
     monkeypatch.setattr(recovery, "new", lambda: "AAAAA-AAAAA-AAAAA-AAAAA-ATAIL")
     monkeypatch.setattr(cli, "ask", lambda *_: next(typed).replace("TAIL", "atail"))
     monkeypatch.setattr(cli, "read_password", lambda *_: "pw")
@@ -219,6 +274,7 @@ def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
     command = ["security", "enable", "--device", "/dev/sdx", "--untested-hardware"]
     assert cli.main(command) and not sent
     assert cli.main(command) == 0 and sent[0]["recovery_code"].endswith("ATAIL")
+    assert sent[0]["sid"] == "aB3dE6g8"
 
 
 def test_untested_hardware_gate():

@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from .. import config, daemon, drives, jobs, security, sync  # noqa: E402
+from .. import config, daemon, drives, health, jobs, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
@@ -111,13 +111,15 @@ class DriveChoice(Adw.ComboRow):
 class ScheduleRows:
     """Shared by the setup guide and the new-backup page."""
 
-    def __init__(self, group):
+    def __init__(self, group, plan=None):
+        plan = plan or jobs.schedule("connect")
         self.every = Adw.ComboRow(title="When", model=Gtk.StringList.new(
             [jobs.EVERY_TEXT.get(e, e).capitalize() for e in jobs.EVERY]))
-        self.every.set_selected(jobs.EVERY.index("connect"))
-        self.at = EntryRow(title="Time (24-hour, such as 18:00)", text="18:00")
+        self.every.set_selected(jobs.EVERY.index(plan["every"]))
+        self.at = EntryRow(title="Time (24-hour, such as 18:00)", text=plan["at"])
         self.day = Adw.ComboRow(title="Day", model=Gtk.StringList.new(
             [d.capitalize() for d in jobs.DAYS]))
+        self.day.set_selected(jobs.DAYS.index(plan["day"]))
         for item in (self.every, self.at, self.day):
             group.add(item)
         self.every.connect("notify::selected", lambda *_: self._show())
@@ -153,7 +155,11 @@ class HomePage(Page):
             for volume in drive.volumes:
                 text = (f"{size(volume.free)} free of {size(volume.size)}" if volume.mount
                         else "Connected but not mounted")
+                problem = drives.condition(volume)
+                text = f"{problem.capitalize()} · {text}" if problem else text
                 item = row(volume.label, f"{drive.name} · {text}", "drive-harddisk-usb-symbolic")
+                if drive.usb and volume is drive.volumes[0]:
+                    item.add_suffix(button("Health", run=lambda d=drive: window.health(d)))
                 if volume.mount:
                     item.add_suffix(button(icon="media-eject-symbolic", style="flat",
                                            tip=f"Eject {clean(volume.label)}",
@@ -204,6 +210,10 @@ class HomePage(Page):
                         active=data["progress"])
         bar.on_change(window.switch_progress)
         group.add(bar)
+        awake = SwitchRow(title="Keep the computer awake while copying",
+                          subtitle="Except when running on battery", active=data["keep_awake"])
+        awake.on_change(window.switch_keep_awake)
+        group.add(awake)
         opener = SwitchRow(title="Open when a protected drive is connected",
                            subtitle="For drives with a password. Needs background jobs turned on",
                            active=data["auto_open"])
@@ -233,6 +243,8 @@ class HomePage(Page):
         text = f"{kind} · {job['drive_label']}"
         if job["id"] in window.running:
             text += " · working"
+        elif job.get("paused"):
+            text += " · paused"
         elif not any(v.uuid == job["drive"] and v.mount for v in window.volumes()):
             text += " · waiting for the drive"
         else:
@@ -242,6 +254,14 @@ class HomePage(Page):
             item.add_suffix(Gtk.Spinner(spinning=True))
         else:
             item.add_suffix(button("Run now", run=lambda: window.run_job(job)))
+            live = job["type"] == "backup" and every != "manual" or job.get("live")
+            if live or job.get("paused"):
+                word = "Resume" if job.get("paused") else "Pause"
+                item.add_suffix(button(
+                    icon="media-playback-start-symbolic" if job.get("paused") else "media-playback-pause-symbolic",
+                    tip=f"{word} {clean(job['name'])}", style="flat", run=lambda: window.pause_job(job)))
+            item.add_suffix(button(icon="document-edit-symbolic", tip=f"Edit {clean(job['name'])}", style="flat",
+                                   run=lambda: window.push(EditPage(window, job))))
         item.add_suffix(button(icon="user-trash-symbolic", tip=f"Remove {clean(job['name'])}",
                                style="flat", run=lambda: window.remove_job(job)))
         return item
@@ -294,6 +314,48 @@ class NewBackupPage(FormPage):
         if job["schedule"]["every"] != "manual":
             self.window.switch_service(True)  # plans cannot start by themselves without it
         return f"{job['name']} created"
+
+
+class EditPage(Page):
+    """Change a backup plan, mirror or sync."""
+
+    def __init__(self, window, job):
+        self.job = job
+        super().__init__(window, "Edit")
+
+    def build(self):
+        job, backup = self.job, self.job["type"] == "backup"
+        group = self.group(text="Folders you take out are kept on the drive as an older version." if backup else
+                           "A new folder is merged with the one on the drive. Nothing is deleted, and the old "
+                           "folder stays on this computer.")
+        self.name = EntryRow(title="Name", text=job["name"])
+        group.add(self.name)
+        if backup:
+            self.times = ScheduleRows(group, job["schedule"])
+            self.keep = NumberRow("Versions to keep", "0 keeps every version", job["keep"], 1000)
+            group.add(self.keep)
+        else:
+            self.live = SwitchRow(title="Sync as files change", active=job["live"])
+            group.add(self.live)
+        self.folders = FolderPicker(self.window, "Folders" if backup else "Folder on this computer", backup,
+                                    job["sources"] if backup else [job["path"]])
+        self.body.add(self.folders)
+        self.group().add(button("Save", style="suggested-action", run=self.save))
+
+    def save(self):
+        changes = {"name": self.name.get_text()}
+        try:
+            if self.job["type"] == "backup":
+                changes.update(sources=self.folders.paths, schedule=self.times.plan(), keep=int(self.keep.get_value()))
+            elif self.folders.paths:
+                changes.update(path=self.folders.paths[0], live=self.live.get_active())
+            else:
+                raise jobs.JobError("choose a folder on this computer")
+            job = jobs.update(self.job["id"], **changes)
+        except (jobs.JobError, drives.DriveError, OSError, ValueError) as error:
+            self.window.tell("Please check", str(error))
+            return
+        self.window.back(f"{job['name']} saved")
 
 
 class MirrorPage(FormPage):
@@ -712,6 +774,17 @@ class Window(Adw.ApplicationWindow):
             return False
         self.work(job["id"], job["name"], work, failed)
 
+    def pause_job(self, job):
+        try:
+            jobs.pause(job["id"], not job.get("paused"))
+        except (jobs.JobError, OSError) as error:
+            self.tell("That did not work", str(error))
+        self.refresh()
+
+    def health(self, drive):
+        background(lambda: security.request("health", drive.path), lambda found, error: self.tell(
+            drive.name, str(error) if error else "\n".join(health.describe(found))))
+
     def remove_job(self, job):
         def go():
             jobs.remove(job["id"])
@@ -726,6 +799,10 @@ class Window(Adw.ApplicationWindow):
     def switch_progress(self, on):
         with config.edit() as data:
             data["progress"] = on
+
+    def switch_keep_awake(self, on):
+        with config.edit() as data:
+            data["keep_awake"] = on
 
     def switch_auto_open(self, on):
         with config.edit() as data:

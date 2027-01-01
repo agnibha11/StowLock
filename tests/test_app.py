@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from stowlock import cli, config, daemon, drives, jobs, popup, security, sync
+from stowlock import awake, cli, config, daemon, drives, jobs, popup, security, sync
 
 
 @pytest.fixture
@@ -171,7 +171,7 @@ def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
     service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
     real = jobs.run
 
-    def broken(key, meter=None):
+    def broken(key, meter=None, background=False):
         meter({"phase": "look"})
         raise OSError("the drive was unplugged")
     monkeypatch.setattr(jobs, "run", broken)
@@ -231,6 +231,128 @@ def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsy
     assert not told and connect() == 1 and connect(ours) == 2 and "security unlock" in told[0][1]
     security.remember("disable", "/dev/sdx")
     assert config.load()["protected"] == [] and connect() == 2 and connect(ours) == 2
+
+
+def test_paused_jobs_wait_and_resume(pc):
+    home, plugged = pc
+    told, FakePopup.made = [], []
+    (home / "home/Documents/a").write_text("x")
+    jobs.add_backup("B", [str(home / "home/Documents")], plugged[0], jobs.schedule("connect"))
+    mirror = jobs.add_mirror(plugged[0])
+    assert cli.main(["pause", "B"]) == cli.main(["pause", "Mirror"]) == 0
+    service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
+    service.step()
+    assert not told and not service.watchers and not jobs.get("Mirror")["last_ok"]
+    assert cli.main(["run", "B"]) == 0  # by hand still works
+    (home / "home/Documents/b").write_text("x")
+    with config.edit() as data:
+        data["jobs"][0]["last_ok"] = None
+    assert cli.main(["resume", "B"]) == cli.main(["resume", "Mirror"]) == 0
+    service.step()
+    assert told[-1][0] == "Backup complete: B" and mirror["id"] in service.watchers
+    service.close()
+
+
+def test_pausing_stops_a_backup_in_progress_and_loses_nothing(pc, monkeypatch):
+    home, plugged = pc
+    for n in range(5):
+        (home / f"home/Documents/{n}").write_text("x" * 1000)
+    job = jobs.add_backup("B", [str(home / "home/Documents")], plugged[0], jobs.schedule("connect"))
+    clock, seen = [0.0], []
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+
+    def meter(state):
+        seen.append(state)
+        clock[0] += 2
+        if state.get("number") == 3:
+            jobs.pause("B")
+    with pytest.raises(jobs.Paused):
+        jobs.run("B", meter=meter, background=True)
+    place = jobs.folder(job, plugged[0].mount)
+    assert seen[-1]["number"] == 3 and not jobs.get("B")["last_ok"] and not config.history()
+    assert not [f for _, _, names in os.walk(place) for f in names if "tmp-" in f]
+    jobs.pause("B", False)
+    assert jobs.run("B").copied == 3 and not jobs.run("B").changed
+    target = home / "out"
+    jobs.restore(jobs.backup_sets()[0], target=str(target))
+    assert sorted(os.listdir(target / "Documents")) == list("01234")
+
+
+def test_editing_a_backup(pc):
+    home, plugged = pc
+    (home / "home/Documents/a").write_text("x")
+    (home / "home/Music").mkdir()
+    (home / "home/Music/song").write_text("la")
+    jobs.add_backup("B", [str(home / "home/Documents")], plugged[0], jobs.schedule("weekly", "09:00", "friday"))
+    jobs.add_backup("C", [str(home / "home/Documents")], plugged[0])
+    jobs.run("B")
+    assert cli.main(["edit", "B", "--at", "20:30", "--keep", "5", "--folders", str(home / "home/Music")]) == 0
+    job = jobs.get("B")
+    assert job["schedule"] == {"every": "weekly", "at": "20:30", "day": "friday"} and job["keep"] == 5
+    result = jobs.run("B")
+    assert (result.copied, result.removed) == (1, 1)  # the old folder stays as an older version
+    store = next(s for s in jobs.backup_sets() if s["name"] == "B")
+    assert store["store"].files(store["runs"][0]) == ["Documents/a"]
+    for bad in (["--name", "c"], ["--name", " "], ["--keep", "-1"], ["--at", "25:00"], ["--live"], [],
+                ["--folders", str(plugged[0].mount)], ["--folders", str(home)]):
+        assert cli.main(["edit", "B", *bad]) != 0, bad
+    assert jobs.get("B") == {**job, "last_ok": jobs.get("B")["last_ok"]}
+    assert cli.main(["edit", "B", "--name", "Tunes"]) == 0 and not jobs.run("Tunes").changed
+    plugged.pop(0)
+    assert cli.main(["edit", "Tunes", "--folders", str(home / "home/Documents")]) != 0
+    assert cli.main(["edit", "Tunes", "--every", "connect"]) == 0
+
+
+def test_moving_a_mirror_to_an_empty_folder_deletes_nothing(pc):
+    home, plugged = pc
+    mirror = jobs.add_mirror(plugged[0])
+    for n in range(4):
+        open(f"{mirror['path']}/{n}", "w").close()
+    jobs.run("Mirror")
+    new = home / "home/New"
+    assert cli.main(["edit", "Mirror", "--folders", str(new)]) == 0
+    result = jobs.run("Mirror")
+    assert result.copied == 4 and not result.removed
+    assert sorted(os.listdir(mirror["path"])) == list("0123")
+    assert set("0123") <= set(os.listdir(new)) & set(os.listdir(jobs.folder(mirror, plugged[0].mount)))
+
+
+def test_computer_stays_awake_only_while_copying(pc, monkeypatch, tmp_path):
+    started, real = [], awake.subprocess.Popen
+
+    def fake(args, **more):
+        if args[0] != "systemd-inhibit":
+            return real(args, **more)
+        started.append(real(["cat"], **more))
+        return started[-1]
+    monkeypatch.setattr(awake.subprocess, "Popen", fake)
+    monkeypatch.setattr(awake, "on_battery", lambda: False)
+    with awake.awake("B"):
+        assert started[0].poll() is None
+    assert started[0].poll() == 0
+    assert cli.main(["service", "--keep-awake", "off"]) == 0
+    with awake.awake("B"):
+        assert len(started) == 1
+    monkeypatch.undo()
+    supply = tmp_path / "power"
+    assert not awake.on_battery(str(supply))  # a desktop computer
+    for name, kind, online in (("AC", "Mains", "0"), ("BAT", "Battery", None), ("USB", "USB", "0")):
+        (supply / name).mkdir(parents=True)
+        (supply / name / "type").write_text(kind)
+        if online:
+            (supply / name / "online").write_text(online)
+    assert awake.on_battery(str(supply))
+    (supply / "USB/online").write_text("1")
+    assert not awake.on_battery(str(supply))
+
+
+def test_drive_condition(pc, monkeypatch):
+    home, plugged = pc
+    assert drives.condition(plugged[0]) == ""
+    plugged[0].free = 5
+    assert drives.condition(plugged[0]) == "full"
+    monkeypatch.setattr(os, "statvfs", lambda p: type("S", (), {"f_flag": os.ST_RDONLY}))
+    assert drives.condition(plugged[0]) == "read-only"
 
 
 def test_service_reports_mass_deletion_once(pc):

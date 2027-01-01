@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from . import __version__, config, daemon, drives, jobs, security, sync
+from . import __version__, config, daemon, drives, health, jobs, security, sync
 from .opal import recovery
 from .opal.drive import SecurityError
 from .opal.protocol import ProtocolError
@@ -156,7 +156,45 @@ def cmd_drives(args):
         show(f"{drive.name}  {size(drive.size)}  {drive.path}")
         for v in drive.volumes:
             state = f"{v.mount}, {size(v.free)} free" if v.mount else "not mounted"
+            problem = drives.condition(v)
+            state += f", {problem.upper()}" if problem else ""
             show(f"  {v.label}  [{v.uuid}]  {v.fstype}  {state}")
+
+
+def cmd_health(args):
+    found = security.request("health", security_device(args.device))
+    if args.json:
+        print(json.dumps(found, indent=2))
+    else:
+        print("\n".join(health.describe(found)))
+    return int(found["state"] == "failing")
+
+
+def cmd_pause(args):
+    job = jobs.pause(args.job, args.command == "pause")
+    show(f"{job['name']!r} is " + ("paused. Go on with: stowlock resume " + job["id"]
+                                   if args.command == "pause" else "on again."))
+
+
+def cmd_edit(args):
+    job, changes = jobs.get(args.job), {}
+    for key, value in (("name", args.name), ("keep", args.keep), ("live", args.live)):
+        if value is not None:
+            changes[key] = value
+    if args.folders:
+        if job["type"] == "backup":
+            changes["sources"] = args.folders
+        elif len(args.folders) == 1:
+            changes["path"] = args.folders[0]
+        else:
+            raise jobs.JobError("a sync has one folder on this computer")
+    if args.every or args.at or args.day:
+        old = job.get("schedule") or {}
+        changes["schedule"] = jobs.schedule(*(getattr(args, k) or old.get(k) for k in ("every", "at", "day"))
+                                            ) if old else None
+    if not changes:
+        raise jobs.JobError("say what to change, for example: --every daily --at 20:00")
+    show(f"Saved {jobs.update(job['id'], **changes)['name']!r}.")
 
 
 def cmd_mount(args):
@@ -197,6 +235,7 @@ def cmd_jobs(args):
         print("No jobs yet. Run 'stowlock setup'.")
     for job in found:
         when = jobs.EVERY_TEXT.get(job["schedule"]["every"], job["schedule"]["every"]) if job["type"] == "backup" else ("live" if job["live"] else "manual")
+        when += ", PAUSED" if job.get("paused") else ""
         show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
              f"last finished {job['last_ok'] or 'never'})")
 
@@ -274,6 +313,10 @@ def cmd_service(args):
         with config.edit() as data:
             data["auto_open"] = args.auto_open == "on"
         print(f"Open when a protected drive is connected: {args.auto_open}")
+    if args.keep_awake:
+        with config.edit() as data:
+            data["keep_awake"] = args.keep_awake == "on"
+        print(f"Keep the computer awake while copying: {args.keep_awake}")
     if args.progress:
         with config.edit() as data:
             data["progress"] = args.progress == "on"
@@ -313,8 +356,11 @@ def cmd_security(args):
             raise SecurityError("stopped; nothing was changed")
         extra["accept_untested"] = True
     if args.action in ("unlock", "lock"):
-        extra.update(password=read_password(), user=args.user)
+        extra["password"] = read_password()
     elif args.action == "enable":
+        print("Seagate and LaCie drives have a secure code (SID) on their label: 8 characters, the\n"
+              "same as the start of the PSID. Capital and small letters matter.")
+        extra["sid"] = ask("Secure code (SID), or nothing if the label has none")
         extra["password"] = new_password()
         extra["recovery_code"] = new_recovery_code()
     elif args.action == "recovery-code":
@@ -374,6 +420,9 @@ def parser():
     s.add_argument("--email", help="use an empty value to remove it")
     s = add("drives", cmd_drives, "list external drives")
     s.add_argument("--json", action="store_true")
+    s = add("health", cmd_health, "check whether a drive is failing")
+    s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
+    s.add_argument("--json", action="store_true")
     for name, run, text in (("mount", cmd_mount, "mount a drive"),
                             ("eject", cmd_eject, "unmount a drive so it is safe to unplug")):
         add(name, run, text).add_argument("drive", help="label, UUID or device")
@@ -401,6 +450,19 @@ def parser():
     s.add_argument("job", nargs="?")
     s.add_argument("--confirm-deletes", action="store_true",
                    help="allow a sync that would delete most files")
+    add("pause", cmd_pause, "stop a job from running by itself").add_argument("job")
+    add("resume", cmd_pause, "let a paused job run again").add_argument("job")
+    s = add("edit", cmd_edit, "change a job")
+    s.add_argument("job")
+    s.add_argument("--name")
+    s.add_argument("--folders", nargs="+", metavar="FOLDER", help="replaces the current folders")
+    s.add_argument("--every", choices=jobs.EVERY)
+    s.add_argument("--at", metavar="HH:MM")
+    s.add_argument("--day", choices=jobs.DAYS)
+    s.add_argument("--keep", type=int, help="versions to keep; 0 keeps all")
+    live = s.add_mutually_exclusive_group()
+    live.add_argument("--live", action="store_true", default=None, help="sync as files change")
+    live.add_argument("--manual", dest="live", action="store_false", help="only sync when you run it")
     add("remove", cmd_remove, "forget a job but keep its files").add_argument("job")
     s = add("restore", cmd_restore, "list backups, or restore files from one")
     s.add_argument("backup", nargs="?")
@@ -421,12 +483,13 @@ def parser():
     s = add("security", cmd_security, "password security of self-encrypting drives")
     s.add_argument("action", choices=security.ACTIONS)
     s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
-    s.add_argument("--user", choices=("Admin1", "User1"), default="Admin1", help="advanced: which drive user")
     s.add_argument("--json", action="store_true")
     s.add_argument("--untested-hardware", action="store_true", help=argparse.SUPPRESS)
     add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
     s = add("service", cmd_service, "background service")
     s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")
+    s.add_argument("--keep-awake", choices=("on", "off"),
+                   help="stop the computer from sleeping while files are copied, unless on battery")
     s.add_argument("--auto-open", choices=("on", "off"),
                    help="open StowLock when a password-protected drive is connected")
     s.add_argument(

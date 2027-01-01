@@ -8,9 +8,9 @@ from stowlock.opal.protocol import Named, Uid
 class FakeOpal:
     COM = 0x07FE
 
-    def __init__(self, mbr=False, fail_on=None, delay=0):
+    def __init__(self, mbr=False, fail_on=None, delay=0, sid=None):
         self.msid = b"FACTORYMSID"
-        self.pins = {p.SID: self.msid, p.ADMIN1: b"", p.ADMIN2: b"", p.USER1: b"",
+        self.pins = {p.SID: sid or self.msid, p.ADMIN1: b"", p.ADMIN2: b"",
                      p.PSID: b"LABELPSID123"}
         self.enabled = {p.SID, p.PSID, p.ADMIN1}
         self.data = "files"
