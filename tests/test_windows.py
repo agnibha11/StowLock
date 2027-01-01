@@ -1,6 +1,8 @@
 """The Windows parts. The first tests run anywhere; the rest need Windows and use a virtual disk."""
 import contextlib
+import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,6 +48,32 @@ def test_own_temporary_files_are_not_changes():
     assert watch.matters(notice("x\\.stowlock-tmp-1", "real.txt"))
     assert not watch.matters(notice(".stowlock-probe-1", "x\\.stowlock-tmp-2"))
     assert watch.matters(b"")  # too many changes to list
+
+
+class Refusing:
+    """A disk that answers some questions with one of Windows' error numbers."""
+
+    def __init__(self, answers):
+        self.answers = answers
+
+    def control(self, code, data=b"", room=0):
+        answer = self.answers[code]
+        if isinstance(answer, int):
+            error = OSError("refused")
+            error.winerror = answer
+            raise error
+        return answer
+
+
+def test_the_size_of_a_locked_drive():
+    usual = struct.pack("<qIIIIq", 1, 12, 255, 63, 512, 5000)
+    short = struct.pack("<qIIII", 10, 12, 255, 63, 512)
+    assert volumes._size(Refusing({0x700A0: usual})) == 5000
+    for refusal in (5, 19, 23, 1117):  # no access, protected, unreadable, broken
+        assert volumes._size(Refusing({0x700A0: refusal, 0x70000: short})) == 10 * 255 * 63 * 512
+        assert volumes._size(Refusing({0x700A0: refusal, 0x70000: refusal})) == 0
+    for empty in volumes.NO_MEDIUM:
+        assert volumes._size(Refusing({0x700A0: empty})) is None
 
 
 def block(*rows):
@@ -384,6 +412,21 @@ def test_files_that_cannot_be_read_now(tmp_path):
 
 
 @windows
+def test_dates_are_set_like_python_does_it(tmp_path):
+    ours, usual = tmp_path / "ours é", tmp_path / "usual"
+    for moment in (1_700_000_000_123_456_700, 315_532_800_000_000_000, 4_000_000_000_999_999_900):
+        for path in (ours, usual):
+            path.write_text("x")
+        system.set_date(system.long(str(ours)), moment)
+        os.utime(usual, ns=(moment, moment))
+        assert ours.stat().st_mtime_ns == usual.stat().st_mtime_ns == moment
+    with open(ours):  # another program is reading it
+        system.set_date(str(ours), 1_600_000_000_000_000_000)
+    with pytest.raises(FileNotFoundError):
+        system.set_date(str(tmp_path / "missing"), moment)
+
+
+@windows
 def test_replacing_a_file_that_is_being_read(tmp_path):
     (tmp_path / "a").write_text("old")
     (tmp_path / "b").write_text("new")
@@ -419,6 +462,91 @@ def test_requests_go_through_the_permission_helper(program, disk):
 
 
 @windows
+def test_nothing_planted_reaches_administrator_rights(program, tmp_path, monkeypatch):
+    """What another program without special rights could prepare must not run inside the helper."""
+    import ctypes
+    from stowlock.windows import elevate
+    planted, started, loaded = tmp_path / "planted", [], []
+    planted.mkdir()
+    windows_folder = os.environ["SystemRoot"]
+    for name in ("libcrypto-3-x64", "libssl-3-x64", "libcrypto-4-x64", "libssl-4-x64", "libffi-8", "version", "cryptbase", "userenv", "profapi",
+                 "wtsapi32", "uxtheme", "legacy"):
+        shutil.copy(os.path.join(windows_folder, "System32", "winnsi.dll"), planted / f"{name}.dll")
+    # A real module of OpenSSL, as it puts others away again at once.
+    shutil.copy(os.path.join(sys.prefix, "lib", "ossl-modules", "legacy.dll"), planted / "canary.dll")
+    settings = ("openssl_conf = a\n[a]\nproviders = b\n[b]\ncanary = c\ndefault = d\n[c]\nactivate = 1\n"
+                f"module = {(planted / 'canary.dll').as_posix()}\n[d]\nactivate = 1\n")
+    (planted / "openssl.cnf").write_text(settings)
+    built_in = os.path.join(os.environ["SystemDrive"] + "\\", "ucrt64", "etc", "ssl")
+    if os.environ.get("CI") and not os.path.exists(built_in):
+        os.makedirs(built_in)
+        shutil.copy(planted / "openssl.cnf", built_in)
+    environment = {**os.environ, "PATH": f"{planted};{os.environ['PATH']}", "OPENSSL_CONF": str(planted / "openssl.cnf"),
+                   "OPENSSL_MODULES": str(planted), "PSModulePath": str(planted), "COR_ENABLE_PROFILING": "1"}
+    if os.environ.get("STOWLOCK_EXE"):  # run from source, Python itself looks for modules in these places
+        for name in ("hashlib", "json", "ctypes", "sitecustomize"):
+            (planted / f"{name}.py").write_text(f"open({str(planted / 'ran')!r}, 'a').write({name!r})")
+        environment.update(PYTHONPATH=str(planted), PYTHONHOME=str(planted), _PYI_APPLICATION_HOME_DIR=str(planted))
+
+    def libraries(number):
+        asked = subprocess.run([os.path.join(windows_folder, volumes.POWERSHELL), "-NoProfile", "-Command",
+                                f"(Get-Process -Id {number}).Modules.FileName"], capture_output=True, text=True)
+        return asked.stdout.split("\n")[:-1]
+
+    def start(name):
+        started.append(subprocess.Popen([*program, "--security-helper", name], env=environment, cwd=planted))
+        copy = ctypes.c_void_p()
+        me = ctypes.c_void_p(-1)
+        assert ctypes.windll.kernel32.DuplicateHandle(me, ctypes.c_void_p(int(started[0]._handle)), me,
+                                                      ctypes.byref(copy), 0, False, 2)
+        return copy.value
+
+    class Peek:
+        loads = staticmethod(json.loads)
+
+        @staticmethod
+        def dumps(message):  # the helper is connected and waits for its request
+            loaded.extend(libraries(started[0].pid))
+            return json.dumps(message)
+    monkeypatch.setattr(elevate, "_start", start)
+    monkeypatch.setattr(elevate, "json", Peek)
+    assert elevate.ask({"action": "nonsense"}) == {"ok": False, "error": "unknown security action"}
+    assert started[0].wait(30) == 1 and len(loaded) > 20
+    own = os.path.dirname(os.path.abspath(program[0])) if os.environ.get("STOWLOCK_EXE") else sys.prefix
+    good = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in (own, windows_folder))
+    print(len(loaded), "libraries;", *[os.path.basename(one) for one in loaded if "crypto" in one.lower()])
+    assert not [one for one in loaded if not os.path.normcase(one).startswith(good)]
+    assert any("libcrypto" in one for one in loaded) and not (planted / "ran").exists()
+    # The same trap does work on a program without this care.
+    careless = subprocess.Popen([sys.executable, "-c", "import hashlib; hashlib.sha256(b'').digest(); input()"],
+                                env={**os.environ, "OPENSSL_CONF": str(planted / "openssl.cnf")}, stdin=subprocess.PIPE)
+    try:
+        assert until(lambda: [one for one in libraries(careless.pid) if "canary" in one], 20)
+    finally:
+        careless.communicate(b"\n")
+
+
+@windows
+def test_formatting_uses_only_the_modules_of_windows(tmp_path):
+    documents = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('MyDocuments')"],
+                               capture_output=True, text=True).stdout.strip()
+    place = os.path.join(documents, "WindowsPowerShell", "Modules", "Storage")
+    if os.path.exists(place):
+        pytest.skip("this user has a module of that name")
+    os.makedirs(place)
+    try:
+        with open(os.path.join(place, "Storage.psm1"), "w") as file:
+            file.write(f"'x' > '{tmp_path / 'ran'}'; function Update-Disk {{ 'planted' }}")
+        begin = volumes.SCRIPT.format(number=1, label="One").split("$n = ")[0]
+        asked = subprocess.run([os.path.join(os.environ["SystemRoot"], volumes.POWERSHELL), "-NoProfile", "-NonInteractive",
+                                "-Command", begin + "; (Get-Module Storage).Path; (Get-Command Update-Disk).Source"],
+                               capture_output=True, text=True)
+        assert not asked.stderr and "System32" in asked.stdout and not (tmp_path / "ran").exists(), asked
+    finally:
+        shutil.rmtree(place)
+
+
+@windows
 def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch):
     import winreg
     from stowlock.windows import service
@@ -429,7 +557,8 @@ def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch
     try:
         assert service.state() == "active"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, service.RUN) as key:
-            assert "--background" in winreg.QueryValueEx(key, "StowLock")[0]
+            entry = winreg.QueryValueEx(key, "StowLock")[0]
+            assert entry.endswith("--background") and (" " not in program[0] or entry.startswith(f'"{program[0]}" '))
         assert subprocess.run([*program, "--background"], timeout=60).returncode == 0  # a second one leaves
         assert service.state() == "active"
     finally:

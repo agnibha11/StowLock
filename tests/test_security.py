@@ -1,6 +1,8 @@
 import copy
 import io
 import json
+import os
+import random
 import subprocess
 
 import pytest
@@ -10,6 +12,7 @@ from stowlock import drives, health, security
 from stowlock import cli
 from stowlock.opal import protocol as p
 from stowlock.opal import recovery
+from stowlock.opal.protocol import Named
 from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword, drive_key
 from stowlock.opal.transport import TransportError, command
 
@@ -49,6 +52,68 @@ def test_round_trip_and_damaged_answers():
             p.decode(p.unpack(bytes(bad), 9)[0])
         except p.ProtocolError:
             pass
+
+
+def noise(rng, most):
+    return bytes(rng.getrandbits(8) for _ in range(rng.randrange(most)))
+
+
+def test_nonsense_from_a_drive_is_refused_politely():
+    """A broken or dishonest drive can answer anything, and the helper reads it with administrator rights."""
+    rng = random.Random(11)
+    good = [p.pack(7, 1, 2, 3, p.call(p.ADMIN_SP, p.GET, [1, [b"x" * 40, Named(3, 5)], b"a" * 2000])),
+            FakeOpal().discover()]
+    for turn in range(6000):
+        data = bytearray(rng.choice(good) if turn % 3 else noise(rng, 600))
+        for _ in range(rng.randrange(1, 9)):
+            if data:
+                at = rng.randrange(min(len(data), rng.choice((60, len(data)))))
+                data[at:at + rng.randrange(3)] = noise(rng, 4)
+        data = bytes(data)
+        for read in (lambda: p.decode(p.unpack(data, 7)[0]), lambda: p.decode(data)):
+            try:
+                read()
+            except p.ProtocolError:
+                pass
+        assert p.parse_discovery(data)["com_id"] in (None, *range(65536))
+    with pytest.raises(p.ProtocolError, match="nested"):
+        p.decode(bytes([p.START_LIST]) * 5000)
+
+
+def test_every_answer_of_a_drive_can_be_wrong():
+    """Whatever comes back at any step, the files stay and nothing but a clear message appears."""
+    rng = random.Random(int(os.environ.get("SEED", 5)))
+    for turn in range(int(os.environ.get("TURNS", 100))):
+        fake = FakeOpal()
+        OpalDrive(fake).enable("pw")
+        real, wrong = fake.receive, rng.randrange(12)
+        calls = []
+
+        def receive(*args, **more):
+            calls.append(1)
+            answer = real(*args, **more)
+            if len(calls) < wrong:
+                return answer
+            data = bytearray(answer)
+            for _ in range(rng.randrange(1, 30)):
+                data[rng.randrange(min(len(data), 200))] = rng.randrange(256)
+            return bytes(data)
+        fake.receive = receive
+        try:
+            drive = OpalDrive(fake)
+            getattr(drive, rng.choice(("unlock", "lock", "disable")))("pw")
+        except (SecurityError, p.ProtocolError, TransportError):
+            pass
+        except AssertionError as error:  # the simulated drive was given a wrong session number
+            assert "fake_opal" in _last(error).tb_frame.f_code.co_filename
+        assert fake.data == "files"
+
+
+def _last(error):
+    at = error.__traceback__
+    while at.tb_next:
+        at = at.tb_next
+    return at
 
 
 def test_whole_life_of_a_password():
@@ -285,6 +350,16 @@ def test_first_password_with_the_code_on_the_label():
     assert not fake.readable and fake.data == "files"
     drive.unlock("pw")
     assert fake.readable
+
+
+def test_the_label_code_also_works_when_a_reset_brought_back_the_public_one():
+    fake = FakeOpal(fail_on=(p.LOCKING_SP, p.ACTIVATE))
+    with pytest.raises(SecurityError):
+        OpalDrive(fake).enable("pw", "aB3dE6g8")
+    assert fake.pins[p.SID] == fake.msid and not fake.active  # put back as it was found
+    fake.fail_on = None
+    OpalDrive(fake).enable("pw", "aB3dE6g8")
+    assert fake.pins[p.SID] == key(fake, "pw") and fake.data == "files"
 
 
 def smart(passed, temperature=31, **counts):

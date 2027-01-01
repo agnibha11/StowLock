@@ -87,9 +87,9 @@ class Session:
         if len(answer) < 4 or answer[0] != ("token", p.CALL):
             self._check(answer)
             raise ProtocolError("the drive did not open a session")
-        args = answer[3]
-        if int.from_bytes(answer[2], "big") != p.SYNC_SESSION or not isinstance(args, list) \
-                or len(args) < 2 or args[0] != self.host:
+        method, args = answer[2:4]
+        if method != Uid(p.SYNC_SESSION).to_bytes(8, "big") or not isinstance(args, list) or len(args) < 2 \
+                or args[0] != self.host or not isinstance(args[1], int) or not 0 <= args[1] < 1 << 32:
             self._check(answer)
             raise ProtocolError("the drive did not open a session")
         self._check(answer)
@@ -104,6 +104,8 @@ class Session:
         while time.monotonic() < deadline:
             part, outstanding = p.unpack(self.transport.receive(self.com_id, size), self.com_id)
             answer += part
+            if len(answer) > 1 << 20:
+                raise ProtocolError("the drive sent far too long an answer")
             if outstanding > size:
                 size = min(-(-outstanding // 512) * 512, 1 << 16)
             elif answer and not outstanding:
@@ -117,7 +119,9 @@ class Session:
         try:
             status = answer[answer.index(("token", p.END_DATA)) + 1][0]
         except (ValueError, IndexError, TypeError):
-            raise ProtocolError("the drive sent an answer without a status") from None
+            status = None
+        if not isinstance(status, int):
+            raise ProtocolError("the drive sent an answer without a status")
         if status:
             raise SecurityError(p.STATUS.get(status, f"the drive returned error {status}"))
 
@@ -232,8 +236,8 @@ class OpalDrive:
         """Set a first password. Data on the drive is kept.
 
         Some drives leave the factory with the public MSID as owner password, others
-        with a secret one on the label. An interrupted try can be repeated with the
-        same password, so that one is accepted as well.
+        with a secret one on the label, and a reset may bring back either. An interrupted
+        try can be repeated with the same password, so that one is accepted as well.
         """
         raw = password_bytes(password)
         factory = sid_bytes(sid) if sid else None
@@ -244,7 +248,7 @@ class OpalDrive:
         if self.info["locking_enabled"]:
             known.append(self._id)  # left behind by disable()
         else:
-            self._activate(secret, factory or self._id, bool(sid))
+            self._activate(secret, [factory, self._id] if factory else [self._id])
         with self._session(p.LOCKING_SP) as session:
             found = session.authenticate_any(p.ADMIN1, known)
             if found is None:
@@ -258,15 +262,15 @@ class OpalDrive:
                                          WRITE_LOCKED: 0, LOCK_ON_RESET: [0]})
         return self.refresh()
 
-    def _activate(self, secret, factory, from_label):
+    def _activate(self, secret, factory):
         """Take ownership and switch on the locking part, which copies the owner password."""
         with self._session(p.ADMIN_SP) as session:
-            found = session.authenticate_any(p.SID, [factory, secret])
+            found = session.authenticate_any(p.SID, [*factory, secret])
             if found is None:
                 raise SecurityError(
                     "the drive did not accept this secure code (SID). Check capital and small letters, "
                     "unplug the drive and try again. If another tool has set a password before, the "
-                    "drive expects that one" if from_label else
+                    "drive expects that one" if len(factory) > 1 else
                     "this drive needs the secure code (SID) from its label, or already has an owner "
                     "password set by another tool")
             if found != secret:
@@ -277,10 +281,10 @@ class OpalDrive:
                 session.invoke(p.LOCKING_SP, p.ACTIVATE)
         except Exception as error:
             try:
-                if not self.refresh()["locking_enabled"] and found == factory:
+                if not self.refresh()["locking_enabled"] and found != secret:
                     with self._session(p.ADMIN_SP) as session:
                         session.authenticate(p.SID, secret)
-                        session.set(p.PIN_SID, {PIN_COLUMN: factory})
+                        session.set(p.PIN_SID, {PIN_COLUMN: found})
             except (SecurityError, ProtocolError, TransportError):
                 raise SecurityError("the password was not set and your files are unchanged. Unplug the drive, "
                                     "plug it in and try again with the same password") from error

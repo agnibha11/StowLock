@@ -15,6 +15,7 @@ HIDDEN_PARTITIONS = (drives.EFI_SYSTEM, "de94bba4-06d1-4d40-a16a-bfd50179d6ac") 
 DISK_INTERFACE = "53f56307-b6bf-11d0-94f2-00a0c91efb8b"
 INSTANCE_ID = "78c34fc8-104a-4aca-9ea4-524d52996e57", 256
 READ_ONLY = 0x80000
+NO_MEDIUM = 21, 1112
 
 
 def describe(data):
@@ -108,15 +109,29 @@ def _volume(name, drive):
                          size, free, next(iter(_places(name)), None))
 
 
+def _size(disk):
+    """In bytes, 0 when Windows does not tell, or None when there is no medium, as in an empty card reader."""
+    try:
+        return struct.unpack_from("<q", disk.control(0x700A0, room=256), 24)[0] or None
+    except OSError as error:
+        if error.winerror in NO_MEDIUM:
+            return None
+    try:  # the first way also reads the partitions, which a locked drive refuses
+        cylinders, _, tracks, sectors, sector = struct.unpack_from("<qIIII", disk.control(0x70000, room=64))
+        return cylinders * tracks * sectors * sector
+    except OSError as error:
+        return None if error.winerror in NO_MEDIUM else 0
+
+
 def details(number):
     """Describe one disk, or None when it is absent or has no medium in it."""
     try:
         with api.Device(f"\\\\.\\PhysicalDrive{number}") as disk:
             found = describe(disk.control(0x2D1400, struct.pack("<III", 0, 0, 0), 4096))
-            found["size"] = struct.unpack_from("<q", disk.control(0x700A0, room=256), 24)[0]
+            size = _size(disk)
     except OSError:
         return None
-    return {**found, "number": number}
+    return None if size is None else {**found, "size": size, "number": number}
 
 
 def external():
@@ -129,7 +144,7 @@ def external():
     found = {}
     for number in range(64):
         disk = details(number)
-        if disk and disk["size"] and number not in own and (disk["bus"] in buses or disk["removable"]):
+        if disk and number not in own and (disk["bus"] in buses or disk["removable"]):
             name = f"{disk['vendor']} {disk['model']}".strip() or "External drive"
             found[number] = drives.Drive(f"\\\\.\\PhysicalDrive{number}", name, disk["serial"], disk["size"],
                                          disk["bus"] == USB)
@@ -246,7 +261,11 @@ def eject(drive):
 
 
 POWERSHELL = r"System32\WindowsPowerShell\v1.0\powershell.exe"
+# Modules are loaded from Windows' own folder by name, as PowerShell would otherwise look in the user's first.
 SCRIPT = """$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$PSModuleAutoLoadingPreference = 'None'
+'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management', 'Storage' | ForEach-Object {{
+    Import-Module "$PSHOME\\Modules\\$_\\$_.psd1" }}
 $n = {number}; Update-Disk -Number $n
 if ((Get-Disk -Number $n).PartitionStyle -ne 'RAW') {{ Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false }}
 if ((Get-Disk -Number $n).PartitionStyle -eq 'RAW') {{ Initialize-Disk -Number $n -PartitionStyle GPT }}

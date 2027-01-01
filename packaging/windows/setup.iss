@@ -46,10 +46,18 @@ Name: "{autodesktop}\StowLock"; Filename: "{app}\StowLock.exe"; Tasks: desktop
 [Run]
 Filename: "{app}\StowLock.exe"; Description: "Open StowLock"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
+; An update stopped the background program. Without this it would start again only with the next session.
+Filename: "{app}\StowLock.exe"; Parameters: "--background"; Check: InBackground; Flags: nowait runasoriginaluser
+
 [UninstallRun]
 Filename: "{app}\StowLock.exe"; Parameters: "--remove"; RunOnceId: "Background"; Flags: runhidden
 
 [Code]
+function InBackground: Boolean;
+begin
+  Result := RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'StowLock');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Code: Integer;
 begin

@@ -72,12 +72,16 @@ jobs:
       - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
       - name: Build the installer
         run: sh packaging/windows/build.sh
+      - name: Libraries next to the installer are not used
+        shell: pwsh
+        run: tests\installer_check.ps1 (Get-Item dist\StowLock-*-setup.exe).FullName
       - name: Install it
         shell: pwsh
         run: |
           $setup = (Get-Item dist\StowLock-*-setup.exe).FullName
           $done = Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -Wait -PassThru
           if ($done.ExitCode) { Get-Content setup.log -Tail 40; exit 1 }
+          Select-String 'Setup version' setup.log
           Get-Item "$env:ProgramFiles\StowLock\StowLock.exe" | Select-Object -ExpandProperty VersionInfo | Format-List
           Get-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StowLock.lnk"
       - name: Test the installed program
@@ -85,14 +89,29 @@ jobs:
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           $env:STOWLOCK_EXE = "$env:ProgramFiles\StowLock\StowLock.exe"
-          python -m pytest -q --tb=short tests/test_windows.py -k "helper or background"; $bad = $LASTEXITCODE
+          python -m pytest -q --tb=short tests/test_windows.py -s -k "helper or background or planted"; $bad = $LASTEXITCODE
           python tests/program_check.py shots; exit ($bad + $LASTEXITCODE)
+      - name: Update it while it runs in the background
+        shell: pwsh
+        run: |
+          $exe = "$env:ProgramFiles\StowLock\StowLock.exe"
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run StowLock "`"$exe`" --background"
+          Start-Process $exe '--background'; Start-Sleep 5
+          $before = (Get-Process StowLock).Id
+          # -Wait would also wait for the background program, which the installer starts again
+          $setup = Start-Process (Get-Item dist\StowLock-*-setup.exe).FullName '/VERYSILENT','/SUPPRESSMSGBOXES' -PassThru
+          if (-not $setup.WaitForExit(90000) -or $setup.ExitCode) { "installer: $($setup.ExitCode)"; exit 1 }
+          Start-Sleep 5; $after = (Get-Process StowLock).Id
+          "before: $before, after: $after"
+          if (-not $before -or -not $after -or $before -eq $after) { exit 1 }
       - name: Remove it
         shell: pwsh
         run: |
           Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait
           Start-Sleep 3
           if (Test-Path "$env:ProgramFiles\StowLock\StowLock.exe") { exit 1 }
+          if (Get-Process StowLock -ErrorAction SilentlyContinue) { exit 1 }
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).StowLock) { exit 1 }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -67,7 +67,7 @@ def _start(name):
     try:
         # no window of its own, keep the process handle, no error boxes
         request = _Execute(ctypes.sizeof(_Execute), 0x40 | 0x100 | 0x400, user32.GetForegroundWindow(), "runas",
-                           command[0], subprocess.list2cmdline(command[1:]), None, 0)
+                           command[0], subprocess.list2cmdline(command[1:]), os.path.dirname(command[0]), 0)
         if not shell32.ShellExecuteExW(ctypes.byref(request)):
             if ctypes.get_last_error() == CANCELLED:
                 raise SecurityError("administrator permission was not given")
