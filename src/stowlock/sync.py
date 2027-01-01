@@ -121,8 +121,8 @@ class Syncer:
 
         can = [fsops.traits(root) for root in self.roots]
         self.modes = [t.modes for t in can]
-        if system.WINDOWS:
-            self._follow_case(scans, base)
+        if system.WINDOWS or any(t.case_blind for t in can):
+            self._follow_case(scans, base, can)
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
                                           or fsops.excluded(n, self.patterns))}
@@ -208,26 +208,31 @@ class Syncer:
             save_baseline(self.baseline, base)
         return result
 
-    def _follow_case(self, scans, base):
+    def _follow_case(self, scans, base, can):
         """After a.txt became A.txt on one side, rename it on the other one too.
 
-        Windows would find the new name there already, so it could neither copy the one nor delete the other.
+        A case-blind drive has the new name already, so it could neither copy the one nor delete the other.
         """
         for side in (0, 1):
             here, there = scans[side].files, scans[1 - side].files
-            single = {fsops.fold(rel): rel for rel in there if rel not in here}
+            single = {}
+            for rel in there:
+                if rel not in here:
+                    single.setdefault(fsops.fold(rel), []).append(rel)
             for rel in [r for r in here if r not in there] if single else ():
-                old = single.get(fsops.fold(rel))
-                if old is None or rel in base and old not in base:
-                    continue  # a new file, or it was renamed on the other side
+                old = single.get(fsops.fold(rel), ())
+                if len(old) != 1 or old[0] not in there or rel in there or rel in base and old[0] not in base:
+                    continue  # a new file, or it was renamed on the other side, or came along with its folder
                 try:
-                    fsops.respell(self.roots[1 - side], old, rel)
+                    moved = fsops.respell(self.roots[1 - side], old[0], rel, can[1 - side].case_blind)
                 except OSError as error:
                     fsops.stop_if_fatal(error, self.roots[1])
                     continue  # in use; it is reported below
-                there[rel] = there.pop(old)
-                if old in base:
-                    base[rel] = base.pop(old)
+                for start, new in moved:
+                    for names in (there, base):
+                        for name in [n for n in names if n == start or n.startswith(start + "/")]:
+                            names.setdefault(new + name[len(start):], names[name])
+                            del names[name]
 
     def _path(self, side, rel):
         return fsops.at(self.roots[side], rel)
@@ -242,8 +247,7 @@ class Syncer:
         rel, side, now_ = item
         if fsops.entry(self._path(side, rel)) != now_[side]:
             raise FileProblem("the file changed meanwhile; it will be retried")
-        if os.path.lexists(self._path(1 - side, rel)) and \
-                fsops.entry(self._path(1 - side, rel)) is not None:
+        if fsops.entry(self._path(1 - side, rel)) is not None and fsops.has_name(self.roots[1 - side], rel):
             raise FileProblem("the file came back meanwhile; it will be retried")
         fsops.move_aside(self.roots[side], rel, aside)
         fsops.prune_empty_parents(self.roots[side], rel)

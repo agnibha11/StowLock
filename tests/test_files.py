@@ -894,6 +894,62 @@ def put_in(root, files):
             file.write(text.encode())
 
 
+@pytest.fixture
+def blind_drive(monkeypatch):
+    """Ubuntu with an exFAT drive, as far as that can be had without one: only the drive ignores the case."""
+    real = fsops.traits
+    monkeypatch.setattr(fsops, "traits", lambda root: dataclasses.replace(
+        real(root), case_blind=os.path.basename(root) == "drive"))
+
+
+@ubuntu
+def test_case_changed_on_an_exfat_drive_reaches_ubuntu(pair, blind_drive):
+    a, b, s, archive = pair
+    put_in(a, {"letter.txt": "1", "Photos/Old/x.jpg": "2", "Photos/y.jpg": "3", "Work/a": "4", "Work/b": "5"})
+    (a / "Photos").chmod(0o700)
+    s.run()
+    for old, new in (("letter.txt", "Letter.TXT"), ("Photos", "photos"), ("Work", "work")):
+        os.rename(b / old, b / new)
+    put_in(a, {"Photos/not on the drive yet.jpg": "6", "work/c": "7"})
+    (b / "work/b").unlink()
+    number = (a / "letter.txt").stat().st_ino
+    assert not s.run().problems and not s.run().problems
+    assert every_file(a) == every_file(b) == {
+        "Letter.TXT": "1", "photos/Old/x.jpg": "2", "photos/y.jpg": "3", "photos/not on the drive yet.jpg": "6",
+        "work/a": "4", "work/c": "7"}
+    assert (a / "Letter.TXT").stat().st_ino == number, "renamed, not copied again"
+    assert (a / "photos").stat().st_mode & 0o777 == 0o700 and not (a / "Work").exists()
+    assert [p.name for p in archive.rglob("*") if p.is_file()] == ["b"], "only what was deleted"
+    assert not s.run().changed
+
+
+@ubuntu
+def test_case_changed_on_ubuntu_reaches_an_exfat_drive(pair, blind_drive):
+    a, b, s, archive = pair
+    put_in(a, {"letter.txt": "1", "Photos/y.jpg": "2"})
+    s.run()
+    os.rename(a / "letter.txt", a / "Letter.txt")
+    os.rename(a / "Photos", a / "photos")
+    put_in(a, {"Letter.txt": "edited too"})
+    result = s.run()
+    assert not result.problems and result.copied == 1
+    assert every_file(a) == every_file(b) == {"Letter.txt": "edited too", "photos/y.jpg": "2"}
+    assert not s.run().changed
+
+
+@ubuntu
+def test_respell_never_replaces_or_follows(tmp_path):
+    put_in(tmp_path, {"Dir/x": "old", "dir/x": "new", "Dir/y": "1", "away/z": "2"})
+    with pytest.raises(FileExistsError):
+        fsops.respell(str(tmp_path), "Dir/x", "dir/x", False)
+    assert fsops.respell(str(tmp_path), "Dir/y", "dir/y", False) == [("Dir/y", "dir/y")]
+    (tmp_path / "AWAY").symlink_to(tmp_path / "dir")
+    with pytest.raises(FileExistsError):
+        fsops.respell(str(tmp_path), "away/z", "AWAY/z", False)
+    (tmp_path / "AWAY").unlink()
+    assert every_file(tmp_path)["Dir/x"] == "old" and every_file(tmp_path)["away/z"] == "2"
+
+
 @on_windows
 @pytest.mark.parametrize("side", ("computer", "drive"))
 def test_sync_follows_a_name_whose_case_was_changed(pair, side):
@@ -1310,6 +1366,18 @@ def test_dates_that_the_drive_cannot_hold(tmp_path, monkeypatch, pair):
             assert not result.problems and result.copied == (0 if turn else 4)
     assert every_file(b) == every_file(a) == every_file(tmp_path / "d/current/pc")
     assert int((b / "usual").stat().st_mtime) == 1_500_000_000
+
+
+@ubuntu
+def test_a_file_too_large_for_fat32_is_not_even_begun(tmp_path, monkeypatch):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(src, {"a large film": "", "b": "x"})
+    os.truncate(src / "a large film", 4 << 30)
+    assert not fsops._holds_less(str(tmp_path))
+    monkeypatch.setattr(fsops, "_holds_less", lambda folder: True)
+    _, result = store.run([str(src)])
+    (name, why), = result.problems
+    assert name.endswith("a large film") and "4 GB" in why and result.copied == 1
 
 
 @on_windows

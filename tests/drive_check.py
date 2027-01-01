@@ -265,8 +265,15 @@ def syncs(volume):
     jobs.run("Project")
     side = jobs.folder(jobs.get("Project"), volume.mount)
     check("a folder of your choice is synced", len(tree(side)) == 60 and not differ(tree(WORK), tree(side)))
-    for n in range(55):
-        os.unlink(f"{WORK}/part {n % 5}/{n}.txt")
+    for top, old, new in ((side, "part 0", "Part 0"), (WORK, "part 1", "PART 1"), (side, "part 2/2.txt", "part 2/2.TXT")):
+        os.rename(os.path.join(top, old), os.path.join(top, "between"))  # exFAT ignores it in one step
+        os.rename(os.path.join(top, "between"), os.path.join(top, new))
+    jobs.run("Project")
+    names = {"Part 0/0.txt", "PART 1/1.txt", "part 2/2.TXT"}
+    check("small letters that became capital ones are followed", names <= tree(side).keys() and len(tree(side)) == 60
+          and not differ(tree(WORK), tree(side)), sorted(tree(WORK).keys() ^ tree(side).keys())[:9])
+    for rel in [*tree(WORK)][:55]:
+        os.unlink(os.path.join(WORK, rel))
     try:
         jobs.run("Project")
         check("deleting nearly everything is not copied without asking", False, "it was")

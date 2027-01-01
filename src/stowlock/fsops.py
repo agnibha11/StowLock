@@ -367,9 +367,15 @@ def _free_name(path):
 
 
 def _holds_less(folder):
-    """Windows calls a FAT drive full when one file gets too large for it, which would end every backup there."""
-    from .windows import api
-    return api.file_system(folder).startswith("FAT")
+    """FAT32 ends at 4 GB. Ubuntu would copy all of them each time before it says so, and Windows calls the
+    drive full, which would end every backup there."""
+    if WINDOWS:
+        from .windows import api
+        return api.file_system(folder).startswith("FAT")
+    device = os.stat(folder).st_dev
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as mounts:
+        return any(line.split()[2] == f"{os.major(device)}:{os.minor(device)}"
+                   and line.split(" - ")[1].split()[0] in ("vfat", "msdos") for line in mounts)
 
 
 def _write_temp(source, folder, mode=None, moved=None, later=None):
@@ -380,7 +386,7 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
     before = entry(source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
-    if WINDOWS and before.size >= 4 << 30 and _holds_less(folder):
+    if before.size >= 4 << 30 and _holds_less(folder):
         raise FileProblem("a drive with FAT32 cannot hold files of 4 GB or more; exFAT can")
     temp, kept = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}"), None
     try:
@@ -672,16 +678,49 @@ def fold(name):
     return name.translate(_capitals)
 
 
-def respell(root, old, new):
+def has_name(root, rel):
+    """Whether root/rel exists with exactly these upper and lower case letters."""
+    for part in rel.split("/"):
+        if part not in os.listdir(root):
+            return False
+        root = os.path.join(root, part)
+    return True
+
+
+def _move(root, old, new):
+    """respell() where a.txt and A.txt are two names. Returns [(from, to)], as a whole folder can move at once."""
+    here, there, moved = "", "", []
+    for before, after in zip(old.split("/"), new.split("/")):
+        here, there = here + before, there + after
+        if here != there:
+            try:
+                taken = os.lstat(at(root, there))
+            except FileNotFoundError:
+                os.rename(at(root, here), at(root, there))
+                moved.append((here, there))
+                here = there
+            else:  # both folders exist, so only what is in them moves
+                if there == new or not _own(taken):
+                    raise FileExistsError(errno.EEXIST, "another file has this name")
+        here, there = here + "/", there + "/"
+    prune_empty_parents(root, moved[-1][0])
+    return moved
+
+
+def respell(root, old, new, case_blind=True):
     """Change only the upper and lower case of a path below root."""
-    from .windows import api
-    done, direct = "", api.file_system(root) in ("NTFS", "ReFS")
+    if not WINDOWS and not case_blind:
+        return _move(root, old, new)
+    done, direct = "", False
+    if WINDOWS:
+        from .windows import api
+        direct = api.file_system(root) in ("NTFS", "ReFS")
     for before, after in zip(old.split("/"), new.split("/")):
         if before != after:
             now, wanted = at(root, done + before), at(root, done + after)
             if direct:
                 patient(os.rename, now, wanted)
-            else:  # on exFAT, Windows says yes and does nothing, so it takes another name in between
+            else:  # on exFAT, both systems say yes and do nothing, so it takes another name in between
                 between = _free_name(longer(wanted, " (renaming)"))
                 patient(os.rename, now, between)
                 try:
@@ -690,6 +729,7 @@ def respell(root, old, new):
                     patient(os.rename, between, now)
                     raise
         done += after + "/"
+    return [(old, new)]
 
 
 def case_clashes(names):
