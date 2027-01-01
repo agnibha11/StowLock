@@ -38,8 +38,6 @@ available in a desktop window and in the terminal, with no account and no cloud.
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive security** | Status, unlock and password recovery for TCG Opal 2 self-encrypting USB drives |
-| **Light and dark themes** | Pick one, or follow your system |
-| **Guided setup** | Ready in a few steps, with a profile that stays on your computer |
 
 ## Compatibility
 
