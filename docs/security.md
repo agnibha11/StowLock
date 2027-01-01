@@ -15,6 +15,8 @@ How StowLock protects your drive and your computer, and what no software can pro
   be plugged in again.
 - If a change is interrupted, for example by a pulled cable, the drive still opens with the old or the new
   password. The tests interrupt it at every single step.
+- A new password that is easy to guess is refused, in the window and in the terminal, also when you change it
+  or use your recovery code.
 
 ## Administrator rights
 
@@ -28,9 +30,16 @@ How StowLock protects your drive and your computer, and what no software can pro
 
 StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
 restore never follow links that lead out of their own folders. A backup list that is damaged or forged is
-put aside, and the next backup goes on without it. File names that Windows cannot use are
-reported and left alone. Restoring puts files back only into folders
-that are in your settings, or into one that you choose.
+put aside, and the next backup goes on without it. This includes lists that would fill the computer's memory
+or never end. File names that Windows cannot use are reported and left alone. Restoring puts files back only
+into folders that are in your settings, or into one that you choose. A restored file never gets special rights,
+and never lets everyone on the computer change it. Hidden characters in names are replaced before they are shown, as
+they could make a program look like a picture.
+
+## The downloads
+
+GitHub builds the Windows installer from the public code. The steps that others wrote for this are fixed to one
+exact version, so nobody can swap them unnoticed.
 
 ## Known flaws in similar tools
 

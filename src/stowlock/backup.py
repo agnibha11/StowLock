@@ -1,5 +1,6 @@
 """Versioned one-way backup and restore."""
 import gzip
+import io
 import json
 import os
 import re
@@ -11,7 +12,16 @@ from . import fsops, system
 from .fsops import FileProblem, Result
 
 STAMP = "%Y-%m-%dT%H%M%SZ"
-STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d{6}Z")
+STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z")
+LIST_ROOM = 1 << 30  # bytes of a backup list, enough for several million files
+
+
+def is_stamp(name):
+    """Whether this is the name of a run. The drive may hold other things, and dates that do not exist."""
+    try:
+        return bool(STAMP_RE.fullmatch(name)) and datetime.strptime(name, STAMP).year < 9999
+    except ValueError:
+        return False
 
 
 def next_stamp(existing, now=None):
@@ -61,7 +71,7 @@ class BackupSet:
         except FileNotFoundError:
             return []
         names = [n[:len(n) - len(suffix)] for n in names if n.endswith(suffix)]
-        return sorted(n for n in names if STAMP_RE.fullmatch(n))
+        return sorted(filter(is_stamp, names))
 
     def runs(self):
         """Restorable points in time, oldest first."""
@@ -69,12 +79,15 @@ class BackupSet:
 
     def manifest(self, run):
         """The list of one version. It comes from the drive, so it may be damaged or made by someone else."""
-        if not STAMP_RE.fullmatch(run):
+        if not is_stamp(run):
             raise ValueError(f"not a backup version: {run}")
         try:
-            with gzip.open(os.path.join(self.manifests, run + ".json.gz"), "rt",
-                           encoding="utf-8", errors="surrogateescape") as file:
-                found = json.load(file)
+            packed = fsops.load(os.path.join(self.manifests, run + ".json.gz"), LIST_ROOM // 4)
+            with gzip.GzipFile(fileobj=io.BytesIO(packed)) as file:
+                # Real lists shrink to about a fifth. One made to fill the memory shrinks to a thousandth.
+                room = min(LIST_ROOM, max(1 << 26, 100 * len(packed)))
+                data = file.read(room + 1)
+            found = json.loads(data.decode("utf-8", "surrogateescape")) if len(data) <= room else None
         except (gzip.BadGzipFile, EOFError, ValueError, RecursionError, zlib.error):
             found = None
         if not _is_list(found):
@@ -320,8 +333,9 @@ class BackupSet:
             if progress:
                 progress(number, len(chosen), rel)
             label, _, inner = rel.partition("/")
-            if not inner or any(part in ("", ".", "..") for path in (rel, kept or "-") for part in
-                                (path.replace("\\", "/") if system.WINDOWS else path).split("/")):
+            if not inner or "\0" in rel + (kept or "") + (link or "") or any(
+                    part in ("", ".", "..") for path in (rel, kept or "-") for part in
+                    (path.replace("\\", "/") if system.WINDOWS else path).split("/")):
                 result.problems.append([rel, "unsafe path in the backup list"])
                 continue
             root, place = (target, rel) if target else (data["sources"].get(label), inner)
@@ -352,7 +366,9 @@ class BackupSet:
                         raise FileProblem("a folder with the same name is in the way")
                     self._keep_existing(destination, result)
                 os.makedirs(root, exist_ok=True)
-                fsops.put(stored, root, place, mode=mode)
+                # The list could ask for a program with its owner's rights, and one from Windows
+                # lets everyone change every file.
+                fsops.put(stored, root, place, mode=None if mode is None else mode & 0o775)
                 result.copied += 1
                 result.bytes += size
             except (OSError, FileProblem) as error:

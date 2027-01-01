@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from stowlock import fsops, importer, sync, system
+from stowlock import backup, fsops, importer, sync, system
 from stowlock.backup import BackupSet
 
 ubuntu = pytest.mark.skipif(os.name == "nt", reason="Windows has no such names and permissions")
@@ -187,6 +187,82 @@ def test_a_forged_backup_cannot_reach_other_folders(tmp_path, name, kept):
     assert not (out.exists() and tree(out)) and not list(tmp_path.rglob("evil"))
 
 
+def change_list(store, run, **parts):
+    """Put something into a backup list, as someone with the drive in their hands could."""
+    data = store.manifest(run)
+    data.update(parts)
+    store._save_manifest(run, data)
+
+
+@ubuntu
+@pytest.mark.parametrize("mode, kept", [(0o4755, 0o755), (0o2755, 0o755), (0o1777, 0o775), (0o666, 0o664),
+                                        (0o600, 0o600), (1 << 40 | 0o640, 0o640), (-1, 0o775)])
+def test_a_restored_file_gets_no_special_rights(tmp_path, mode, kept):
+    """A program that runs with the rights of its owner, or a file that everyone on this computer may change."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    run, _ = store.run([str(src)])
+    item = store.manifest(run)["files"]["s/f"]
+    change_list(store, run, files={"s/f": [*item[:4], mode]})
+    _, result = store.restore(target=str(tmp_path / "out"))
+    assert not result.problems and (tmp_path / "out/s/f").stat().st_mode & 0o7777 == kept
+
+
+def test_one_impossible_name_does_not_stop_a_restore(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    run, _ = store.run([str(src)])
+    item = store.manifest(run)["files"]["s/f"]
+    change_list(store, run, files={"s/f": item, "s/\0": item}, links={"s/a\0b": "x", "s/c": "x\0y"})
+    _, result = store.restore(target=str(tmp_path / "out"))
+    assert tree(tmp_path / "out") == {"s/f": "x"} and len(result.problems) == 3
+
+
+def test_a_list_that_unpacks_without_end_is_refused(tmp_path, monkeypatch):
+    """A few megabytes on a drive could otherwise fill all the memory as soon as it is plugged in."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    first, _ = store.run([str(src)])
+    monkeypatch.setattr(backup, "LIST_ROOM", 1 << 20)
+    path = tmp_path / "d/manifests/2030-01-01T000000Z.json.gz"
+    whole = gzip.decompress((tmp_path / f"d/manifests/{first}.json.gz").read_bytes())
+    path.write_bytes(gzip.compress(whole + b" " * (3 << 20)))
+    with pytest.raises(ValueError, match="damaged"):
+        store.manifest("2030-01-01T000000Z")
+    write(src, "f", "new")
+    assert not store.run([str(src)])[1].problems and len(store.runs()) == 2
+
+
+@ubuntu
+def test_a_list_that_is_not_a_file_is_refused(tmp_path):
+    """Opening a pipe would wait for ever, and a link could lead to anything on this computer."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    first, _ = store.run([str(src)])
+    os.mkfifo(tmp_path / "d/manifests/2030-01-01T000000Z.json.gz")
+    os.symlink(tmp_path / f"d/manifests/{first}.json.gz", tmp_path / "d/manifests/2030-01-01T000001Z.json.gz")
+    for run in store.runs()[1:]:
+        with pytest.raises(ValueError, match="damaged"):
+            store.manifest(run)
+    write(src, "f", "new")
+    last, result = store.run([str(src)])
+    assert not result.problems and store.runs() == [first, last]
+
+
+@pytest.mark.parametrize("name", ["2027-99-99T999999Z", "9999-12-31T235959Z", "0000-00-00T000000Z"])
+def test_an_impossible_date_on_the_drive_does_not_stop_backups(tmp_path, name):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "1")
+    first, _ = store.run([str(src)])
+    (tmp_path / "d/versions" / name).mkdir()
+    (tmp_path / "d/manifests" / f"{name}.json.gz").write_bytes(b"x")
+    write(src, "f", "22")
+    last, result = store.run([str(src)])
+    assert not result.problems and store.runs() == [first, last] and last < "2100"
+    store.restore(first, target=str(tmp_path / "out"))
+    assert tree(tmp_path / "out") == {"s/f": "1"}
+
+
 def test_restore_keeps_newer_local_file(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f.txt", "backed up")
@@ -345,6 +421,16 @@ def test_sync_both_ways_and_archive(pair):
     assert not s.run().changed
 
 
+@pytest.mark.parametrize("name", ["desktop.ini", "zzz", "9999-12-31T235959Z", "2027-99-99T999999Z"])
+def test_something_else_in_the_archive_does_not_stop_the_sync(pair, name):
+    a, b, s, archive = pair
+    write(a, "one", "1")
+    s.run()
+    write(archive, name + "/x" if name[0].isdigit() else name, "not ours")
+    write(a, "one", "22")
+    assert not s.run().problems and tree(b) == {"one": "22"} and "1" in tree(archive).values()
+
+
 def test_conflict_keeps_both(pair):
     a, b, s, _ = pair
     write(a, "f.txt", "base")
@@ -405,6 +491,19 @@ def test_lost_baseline_deletes_nothing(pair, tmp_path):
     (a / "g").unlink()
     s.run()
     assert tree(a) == {"f": "x", "g": "y"}
+
+
+@pytest.mark.parametrize("text", ["{broken", "5", "[]", '{"g": 5}', '{"g": [[1, 2, null]]}', '{"g": [[1], [2]]}',
+                                  '{"g": [5, 6]}', "[" * 100_000, "\0"])
+def test_a_damaged_sync_memory_never_stops_the_sync(pair, tmp_path, text):
+    a, b, s, _ = pair
+    write(a, "f", "x")
+    write(a, "g", "y")
+    s.run()
+    (tmp_path / "base.json").write_text(text)
+    (a / "g").unlink()
+    s.run()
+    assert tree(a) == tree(b) == {"f": "x", "g": "y"}
 
 
 def test_unreadable_folder_is_not_a_deletion(pair, monkeypatch):
@@ -1173,7 +1272,7 @@ def test_an_old_version_that_someone_looks_at_does_not_stop_the_backup(tmp_path)
     for turn in range(3):
         put_in(src, {"f": "x" * turn, f"new {turn}": "1"})
         store.run([str(src)], keep=2)
-    (kept,), runs = os.listdir(tmp_path / "d/versions"), store.runs()
+    (kept,) = os.listdir(tmp_path / "d/versions")
     put_in(src, {"f": "newest"})
     with api.Device(str(tmp_path / "d/versions" / kept / "s/f"), api.READ, share=1):
         for _ in range(2):
@@ -1240,7 +1339,7 @@ def test_sync_waits_for_files_that_a_program_holds(pair):
 @on_windows
 def test_a_copy_that_a_program_holds_is_not_written_again_and_again(tmp_path, pair, monkeypatch):
     """A film that someone watches from the drive would be copied there every few seconds until they are done."""
-    from stowlock.windows import api, watch
+    from stowlock.windows import api
     a, b, s, _ = pair
     store = BackupSet(str(tmp_path / "d"))
     put_in(a, {"films/film": "1"})

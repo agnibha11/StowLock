@@ -14,7 +14,7 @@ from .. import config, daemon, drives, google, health, jobs, prepare, security, 
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
-from ..opal.drive import SecurityError, password_bytes, sid_bytes  # noqa: E402
+from ..opal.drive import SecurityError, sid_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
 from ..system import WINDOWS  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
@@ -655,25 +655,16 @@ class SecurityPage(Page):
     def recover(self, drive):
         def go(code, new, again):
             code = recovery.parse(code)
-            self.same(new, again)
+            security.check_new(new, again)
             self.ask("recover", drive, recovery_code=code, new_password=new)
         self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
                   "stay.", "Recover", ("Recovery code", "New password", "Repeat the new password"), go)
 
-    @staticmethod
-    def same(new, again):
-        if not new or new != again:
-            raise ValueError("the two new passwords are empty or different")
-        password_bytes(new)  # refuses one that is too long
-
     def set_password(self, drive):
         def go(sid, new, again):
-            self.same(new, again)
+            security.check_new(new, again)
             if sid:
                 sid_bytes(sid)
-            score, tip = security.strength(new)
-            if score < 2:
-                raise ValueError("this password is too easy to guess. " + tip)
             self.show_code(drive, lambda code: self.change("enable", drive, sid=sid, password=new,
                                                            recovery_code=code))
         self.form(f"Set a password for {drive.name}", security.UNTESTED + "\n\nSeagate and LaCie drives have a secure "
@@ -682,7 +673,7 @@ class SecurityPage(Page):
 
     def change_password(self, drive):
         def go(old, new, again):
-            self.same(new, again)
+            security.check_new(new, again)
             self.change("change", drive, password=old, new_password=new)
         self.form(f"Change the password of {drive.name}", security.UNTESTED, "Change",
                   ("Current password", "New password", "Repeat the new password"), go, copy=True)
@@ -728,7 +719,7 @@ class SecurityPage(Page):
     def google_recover(self, drive):
         def go(psid, new, again):
             psid = google.clean_psid(psid)
-            self.same(new, again)
+            security.check_new(new, again)
             self.window.toast("Sign in to Google in your browser")
             background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
                 "That did not work", str(error)) if error else self.ask(

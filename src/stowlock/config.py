@@ -4,7 +4,6 @@ import json
 import os
 import re
 import socket
-import stat
 
 from . import fsops, system
 
@@ -92,6 +91,11 @@ def set_profile(name, email=""):
         data["profile"] = {"name": name, "email": email}
 
 
+def _plain(text):
+    """Text from a drive, as a window, a terminal and a settings file can take it."""
+    return "".join(c if c.isprintable() else "?" for c in str(text)[:200])
+
+
 def _card(mount):
     return os.path.join(mount, "StowLock", "profile.json")
 
@@ -111,12 +115,9 @@ def leave_card(mount):
 def read_card(mount):
     """{"name", "email", "computers"} from a drive, or None."""
     try:
-        if not stat.S_ISREG(os.lstat(_card(mount)).st_mode):
-            return None
-        with open(_card(mount), encoding="utf-8") as file:
-            found = json.loads(file.read(20_000))
-        return {"name": str(found["name"])[:200], "email": str(found["email"])[:200],
-                "computers": [str(c)[:200] for c in found["computers"]][:50]}
+        found = json.loads(fsops.load(_card(mount), 20_000))
+        return {"name": _plain(found["name"]), "email": _plain(found["email"]),
+                "computers": [_plain(c) for c in found["computers"][:50]]}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 

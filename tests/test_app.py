@@ -602,6 +602,49 @@ def test_a_changed_drive_cannot_reach_files_on_the_computer(pc, where):
     assert (private / "diary").read_text() == "precious"
 
 
+def test_an_owner_card_holds_only_text_that_can_be_shown(pc, capsys):
+    """It comes from the drive, and its name is the first thing that a new user sees."""
+    _, plugged = pc
+    path = config._card(plugged[0].mount)
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as file:
+        file.write(r'{"name": "A\ud800\u0000\u001b[2J\n\u202eda", "email": "a\udfff@b.c", "computers": ["x\ny", 5]}')
+    card = config.read_card(plugged[0].mount)
+    for text in (card["name"], card["email"], *card["computers"]):
+        text.encode()  # as a window and a settings file need it
+        assert text.isprintable() and text
+    config.set_profile(card["name"], card["email"])
+    assert config.load()["profile"]["name"] == card["name"]
+
+
+def test_an_error_cannot_control_the_terminal(monkeypatch, capsys):
+    def fail(_):
+        raise drives.DriveError("no drive named \x1b[2J\u202ex\x07")
+    monkeypatch.setattr(cli, "cmd_drives", fail)
+    assert cli.main(["drives"]) == 1
+    assert capsys.readouterr().err == "stowlock: no drive named ?[2J?x?\n"
+
+
+@pytest.mark.parametrize("password, good", [("12345678", False), ("aaaaaaaaaaaaaaaaaaaaaaaa", False), ("password", False),
+                                            ("seven green boats at noon", True), ("correcthorsebatterystaple", True)])
+def test_passwords_are_judged_without_the_extra_package_too(monkeypatch, password, good):
+    monkeypatch.setitem(sys.modules, "zxcvbn", None)
+    assert (security.strength(password)[0] >= 2) == good
+
+
+@pytest.mark.parametrize("weak", ["", "1", "password", "12345678", "aaaaaaaa"])
+def test_every_new_password_must_be_hard_to_guess(pc, monkeypatch, weak):
+    """Also after a forgotten one, and from the terminal."""
+    with pytest.raises((ValueError, security.SecurityError)):
+        security.check_new(weak, weak)
+    with pytest.raises(ValueError, match="different"):
+        security.check_new("correct horse battery", "correct horse batterz")
+    security.check_new("correct horse battery", "correct horse battery")
+    monkeypatch.setattr(cli, "read_password", lambda *_: weak)
+    with pytest.raises((ValueError, security.SecurityError)):
+        cli.new_password()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="only administrators can create such links on Windows")
 def test_the_owner_card_is_not_written_through_a_link(pc):
     home, plugged = pc

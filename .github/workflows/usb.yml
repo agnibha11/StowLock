@@ -15,7 +15,9 @@ jobs:
           - {os: ubuntu-24.04, check: drive-test}  # on Windows it runs with the installer
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: sh tests/usb_setup.sh ${{ matrix.tools }}
       - run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -31,7 +33,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: tests/usb_setup.ps1
       - run: python -X utf8 tests/usb_check.py ${{ matrix.check }}
       - if: failure()
@@ -43,34 +47,40 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: tests/usb_setup.ps1
       - run: |
           python -X utf8 tests/usb_check.py make-travel --folder drive; if ($LASTEXITCODE) { exit 1 }
           tar -czf drive.tar.gz drive
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with: {name: usb-drive-1, path: drive.tar.gz, retention-days: 1}
   travel-ubuntu:
     needs: travel-windows
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with: {name: usb-drive-1}
       - run: sh tests/usb_setup.sh && tar -xzf drive.tar.gz
       - run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           timeout 900 /usr/bin/python3 tests/usb_check.py use-travel --folder drive
           tar -czf drive.tar.gz drive
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with: {name: usb-drive-2, path: drive.tar.gz, retention-days: 1}
   travel-back:
     needs: travel-ubuntu
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with: {name: usb-drive-2}
       - run: tests/usb_setup.ps1
       - run: |

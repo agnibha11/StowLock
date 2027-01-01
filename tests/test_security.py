@@ -549,7 +549,7 @@ def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
     sent, typed = [], iter(["I HAVE A COPY", "", "WRONG", "I HAVE A COPY", "aB3dE6g8", "TAIL"])
     monkeypatch.setattr(recovery, "new", lambda: "AAAAA-AAAAA-AAAAA-AAAAA-ATAIL")
     monkeypatch.setattr(cli, "ask", lambda *_: next(typed).replace("TAIL", "atail"))
-    monkeypatch.setattr(cli, "read_password", lambda text="": next(typed) if "SID" in text else "pw")
+    monkeypatch.setattr(cli, "read_password", lambda text="": next(typed) if "SID" in text else "seven green boats")
     monkeypatch.setattr(security, "request", lambda *a, **k: sent.append(k) or dict(
         supported=True, locking_enabled=True, locked=False, tested=False))
     monkeypatch.setattr(security, "check_device", lambda _: lsblk())

@@ -13,8 +13,10 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2.35.0
         id: msys2
         with:
           msystem: UCRT64
@@ -25,7 +27,7 @@ jobs:
             mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-python-pytest
             mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
             mingw-w64-ucrt-x86_64-pyinstaller
-      - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
+      - run: python -m pip install --quiet --break-system-packages --no-deps --require-hashes -r packaging/windows/requirements.txt
       # The checks run in an ordinary Windows shell, as StowLock does for everyone.
       - name: Tests
         shell: pwsh
@@ -42,7 +44,7 @@ jobs:
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           $env:PYTHONPATH = 'src'; python tests/gui_check.py shots; exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: shots-${{ matrix.os }}
@@ -57,8 +59,10 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2.35.0
         id: msys2
         with:
           msystem: UCRT64
@@ -69,7 +73,7 @@ jobs:
             mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-python-pytest
             mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
             mingw-w64-ucrt-x86_64-pyinstaller
-      - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
+      - run: python -m pip install --quiet --break-system-packages --no-deps --require-hashes -r packaging/windows/requirements.txt
       - name: Build the installer
         run: sh packaging/windows/build.sh
       - name: Libraries next to the installer are not used
@@ -127,7 +131,7 @@ jobs:
           if (Get-Process StowLock -ErrorAction SilentlyContinue) { "it is still running"; $bad = 1 }
           if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).StowLock) { "it still starts with Windows"; $bad = 1 }
           exit $bad
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: installer-${{ matrix.os }}
@@ -135,7 +139,7 @@ jobs:
             dist/*-setup.exe
             shots
       # For trying this version with a real drive
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: matrix.os == 'windows-2025'
         with:
           name: StowLock-and-drive-test
@@ -147,26 +151,32 @@ jobs:
   travel-windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: python tests/travel_check.py windows-first
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with: {name: drive-1, path: travel.tar.gz, retention-days: 1}
   travel-ubuntu:
     needs: travel-windows
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with: {name: drive-1}
       - run: sudo modprobe exfat || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe exfat; }
       - run: sudo TZ=Asia/Kolkata python3 tests/travel_check.py ubuntu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with: {name: drive-2, path: travel.tar.gz, retention-days: 1}
   travel-back:
     needs: travel-ubuntu
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with: {name: drive-2}
       - run: python tests/travel_check.py windows-again

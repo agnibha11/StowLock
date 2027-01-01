@@ -220,6 +220,17 @@ def no_links(root, *paths):
                                          "Nothing was changed")
 
 
+def load(path, room):
+    """Read a file that someone else may have put on a drive. A pipe there would never end, and a link leads away."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ValueError("this is not a file")
+    with os.fdopen(reading(path), "rb") as file:
+        data = file.read(room + 1)
+    if len(data) > room:
+        raise ValueError("this file is far too large")
+    return data
+
+
 def save(path, data):
     """Replace a small file in one step, never through a link, and have it on the drive at once."""
     temp = path + ".new"

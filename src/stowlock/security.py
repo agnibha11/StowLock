@@ -11,7 +11,7 @@ import stat
 import subprocess
 
 from . import config, drives, health, prepare
-from .opal.drive import OpalDrive, SecurityError
+from .opal.drive import OpalDrive, SecurityError, password_bytes
 from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
 from .system import WINDOWS
@@ -237,6 +237,16 @@ def _ask_helper(message):
         raise SecurityError("the security helper failed to start") from None
 
 
+def check_new(password, again):
+    """Refuse a new password that is mistyped, too long or easy to guess, before the drive is touched."""
+    if password != again:
+        raise ValueError("the two new passwords are different")
+    password_bytes(password)
+    score, tip = strength(password)
+    if score < 2:
+        raise ValueError("this password is too easy to guess. " + tip)
+
+
 def strength(password):
     """Score 0-4 and a tip. Uses zxcvbn when installed, as Toolkit does."""
     if not password:
@@ -245,7 +255,8 @@ def strength(password):
         from zxcvbn import zxcvbn
     except ImportError:
         kinds = sum(bool(re.search(k, password)) for k in ("[a-z]", "[A-Z]", "[0-9]", "[^a-zA-Z0-9]"))
-        score = min(4, max(0, len(set(password)) // 4 + (kinds > 2) - (len(password) < 8)))
+        score = min(4, max(0, len(set(password)) // 4 + (kinds > 2) - (len(password) < 8)
+                           - (kinds < 2 and len(password) < 16)))
         return score, "" if score > 2 else "Use a longer password, such as several unrelated words"
     found = zxcvbn(password[:72])
     tips = [found["feedback"]["warning"], *found["feedback"]["suggestions"]]

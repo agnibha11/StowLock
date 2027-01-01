@@ -36,10 +36,10 @@ def progress(number, total, name):
         sys.stderr.flush()
 
 
-def show(text):
+def show(text, **where):
     """Print text that may hold names from a drive. Those could carry codes that control the terminal."""
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "?", str(text))
-    print(text.encode(errors="backslashreplace").decode())
+    print(text.encode(errors="backslashreplace").decode(), **where)
 
 
 def report(result, what="Done"):
@@ -77,11 +77,11 @@ def read_password(prompt="Drive password: "):
 
 def new_password():
     password = read_password("New drive password: ")
+    security.check_new(password, password)
     score, tip = security.strength(password)
     print("Strength: " + ("very weak", "weak", "fair", "good", "strong")[score]
           + (f". {tip}" if tip else ""))
-    if read_password("Repeat the password: ") != password:
-        raise SecurityError("the two passwords are different")
+    security.check_new(password, read_password("Repeat the password: "))
     return password
 
 
@@ -143,7 +143,7 @@ def cmd_setup(args):
             daemon.service_switch(True)
             print("The background service is on.")
         except jobs.JobError as error:
-            print(f"{error}\nYou can still run jobs with 'stowlock run'.")
+            show(f"{error}\nYou can still run jobs with 'stowlock run'.")
     print("\nDrive password: see 'stowlock security status'. All done.")
     return 0
 
@@ -560,7 +560,7 @@ def main(argv=None):
     try:
         return args.run(args) or 0
     except ERRORS as error:
-        print(f"stowlock: {error}".encode(errors="backslashreplace").decode(), file=sys.stderr)
+        show(f"stowlock: {error}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nStopped.", file=sys.stderr)

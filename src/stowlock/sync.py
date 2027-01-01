@@ -11,7 +11,7 @@ import stat
 from datetime import datetime
 
 from . import fsops, system
-from .backup import next_stamp
+from .backup import is_stamp, next_stamp
 from .fsops import Entry, FileProblem, Result
 
 MARKER = fsops.PREFIX + "job"
@@ -62,11 +62,11 @@ def load_baseline(path):
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as file:
             raw = json.load(file)
+        return {rel: (Entry(*a), Entry(*b)) for rel, (a, b) in raw.items()}
     except FileNotFoundError:
         return {}
-    except ValueError:
+    except (ValueError, TypeError, AttributeError, RecursionError):
         return {}  # damaged: fall back to a merge that deletes nothing
-    return {rel: (Entry(*a), Entry(*b)) for rel, (a, b) in raw.items()}
 
 
 def save_baseline(path, base):
@@ -172,7 +172,7 @@ class Syncer:
             if needed > shutil.disk_usage(self.roots[side]).free:
                 raise OSError(f"not enough space on the {self.SIDES[side]}")
 
-        existing = os.listdir(self.archive) if os.path.isdir(self.archive) else []
+        existing = list(filter(is_stamp, os.listdir(self.archive))) if os.path.isdir(self.archive) else []
         aside = self.base, f"{self.place}/{next_stamp(existing, now)}"
         total, number = len(deletes) + len(copies) + len(clashes), 0
         new = [fsops.Copy(rel, self._path(0, rel), now_[0], None, self._mode(0, None))

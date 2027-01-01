@@ -6,7 +6,9 @@ jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends udisks2 exfatprogs
       - name: Make a virtual disk ready for files
         run: |
@@ -22,7 +24,9 @@ jobs:
         ubuntu: ["20.04", "22.04", "24.04", "26.04", "26.10"]
     container: ubuntu:${{ matrix.ubuntu }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - run: apt-get update && apt-get install -y --no-install-recommends python3-pytest python3-cryptography util-linux
       - run: useradd -m tester && chown -R tester . && su tester -c "python3 -m pytest -q"
       - run: sh packaging/build-deb.sh && apt-get install -y --no-install-recommends ./dist/*.deb && stowlock --version
@@ -34,7 +38,9 @@ jobs:
   update:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       - name: Update the first release with jobs and backups
         run: |
           curl -fsSLO https://github.com/agnibha11/StowLock/releases/download/v0.6.0/stowlock_0.6.0_all.deb
