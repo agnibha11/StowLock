@@ -256,6 +256,8 @@ def test_drive_listing_hides_system_and_internal_disks():
     found = drives.parse([lsblk(children=[part])])
     assert found[0].name == "Seagate One Touch HDD"
     assert (found[0].volumes[0].label, found[0].volumes[0].free) == ("Photos", 5)
+    hidden = {**part, "path": "/dev/sda2", "label": "EFI", "parttype": drives.EFI_SYSTEM.upper()}
+    assert [v.label for v in drives.parse([lsblk(children=[hidden, part])])[0].volumes] == ["Photos"]
     assert drives.parse([lsblk(tran="nvme", hotplug=False)]) == []
     for mount in ("/", "/boot/efi", "[SWAP]"):
         assert drives.parse([lsblk(children=[{**part, "mountpoints": [mount]}])]) == []

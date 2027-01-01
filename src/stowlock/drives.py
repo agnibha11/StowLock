@@ -6,7 +6,8 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 
-COLUMNS = "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,VENDOR,MODEL,SERIAL,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS,FSAVAIL"
+COLUMNS = "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,VENDOR,MODEL,SERIAL,SIZE,FSTYPE,LABEL,UUID,PARTTYPE,MOUNTPOINTS,FSAVAIL"
+EFI_SYSTEM = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"  # hidden start-up partition on many ready-made drives
 
 
 class DriveError(Exception):
@@ -78,6 +79,8 @@ def parse(devices, allow_loop=False):
                       device["size"] or 0, usb)
         for part in _walk(device):
             if not part.get("fstype") or part["fstype"] in ("swap", "squashfs", "crypto_LUKS"):
+                continue
+            if (part.get("parttype") or "").lower() == EFI_SYSTEM:
                 continue
             mounts = _mounts(part)
             free = part.get("fsavail")
