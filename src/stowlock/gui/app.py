@@ -8,9 +8,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from .. import __version__, config, daemon, drives, jobs, security, sync  # noqa: E402
+from .. import config, daemon, drives, jobs, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -483,7 +483,8 @@ class SetupPage(Page):
         super().__init__(window, "Welcome to StowLock")
 
     def build(self):
-        old = config.load()["profile"] or {"name": GLib.get_real_name(), "email": ""}
+        known = GLib.get_real_name()
+        old = config.load()["profile"] or {"name": "" if known == "Unknown" else known, "email": ""}
         group = self.group("About you", "Kept on this computer only. There is no account to sign in to.")
         self.name = EntryRow(title="Name", text=old["name"])
         self.email = EntryRow(title="Email (optional)", text=old["email"])
@@ -671,8 +672,7 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
-        self.set_version(__version__)
+        super().__init__(application_id=APP_ID)
 
     def do_activate(self):
         (self.get_active_window() or Window(self)).present()
