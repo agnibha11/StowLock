@@ -14,7 +14,7 @@ from ctypes import wintypes as w
 exe, shots = os.environ["STOWLOCK_EXE"], os.path.abspath(sys.argv[1])
 home = tempfile.mkdtemp(prefix="stowlock-program-")
 env = {**os.environ, "XDG_CONFIG_HOME": home, "XDG_STATE_HOME": home}
-for name in ("PYTHONPATH", "PYTHONHOME", "GI_TYPELIB_PATH", "XDG_DATA_DIRS"):
+for name in ("PYTHONPATH", "PYTHONHOME", "GI_TYPELIB_PATH", "XDG_DATA_DIRS", "MSYSTEM"):
     env.pop(name, None)
 env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")  # nothing from the build tools
 os.makedirs(shots, exist_ok=True)
@@ -62,7 +62,9 @@ picture("program-start")
 time.sleep(2.5)
 picture("program")
 assert window.poll() is None
-assert subprocess.run([exe], env=env, cwd=home, timeout=40).returncode == 0  # the open window is used instead
+for more in ({}, {"MSYSTEM": "MINGW64"}):  # the second time as from Git Bash
+    assert subprocess.run([exe], env={**env, **more}, cwd=home, timeout=40).returncode == 0
+    # the window that is open is used instead
 assert window.poll() is None and len(windows(window.pid)) == 1
 
 bar = subprocess.Popen([exe, "--progress", "My files", "One"], env=env, cwd=home, stdin=subprocess.PIPE)

@@ -41,7 +41,7 @@ def long(path):
     """Windows needs a special spelling for paths of more than 260 letters."""
     if not WINDOWS or path.startswith("\\\\?\\"):
         return path
-    path = os.path.abspath(path).replace("/", "\\")
+    path = os.path.abspath(path)
     return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
 
 

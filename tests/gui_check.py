@@ -68,7 +68,8 @@ def walk(widget):
 
 
 def press(label, root=None):
-    for widget in walk(root or app.get_active_window().pages[-1]):
+    root = root or app.get_active_window().pages[-1]
+    for widget in walk(getattr(root, "body", root)):  # not the rows that are just fading out
         if isinstance(widget, Gtk.Button) and widget.get_label() == label:
             widget.emit("clicked")
             return
@@ -145,18 +146,18 @@ def script():
     shoot("3-home")
     style = gui.Adw.StyleManager.get_default()
     for choice, name in ((2, "dark"), (1, "light"), (2, "dark"), (0, "system")):
-        theme, = (w for w in walk(window.home) if isinstance(w, gui.Adw.ComboRow) and w.get_title() == "Theme")
+        theme, = (w for w in walk(window.home.body) if isinstance(w, gui.Adw.ComboRow) and w.get_title() == "Theme")
         theme.set_selected(choice)
         yield 500
         assert config.load()["theme"] == name
         assert name == "system" or style.get_dark() == (name == "dark"), name
         shoot("3-" + name)
     for paused, tip in ((True, "Pause My backup"), (False, "Resume My backup")):
-        next(w for w in walk(window.home) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
+        next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
         yield 900
         assert bool(jobs.get("My backup").get("paused")) is paused
     for name in ("My backup", "Mirror"):
-        next(w for w in walk(window.home) if isinstance(w, Gtk.Button)
+        next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button)
              and w.get_tooltip_text() == f"Edit {name}").emit("clicked")
         yield 400
         page = window.pages[-1]

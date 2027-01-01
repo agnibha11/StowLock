@@ -15,6 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
           update: true
@@ -25,17 +26,29 @@ jobs:
             mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
             mingw-w64-ucrt-x86_64-pyinstaller
       - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
-      # Without MSYSTEM, Python writes paths as it does for everyone outside the build tools.
+      # The checks run in an ordinary Windows shell, as StowLock does for everyone.
       - name: Tests
+        shell: pwsh
         run: |
-          bad=0
-          for part in windows files security google app; do env -u MSYSTEM python -m pytest -q -rs --tb=short tests/test_$part.py || bad=1; done
+          $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
+          $bad = 0
+          foreach ($part in 'windows', 'files', 'security', 'google', 'app') {
+            python -m pytest -q -rs --tb=short "tests/test_$part.py"; if ($LASTEXITCODE) { $bad = 1 }
+          }
           exit $bad
       - name: Window check
-        run: env -u MSYSTEM PYTHONPATH=src python tests/gui_check.py shots
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
+          $env:PYTHONPATH = 'src'; python tests/gui_check.py shots; exit $LASTEXITCODE
       - name: Build the installer
+        id: build
+        if: success() || failure()
         run: sh packaging/windows/build.sh
       - name: Install it
+        id: install
+        if: steps.build.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           $setup = (Get-Item dist\StowLock-*-setup.exe).FullName
@@ -44,11 +57,15 @@ jobs:
           Get-Item "$env:ProgramFiles\StowLock\StowLock.exe" | Select-Object -ExpandProperty VersionInfo | Format-List
           Get-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StowLock.lnk"
       - name: Test the installed program
+        if: steps.install.outcome == 'success' && !cancelled()
+        shell: pwsh
         run: |
-          export STOWLOCK_EXE="$(cygpath -w "$PROGRAMFILES")\\StowLock\\StowLock.exe"
-          env -u MSYSTEM python -m pytest -q tests/test_windows.py -k "helper or background"
-          env -u MSYSTEM PYTHONPATH=src python tests/program_check.py shots
+          $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
+          $env:STOWLOCK_EXE = "$env:ProgramFiles\StowLock\StowLock.exe"
+          python -m pytest -q --tb=short tests/test_windows.py -k "helper or background"; $bad = $LASTEXITCODE
+          python tests/program_check.py shots; exit ($bad + $LASTEXITCODE)
       - name: Remove it
+        if: steps.install.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait
@@ -61,3 +78,30 @@ jobs:
           path: |
             dist/*-setup.exe
             shots
+  # One drive that is set up on Windows, used on Ubuntu, and goes back to Windows.
+  travel-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: python tests/travel_check.py windows-first
+      - uses: actions/upload-artifact@v4
+        with: {name: drive-1, path: travel.tar.gz, retention-days: 1}
+  travel-ubuntu:
+    needs: travel-windows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: drive-1}
+      - run: sudo modprobe exfat || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe exfat; }
+      - run: sudo TZ=Asia/Kolkata python3 tests/travel_check.py ubuntu
+      - uses: actions/upload-artifact@v4
+        with: {name: drive-2, path: travel.tar.gz, retention-days: 1}
+  travel-back:
+    needs: travel-ubuntu
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: drive-2}
+      - run: python tests/travel_check.py windows-again
