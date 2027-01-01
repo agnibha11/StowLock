@@ -840,7 +840,7 @@ def has_name(root, rel):
 
 
 def _move(root, old, new):
-    """respell() where a.txt and A.txt are two names. Returns [(from, to)], as a whole folder can move at once."""
+    """respell() where a.txt and A.txt are two names."""
     here, there, moved = "", "", []
     for before, after in zip(old.split("/"), new.split("/")):
         here, there = here + before, there + after
@@ -860,10 +860,10 @@ def _move(root, old, new):
 
 
 def respell(root, old, new, case_blind=True):
-    """Change only the upper and lower case of a path below root."""
+    """Change only the upper and lower case of a path below root. Returns [(from, to)]: folders move as a whole."""
     if not WINDOWS and not case_blind:
         return _move(root, old, new)
-    done, direct = "", False
+    done, direct, moved = "", False, []
     if WINDOWS:
         from .windows import api
         direct = api.file_system(root) in ("NTFS", "ReFS")
@@ -880,8 +880,9 @@ def respell(root, old, new, case_blind=True):
                 except OSError:
                     patient(os.rename, between, now)
                     raise
+            moved.append((done + before, done + after))
         done += after + "/"
-    return [(old, new)]
+    return moved
 
 
 def case_clashes(names):

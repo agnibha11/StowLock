@@ -1434,6 +1434,56 @@ def test_case_changed_on_an_exfat_drive_reaches_ubuntu(pair, blind_drive):
 
 
 @ubuntu
+@pytest.mark.parametrize("side", ("computer", "drive"))
+def test_a_folder_and_one_in_it_get_new_names_at_once(pair, blind_drive, side):
+    a, b, s, archive = pair
+    put_in(a, {**{f"Photos/Old/Sub/{n}.jpg": str(n) for n in range(30)}, "Photos/Old/b": "b", "Photos/a": "a", "other": "1"})
+    s.run()
+    one = a if side == "computer" else b
+    for old, new in (("Photos", "photos"), ("photos/Old", "photos/old"), ("photos/old/Sub", "photos/old/SUB"),
+                     ("photos/old/SUB/7.jpg", "photos/old/SUB/7.JPG")):
+        os.rename(one / old, one / new)
+    wanted = every_file(one)
+    result = s.run()
+    assert not result.problems and not result.changed
+    assert every_file(a) == every_file(b) == wanted and len(wanted) == 33 and not archive.exists()
+    assert not s.run().changed
+
+
+@ubuntu
+def test_a_folder_in_use_keeps_its_old_name_and_its_files_until_the_next_run(pair, blind_drive, monkeypatch):
+    a, b, s, archive = pair
+    put_in(a, {**{f"Photos/Old/{n}.jpg": str(n) for n in range(30)}, "Photos/y.jpg": "y", "other": "1"})
+    s.run()
+    os.rename(a / "Photos", a / "photos")
+    put_in(a, {"photos/new.jpg": "new", "photos/y.jpg": "edited", "other": "2"})
+    (a / "photos/Old/3.jpg").unlink()
+    here, there, usual, tries = every_file(a), every_file(b), os.rename, []
+
+    def rename(old, new):
+        if "hotos" in os.path.basename(old):
+            tries.append(old)
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        usual(old, new)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", rename)
+        for _ in range(2):
+            result = s.run()
+            (place, why), = result.problems
+            assert place == str(b / "Photos") and why and len(tries) == 1, "once, not for every file in it"
+            assert every_file(a) == here and every_file(b) == {**there, "other": "2"}
+            tries.clear()
+    assert [p.name for p in archive.rglob("*") if p.is_file()] == ["other"]
+    names = []
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", lambda old, new: (names.append(os.path.basename(new)), usual(old, new)))
+        assert not s.run().problems
+    assert [n for n in names if "hotos" in n] == ["photos (renaming)", "photos"], "once for the whole folder"
+    assert every_file(a) == every_file(b) == here and not s.run().changed
+    assert sorted(p.name for p in archive.rglob("*") if p.is_file()) == ["3.jpg", "other", "y.jpg"]
+
+
+@ubuntu
 def test_case_changed_on_ubuntu_reaches_an_exfat_drive(pair, blind_drive):
     a, b, s, archive = pair
     put_in(a, {"letter.txt": "1", "Photos/y.jpg": "2"})
@@ -1529,7 +1579,7 @@ def test_a_name_survives_when_its_case_cannot_be_changed(pair, exfat, monkeypatc
     monkeypatch.setattr(system, "patient", lambda action, *args: action(*args))
     monkeypatch.setattr(fsops, "patient", lambda action, *args: action(*args))
     monkeypatch.setattr(os, "rename", rename)
-    s.run()
+    assert len(s.run().problems) == 1
     assert every_file(b) == {"Photos/x.jpg": "1"} and every_file(a) == {"photos/x.jpg": "1"}
     assert not s.run().problems
     assert every_file(a) == every_file(b) == {"photos/x.jpg": "1"}

@@ -99,6 +99,12 @@ def conflict_name(rel, side, taken):
     return name
 
 
+def _in(places, rel):
+    """Whether a file is one of these files or in one of these folders, apart from upper and lower case."""
+    rel = fsops.fold(rel)
+    return any(rel == place or rel.startswith(place + "/") for place in places)
+
+
 class Syncer:
     SIDES = ("computer", "drive")
 
@@ -138,11 +144,10 @@ class Syncer:
 
         can = [fsops.traits(root) for root in self.roots]
         self.modes = [t.modes for t in can]
-        if system.WINDOWS or any(t.case_blind for t in can):
-            self._follow_case(scans, base, can)
+        waiting = self._follow_case(scans, base, can, result) if system.WINDOWS or any(t.case_blind for t in can) else ()
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
-                                          or fsops.excluded(n, self.patterns))}
+                                          or fsops.excluded(n, self.patterns) or waiting and _in(waiting, n))}
         for side in (0, 1):
             if can[side].case_blind:
                 # Only an addition on the other side can clash here.
@@ -238,11 +243,14 @@ class Syncer:
         """Called before the memory of a file that was just changed on the drive is updated."""
         self.before.setdefault(rel, base.get(rel))
 
-    def _follow_case(self, scans, base, can):
+    def _follow_case(self, scans, base, can, result):
         """After a.txt became A.txt on one side, rename it on the other one too.
 
         A case-blind drive has the new name already, so it could neither copy the one nor delete the other.
+        Returns the files and folders that are in use there. They wait for the next run as they are: otherwise
+        a whole folder would go into the archive and be copied again, just for its name.
         """
+        waiting = []
         for side in (0, 1):
             here, there = scans[side].files, scans[1 - side].files
             single = {}
@@ -253,16 +261,29 @@ class Syncer:
                 old = single.get(fsops.fold(rel), ())
                 if len(old) != 1 or old[0] not in there or rel in there or rel in base and old[0] not in base:
                     continue  # a new file, or it was renamed on the other side, or came along with its folder
+                if _in(waiting, rel):
+                    continue
                 try:
                     moved = fsops.respell(self.roots[1 - side], old[0], rel, can[1 - side].case_blind)
                 except OSError as error:
                     fsops.stop_if_fatal(error, self.roots[1])
-                    continue  # in use; it is reported below
+                    if can[1 - side].case_blind:
+                        parts = old[0].split("/")
+                        other = next(n for n, (one, two) in enumerate(zip(parts, rel.split("/"))) if one != two)
+                        place = "/".join(parts[:other + 1])
+                        waiting.append(fsops.fold(place))
+                        result.problems.append([system.short(self._path(1 - side, place)), fsops.explain(error)])
+                    continue
                 for start, new in moved:
                     for names in (there, base):
                         for name in [n for n in names if n == start or n.startswith(start + "/")]:
-                            names.setdefault(new + name[len(start):], names[name])
+                            now = new + name[len(start):]
+                            names.setdefault(now, names[name])
                             del names[name]
+                            if names is there:  # another part of its name may still have to change
+                                same = single.get(fsops.fold(now), [])
+                                same[:] = [now if n == name else n for n in same]
+        return waiting
 
     def _path(self, side, rel):
         return fsops.at(self.roots[side], rel)
