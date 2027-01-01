@@ -30,6 +30,7 @@ DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
 IN_USE = (32, 33)
 UNPLUGGED = "the drive was unplugged"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
+NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
@@ -139,6 +140,8 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
                     if excluded(rel, patterns):
                         continue
                     try:
+                        if WINDOWS and NOT_ON_WINDOWS.search(item.name):
+                            raise FileProblem("Windows does not allow this name")
                         if WINDOWS and item.is_junction():
                             continue  # leads to a folder that is stored somewhere else
                         if item.is_dir(follow_symlinks=False):

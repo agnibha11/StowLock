@@ -290,7 +290,7 @@ class BackupSet:
                   if not only or any(rel == p or rel.startswith(p + "/") for p in only)}
         if only and not chosen:
             raise ValueError("nothing in that version matches: " + ", ".join(only))
-        result = Result()
+        result, checked = Result(), set()
         for number, (rel, (kept, size, _, link, _, mode)) in enumerate(sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
@@ -313,6 +313,9 @@ class BackupSet:
                     self._restore_link(link, root, place, result)
                     continue
                 stored = self.locate(kept, run)
+                if (folder := os.path.dirname(stored)) not in checked:
+                    fsops.no_links(self.root, folder)
+                    checked.add(folder)
                 found = fsops.entry(stored)
                 if found is None or (found.link, found.size) != (link, size):
                     raise FileProblem("the stored copy is missing or damaged")

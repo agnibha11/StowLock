@@ -229,6 +229,62 @@ def test_a_folder_that_leads_away_is_refused(tmp_path):
         fsops.make_parent(str(tmp_path / "drive"), "a/b/c")
 
 
+def test_restore_reads_nothing_through_a_link_on_the_drive(tmp_path):
+    """Otherwise private files of this computer could end up among the restored ones, and on the drive later."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "drive" / "d"))
+    (tmp_path / "drive").mkdir()
+    write(src, "a/f", "my letter")
+    write(src, "b/f", "not led away")
+    write(tmp_path, "private/f", "my secret")
+    store.run([str(src)])
+    lead_away(tmp_path / "drive/d/current/s/a", tmp_path / "private")
+    _, result = store.restore(target=str(tmp_path / "out"))
+    assert tree(tmp_path / "out") == {"s/b/f": "not led away"}
+    (name, why), = result.problems
+    assert name == "s/a/f" and "is a link" in why
+
+
+@pytest.mark.skipif(os.name != "nt", reason="other systems can use these names")
+@pytest.mark.parametrize("name", ["a:b", "a:b:$DATA", "..\\..\\up", "in\\side", "what?", "star*", "tab\t"])
+def test_names_that_windows_cannot_open_are_reported(pair, monkeypatch, name):
+    """Ubuntu can write such names to a drive. After a colon, Windows would even hide the content in another file."""
+    a, b, s, _ = pair
+    write(b, "odd", "x")
+    write(b, "fine", "y")
+    real = os.scandir
+
+    class Item:
+        def __init__(self, item):
+            self.item, self.name = item, name if item.name == "odd" else item.name
+            self.path = os.path.join(os.path.dirname(item.path), self.name)
+
+        def __getattr__(self, what):
+            return getattr(self.item, what)
+
+    class Listing:
+        def __init__(self, path):
+            self.items = real(path)
+            self.close = self.items.close
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return Item(next(self.items))
+    monkeypatch.setattr(os, "scandir", Listing)
+    result = s.run()
+    monkeypatch.undo()
+    (path, why), = result.problems
+    assert path.endswith(name) and why == "Windows does not allow this name"
+    assert tree(a) == {"fine": "y"} and result.copied == 1
+
+
 def test_original_folders_are_only_those_in_the_settings(tmp_path):
     """Otherwise a changed list on the drive could put a program where it starts by itself."""
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
