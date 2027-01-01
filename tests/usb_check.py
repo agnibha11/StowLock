@@ -5,7 +5,7 @@ disk and file system drivers, drive letters or udisks, and permission step are a
 
     python tests/usb_check.py PART [--bridge scsi|ata] [--locked denied|unreadable|aborted]
 
-Parts: life, cable, backup, other-tools (Ubuntu), make-travel and use-travel (one drive, both systems).
+Parts: life, cable, backup, drive-test, other-tools (Ubuntu), make-travel and use-travel (one drive, both systems).
 Meant for a test machine: it needs administrator rights, and on Ubuntu the installed package.
 """
 import argparse
@@ -218,8 +218,9 @@ def refused(text, action, **extra):
 class Talk:
     """Someone at the terminal: answers the program's questions as they come."""
 
-    def __init__(self, *args):
-        self.run = subprocess.Popen(["stowlock", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, *args, program=("stowlock",)):
+        env = {k: v for k, v in os.environ.items() if k != "MSYSTEM"}  # only build tools set it
+        self.run = subprocess.Popen([*program, *args], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, encoding="utf-8")
         self.seen = ""
 
@@ -522,6 +523,29 @@ def other_tools():
     print("   ", said.strip()[-200:])
 
 
+def drive_test():
+    """drive_check.py, as a person runs it with a real drive. DRIVE_CHECK is the packed program."""
+    packed = os.environ.get("DRIVE_CHECK")
+    talk = Talk("--quick", program=[packed] if packed else [sys.executable, "-u", os.path.join(HERE, "drive_check.py")])
+    try:
+        talk.answer("Type yes to start: ", "yes")
+        talk.wait("plug it in again. <<<")
+        disconnect()
+        connect()
+        volume()
+        if packed:
+            talk.answer("yes or no: ", "yes")
+        talk.seen += talk.run.stdout.read()
+    finally:
+        talk.run.kill()
+        print(talk.seen.replace("\r", ""))
+    check("the drive test passed", "\nPASSED: " in talk.seen.replace("\r", ""))
+    plug.unplug()
+    until("the system to let go of it", lambda: not mine())
+    connect()
+    check("the older files on the drive are unharmed", same_files())
+
+
 def make_travel():
     """First stop: set a password, and write files."""
     ask("enable", sid=SID, password=PASSWORD)
@@ -577,7 +601,7 @@ if __name__ == "__main__":
             connect()
         else:
             write(os.path.join(prepare().mount, "Files"), FILES)
-        {"life": life, "cable": cable, "backup": backup, "other-tools": other_tools, "make-travel": make_travel,
+        {"life": life, "cable": cable, "backup": backup, "other-tools": other_tools, "make-travel": make_travel, "drive-test": drive_test,
          "use-travel": use_travel}[OPTIONS.part]()
         if plug.error:
             raise plug.error

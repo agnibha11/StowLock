@@ -1,0 +1,58 @@
+StowLock on Windows: a test with your real drive
+================================================
+
+It takes about 30 minutes. Extract the whole ZIP file first, for example to your desktop.
+
+
+Before you start
+----------------
+
+* Quit Seagate Toolkit if it is installed: right-click its symbol near the clock and choose Quit.
+* Do not set a password on the drive yet.
+* Never choose "Start" under "Coming from Seagate Toolkit?". It erases the drive.
+* Everything in the drive's StowLock folder will be deleted after the test. Use only copies there.
+
+
+1. Install StowLock
+-------------------
+
+Open StowLock-...-setup.exe. Windows says that it does not know the publisher, because the file has no
+paid signature: choose "More info", then "Run anyway". At the end, untick "Open StowLock".
+
+
+2. Run the drive test
+---------------------
+
+Plug the drive in. Open the folder "StowLock drive test" and start "StowLock drive test.exe" in it
+("More info" and "Run anyway" again). Type yes when it asks.
+
+After a few minutes it ejects the drive and asks you to unplug the cable and plug it in again. A progress
+window should then appear by itself. Wait for the line that starts with PASSED or NOT ALL PASSED.
+
+
+3. Try the window yourself
+--------------------------
+
+Make a new folder on the desktop with copies of a few photos and documents. Plug the drive in again and open
+StowLock from the Start menu.
+
+[ ] Set it up. It greets you as "Test", from the drive test: type your own name. Under "Folders to back up",
+    remove the folders it suggests and add only your new one. Turn on the Mirror folder too, and leave
+    "When" as it is.
+[ ] The backup runs, and the progress window is easy to read.
+[ ] Restore: get one file back into another folder, and open it.
+[ ] Put a file into the Mirror folder in your user folder. It appears on the drive under StowLock.
+[ ] Health: does it show a report? Windows asks for permission first.
+[ ] Security, Check: it only reads from the drive. What does it say?
+[ ] Change a file in your test folder. Eject the drive in StowLock, unplug it, and plug it in again.
+    The backup runs by itself.
+[ ] Eject the drive and unplug it.
+
+Write down, or take a picture of, anything that looks wrong or feels slow.
+
+
+4. Go back to Ubuntu
+--------------------
+
+Choose Restart, not Shut down. Leave the StowLock folder on the drive: it holds the log of the test, and the
+next step opens the Windows backup on Ubuntu. Plug the drive in there.

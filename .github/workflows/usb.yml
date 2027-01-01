@@ -12,6 +12,7 @@ jobs:
         check: [life, life --bridge ata --locked aborted, cable, backup --locked unreadable]
         include:
           - {os: ubuntu-26.04, check: other-tools, tools: sedutil}  # only there is it a package
+          - {os: ubuntu-24.04, check: drive-test}  # on Windows it runs with the installer
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

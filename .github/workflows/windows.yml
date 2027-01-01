@@ -91,6 +91,17 @@ jobs:
           $env:STOWLOCK_EXE = "$env:ProgramFiles\StowLock\StowLock.exe"
           python -m pytest -q --tb=short tests/test_windows.py -s -k "helper or background or planted"; $bad = $LASTEXITCODE
           python tests/program_check.py shots; exit ($bad + $LASTEXITCODE)
+      - name: Pack the drive test
+        run: >-
+          python -m PyInstaller --noconfirm --log-level WARN --console --name "StowLock drive test"
+          --icon data/icons/stowlock.ico --paths src --exclude-module gi --distpath dist tests/drive_check.py &&
+          cp tests/drive_check.txt "dist/Start here.txt"
+      - name: The drive test and the installed program, on a simulated drive
+        shell: pwsh
+        run: |
+          tests/usb_setup.ps1
+          $env:DRIVE_CHECK = (Get-Item 'dist\StowLock drive test\StowLock drive test.exe').FullName
+          python -X utf8 tests/usb_check.py drive-test; exit $LASTEXITCODE
       - name: Update it while it runs in the background
         shell: pwsh
         run: |
@@ -119,6 +130,15 @@ jobs:
           path: |
             dist/*-setup.exe
             shots
+      # For trying this version with a real drive
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-2025'
+        with:
+          name: StowLock-and-drive-test
+          path: |
+            dist/*-setup.exe
+            dist/StowLock drive test
+            dist/Start here.txt
   # One drive that is set up on Windows, used on Ubuntu, and goes back to Windows.
   travel-windows:
     runs-on: windows-2022
