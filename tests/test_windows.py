@@ -44,7 +44,7 @@ def notice(*names):
 
 
 def test_own_temporary_files_are_not_changes():
-    assert list(watch.names(notice("a\\b.txt", "é.txt"))) == ["a\\b.txt", "é.txt"]
+    assert list(watch.names(notice("a\\b.txt", "é.txt"))) == [(1, "a\\b.txt"), (1, "é.txt")]
     assert watch.matters(notice("x\\.stowlock-tmp-1", "real.txt"))
     assert not watch.matters(notice(".stowlock-probe-1", "x\\.stowlock-tmp-2"))
     assert watch.matters(b"")  # too many changes to list

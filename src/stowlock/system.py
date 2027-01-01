@@ -55,7 +55,13 @@ def set_date(path, changed):
         os.utime(path, ns=(changed, changed))
         return
     from .windows import api
-    api.set_date(path, changed)
+    try:
+        api.set_date(path, changed)
+    except OSError as error:
+        if error.winerror != 87:
+            raise
+        # FAT and exFAT know the years 1980 to 2107. Files out of a ZIP are often dated 1970.
+        api.set_date(path, min(max(changed, 315_619_200 * 10**9), 4_354_732_800 * 10**9))
 
 
 def long(path):

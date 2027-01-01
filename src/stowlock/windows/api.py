@@ -40,6 +40,7 @@ if os.name == "nt":
         "FindFirstVolumeW": (HANDLE, w.LPWSTR, LONG),
         "FindNextVolumeW": (w.BOOL, HANDLE, w.LPWSTR, LONG),
         "FindVolumeClose": (w.BOOL, HANDLE),
+        "GetVolumePathNameW": (w.BOOL, TEXT, w.LPWSTR, LONG),
         "GetVolumePathNamesForVolumeNameW": (w.BOOL, TEXT, POINTER, LONG, POINTER),
         "GetVolumeInformationW": (w.BOOL, TEXT, w.LPWSTR, LONG, POINTER, POINTER, POINTER, w.LPWSTR, LONG),
         "GetDiskFreeSpaceExW": (w.BOOL, TEXT, POINTER, POINTER, POINTER),
@@ -84,6 +85,15 @@ if os.name == "nt":
     ntdll = _library("ntdll", {"NtFlushBuffersFileEx": (w.LONG, HANDLE, LONG, POINTER, LONG, POINTER)})
     # Without this, Windows itself shows a message about every empty card reader.
     kernel32.SetErrorMode(0x8001)
+
+
+def file_system(path):
+    """The kind of drive that a path is on, such as NTFS, exFAT or FAT32. "" when Windows does not tell."""
+    root, kind = ctypes.create_unicode_buffer(32768), ctypes.create_unicode_buffer(261)
+    if not kernel32.GetVolumePathNameW(path, root, len(root)) or \
+            not kernel32.GetVolumeInformationW(root.value, None, 0, None, None, None, kind, 261):
+        return ""
+    return kind.value
 
 
 def set_date(path, changed):

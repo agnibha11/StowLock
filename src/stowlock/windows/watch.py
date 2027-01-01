@@ -4,14 +4,17 @@ An open folder would stop "Safely remove hardware", so each watcher also asks Wi
 to be told when a drive is about to go, and lets go of it at that moment.
 """
 import ctypes
+import os
 import struct
 import threading
 from ctypes import wintypes as w
 
+from .. import system
 from . import api
 
 ROOM = 65536
 CHANGES = 0x1 | 0x2 | 0x8 | 0x10  # names of files, names of folders, size, last write
+MODIFIED = 3
 LEAVING = 2                       # the drive is about to be removed
 CUSTOM = 6                        # or its volume is about to be locked or dismounted:
 VOLUME_EVENTS = ("50708874-c9af-11d1-8fef-00a0c9a06d32", "d16a55e8-1059-11d2-8ffd-00a0c9a06d32")
@@ -27,19 +30,24 @@ _Callback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
 
 
 def names(data):
-    """File names in a block of FILE_NOTIFY_INFORMATION."""
+    """What happened and the file's name, for each in a block of FILE_NOTIFY_INFORMATION."""
     at = 0
     while len(data) >= at + 12:
-        step, _, size = struct.unpack_from("<III", data, at)
-        yield data[at + 12:at + 12 + size].decode("utf-16-le", "replace")
+        step, what, size = struct.unpack_from("<III", data, at)
+        yield what, data[at + 12:at + 12 + size].decode("utf-16-le", "replace")
         if not step:
             return
         at += step
 
 
-def matters(data):
-    """Whether a block tells of anything but StowLock's own temporary files."""
-    return not data or any(not n.rsplit("\\", 1)[-1].startswith(".stowlock-") for n in names(data))
+def matters(data, root=""):
+    """Whether a block tells of anything but StowLock's own temporary files.
+
+    Those also change the date of their folder. Anything else that changes in a folder is told by itself.
+    """
+    return not data or any(
+        not name.rsplit("\\", 1)[-1].startswith(".stowlock-")
+        and not (what == MODIFIED and os.path.isdir(os.path.join(root, name))) for what, name in names(data))
 
 
 class Watcher:
@@ -47,7 +55,7 @@ class Watcher:
 
     def __init__(self, root):
         self.lost, self.guard, self.notice, self.event = False, threading.Lock(), None, None
-        self.folder = None
+        self.folder, self.root = None, system.long(root)
         self.folder = api.Device(root, 0x1, 0x02000000 | api.OVERLAPPED, share=7)
         self.event = api.kernel32.CreateEventW(None, True, False, None)
         self.buffer = (w.DWORD * (ROOM // 4))()
@@ -90,7 +98,7 @@ class Watcher:
                                                         ctypes.byref(size), False):
                     self._let_go()
                     break
-                seen = matters(bytes(self.buffer)[:size.value]) or seen  # nothing at all: too much to list
+                seen = matters(bytes(self.buffer)[:size.value], self.root) or seen  # nothing at all: too much to list
                 self._listen()
         return seen
 

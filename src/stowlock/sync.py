@@ -84,9 +84,9 @@ def save_baseline(path, base):
 def conflict_name(rel, side, taken):
     stem, ext = os.path.splitext(rel)
     when = datetime.now().strftime("%Y-%m-%d %H%M%S")
-    name, number = f"{stem} (conflict, {side} copy {when}){ext}", 2
+    name, number = fsops.longer(stem, f" (conflict, {side} copy {when}){ext}"), 2
     while name in taken:
-        name = f"{stem} (conflict, {side} copy {when} {number}){ext}"
+        name = fsops.longer(stem, f" (conflict, {side} copy {when} {number}){ext}")
         number += 1
     return name
 
@@ -119,11 +119,13 @@ class Syncer:
             for bad, why in found.unreadable.items():
                 result.problems.append([system.short(fsops.at(self.roots[side], bad)), why])
 
+        can = [fsops.traits(root) for root in self.roots]
+        self.modes = [t.modes for t in can]
+        if system.WINDOWS:
+            self._follow_case(scans, base)
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
                                           or fsops.excluded(n, self.patterns))}
-        can = [fsops.traits(root) for root in self.roots]
-        self.modes = [t.modes for t in can]
         for side in (0, 1):
             if can[side].case_blind:
                 # Only an addition on the other side can clash here.
@@ -206,6 +208,27 @@ class Syncer:
             save_baseline(self.baseline, base)
         return result
 
+    def _follow_case(self, scans, base):
+        """After a.txt became A.txt on one side, rename it on the other one too.
+
+        Windows would find the new name there already, so it could neither copy the one nor delete the other.
+        """
+        for side in (0, 1):
+            here, there = scans[side].files, scans[1 - side].files
+            single = {fsops.fold(rel): rel for rel in there if rel not in here}
+            for rel in [r for r in here if r not in there] if single else ():
+                old = single.get(fsops.fold(rel))
+                if old is None or rel in base and old not in base:
+                    continue  # a new file, or it was renamed on the other side
+                try:
+                    fsops.respell(self.roots[1 - side], old, rel)
+                except OSError as error:
+                    fsops.stop_if_fatal(error, self.roots[1])
+                    continue  # in use; it is reported below
+                there[rel] = there.pop(old)
+                if old in base:
+                    base[rel] = base.pop(old)
+
     def _path(self, side, rel):
         return fsops.at(self.roots[side], rel)
 
@@ -247,12 +270,27 @@ class Syncer:
         rel, now_ = item
         winner = 0 if now_[0].mtime_ns >= now_[1].mtime_ns else 1
         loser = 1 - winner
-        spare = conflict_name(rel, self.SIDES[loser], names)
-        names.add(spare)
-        # Copy rather than rename, so a failure halfway leaves both originals.
-        first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
-                                  mode=self._mode(loser, now_[winner]))
-        kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
-        base[spare] = (second, twin) if winner == 0 else (twin, second)
-        result.conflicts.append(spare)
+        spare = self._spare(rel, loser, base)
+        if not spare:
+            spare = conflict_name(rel, self.SIDES[loser], names)
+            names.add(spare)
+            # Copy rather than rename, so a failure halfway leaves both originals.
+            first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
+                                      mode=self._mode(loser, now_[winner]))
+            kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
+            base[spare] = (second, twin) if winner == 0 else (twin, second)
         self._copy((rel, winner, now_), base, aside, result, names)
+        result.conflicts.append(spare)
+
+    def _spare(self, rel, side, base):
+        """The copy that an earlier try made before it failed, as when a program holds the file for hours."""
+        ext = os.path.splitext(rel)[1]
+        start = conflict_name(rel, self.SIDES[side], ())[:-len("2027-01-01 120000)" + ext)]
+        for name in base:
+            if name.startswith(start) and name.endswith(")" + ext):
+                try:
+                    if fsops.same_content(self._path(side, rel), self._path(side, name)):
+                        return name
+                except OSError:
+                    pass
+        return None

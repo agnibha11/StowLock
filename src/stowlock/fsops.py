@@ -8,9 +8,11 @@ from __future__ import annotations
 import ctypes
 import errno
 import fnmatch
+import functools
 import os
 import re
 import secrets
+import shutil
 import stat
 import time
 from dataclasses import dataclass, field
@@ -23,11 +25,12 @@ TOLERANCE_NS = 2_000_000_000  # FAT stores times to two seconds
 DEFAULT_EXCLUDES = (
     "lost+found", ".Trash-*", "System Volume Information", "$RECYCLE.BIN",
     ".~lock.*#", ".fuse_hidden*",
-    *(("[Dd]esktop.ini", "[Tt]humbs.db", "~$*") if WINDOWS else ()),
+    *(("desktop.ini", "thumbs.db", "~$*") if WINDOWS else ()),
 )
 # Windows' own numbers for a drive that is full, missing, broken or write-protected.
 DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
 IN_USE = (32, 33)
+BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
@@ -85,6 +88,8 @@ def explain(error):
     if isinstance(error, OSError) and error.strerror:
         if getattr(error, "winerror", None) in IN_USE:
             return "another program is using this file"
+        if getattr(error, "winerror", None) in BLOCKED:
+            return "the virus protection of Windows blocked this file"
         if getattr(error, "winerror", None) in DRIVE_TROUBLE[:2] + DRIVE_TROUBLE[4:]:
             return error.strerror
         if error.errno == errno.ENOSPC:
@@ -109,10 +114,15 @@ def stop_if_fatal(error, drive):
         raise OSError(errno.ENODEV, UNPLUGGED) from error
 
 
+@functools.lru_cache(maxsize=8)
+def _any_of(patterns):
+    """One expression for all patterns. On Windows, Film.ISO is a *.iso too."""
+    return re.compile("|".join(map(fnmatch.translate, patterns)) or "(?!)", re.IGNORECASE if WINDOWS else 0).match
+
+
 def excluded(rel, patterns):
-    name = rel.rsplit("/", 1)[-1]
-    return name.startswith(PREFIX) or any(
-        fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(rel, p) for p in patterns)
+    name, match = rel.rsplit("/", 1)[-1], _any_of(tuple(patterns))
+    return name.startswith(PREFIX) or bool(match(name) or match(rel))
 
 
 def entry(path):
@@ -181,6 +191,15 @@ def close_times(a, b):
     return abs(a.mtime_ns - b.mtime_ns) <= TOLERANCE_NS
 
 
+def moved_clock(a, b):
+    """Whether two dates differ by a change of the time zone: whole quarters of an hour, at most a day.
+
+    FAT drives keep the local time, so all their dates move with summer time and on journeys.
+    """
+    apart, quarter = abs(a - b), 900 * 10**9
+    return apart <= 96 * quarter + TOLERANCE_NS and (apart + TOLERANCE_NS) % quarter <= 2 * TOLERANCE_NS
+
+
 def _own(info):
     """Whether this is a folder itself, not a link or Windows junction to one elsewhere."""
     return stat.S_ISDIR(info.st_mode) and getattr(info, "st_reparse_tag", 0) != 0xA0000003
@@ -205,12 +224,18 @@ def save(path, data):
     """Replace a small file in one step, never through a link, and have it on the drive at once."""
     temp = path + ".new"
     if os.path.lexists(temp):
-        _unlink(temp)
+        remove(temp)
     with open(temp, "xb") as file:
         file.write(data)
         file.flush()
         os.fsync(file.fileno())
-    patient(os.replace, temp, path)
+    try:
+        patient(os.replace, temp, path)
+    except PermissionError:
+        if not WINDOWS or not stat.S_ISREG(os.lstat(path).st_mode):
+            raise
+        os.chmod(path, stat.S_IWRITE)  # Windows does not replace read-only files either
+        patient(os.replace, temp, path)
     _sync_folder(os.path.dirname(path))
 
 
@@ -304,7 +329,8 @@ def _settle(numbers):
         os.fsync(number)
 
 
-def _unlink(path):
+def remove(path):
+    """Delete a file of ours."""
     try:
         os.unlink(path)
     except PermissionError:
@@ -318,14 +344,32 @@ def _private(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def longer(path, tail):
+    """A path with more at the end of its name. That is cut first where no drive could hold it."""
+    start = max(path.rfind("/"), path.rfind(os.sep)) + 1
+    above, name = path[:start], path[start:]
+
+    def size(text):
+        return len(text.encode("utf-16-le", "surrogatepass")) // 2 if WINDOWS else len(os.fsencode(text))
+    while name and size(name + tail) > 255:
+        name = name[:-1]
+    return above + name + tail
+
+
 def _free_name(path):
     if not os.path.lexists(path):
         return path
     for number in range(2, 10_000):
-        candidate = f"{path}.{number}"
+        candidate = longer(path, f".{number}")
         if not os.path.lexists(candidate):
             return candidate
     raise FileProblem("too many archived copies of this file")
+
+
+def _holds_less(folder):
+    """Windows calls a FAT drive full when one file gets too large for it, which would end every backup there."""
+    from .windows import api
+    return api.file_system(folder).startswith("FAT")
 
 
 def _write_temp(source, folder, mode=None, moved=None, later=None):
@@ -336,6 +380,8 @@ def _write_temp(source, folder, mode=None, moved=None, later=None):
     before = entry(source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
+    if WINDOWS and before.size >= 4 << 30 and _holds_less(folder):
+        raise FileProblem("a drive with FAT32 cannot hold files of 4 GB or more; exFAT can")
     temp, kept = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}"), None
     try:
         if before.link is not None:
@@ -405,8 +451,20 @@ def move_aside(root, rel, archive):
         patient(os.rename, temp, target)
         if entry(source) != copied:
             raise FileProblem("the file changed while it was being archived") from None
-        _unlink(source)
+        remove(source)
     return target
+
+
+def remove_tree(path):
+    """Delete a folder of ours with all that is in it."""
+    def unprotect(action, where, error):
+        """Windows does not delete write-protected files, and someone may have protected these."""
+        if action not in (os.unlink, os.rmdir) or not isinstance(error, PermissionError) or \
+                os.lstat(where).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise error
+        os.chmod(where, stat.S_IWRITE)
+        patient(action, where)
+    shutil.rmtree(path, **({"onexc": unprotect} if WINDOWS else {}))
 
 
 def prune_empty_parents(root, rel):
@@ -417,6 +475,12 @@ def prune_empty_parents(root, rel):
         except OSError:
             return
         parent = os.path.dirname(parent)
+
+
+def _check_free(path):
+    """Fail when a program holds a file, before a film is copied that could not take its place."""
+    from .windows import api
+    api.Device(path, 0x10000, 0x02200000, share=7).close()  # the right to delete or rename it, or the link itself
 
 
 def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
@@ -430,6 +494,8 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     """
     make_parent(root, rel)
     target = at(root, rel)
+    if WINDOWS and os.path.lexists(target):
+        patient(_check_free, target)
     temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)
     try:
         if expect is not ... and entry(target) != expect:
@@ -591,11 +657,35 @@ def portable(rel):
     return "/".join(map(fix, rel.split("/")))
 
 
+class _Capitals(dict):
+    def __missing__(self, code):
+        letter, capital = chr(code), chr(code).upper()
+        self[code] = ord(capital) if len(capital) == 1 and capital.lower() == letter else code
+        return self[code]
+
+
+_capitals = _Capitals()
+
+
+def fold(name):
+    """What a case-blind drive compares. To str.casefold(), straße and strasse would be the same too."""
+    return name.translate(_capitals)
+
+
+def respell(root, old, new):
+    """Change only the upper and lower case of a path below root."""
+    done = ""
+    for before, after in zip(old.split("/"), new.split("/")):
+        if before != after:
+            patient(os.rename, at(root, done + before), at(root, done + after))
+        done += after + "/"
+
+
 def case_clashes(names):
     """Names that cannot coexist with an earlier one on a case-blind drive."""
     seen, clashes = {}, set()
     for name in sorted(names):
-        if seen.setdefault(name.casefold(), name) != name:
+        if seen.setdefault(fold(name), name) != name:
             clashes.add(name)
     return clashes
 
@@ -603,6 +693,8 @@ def case_clashes(names):
 def remove_stale_temps(root):
     """Delete our own half-written files left by a crash or unplugged drive."""
     for folder, folders, files in os.walk(root):
+        if WINDOWS:  # it would go through junctions, to other folders of the computer
+            folders[:] = [name for name in folders if not os.path.isjunction(os.path.join(folder, name))]
         for name in files:
             if name.startswith(PREFIX + "tmp-"):
                 try:

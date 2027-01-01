@@ -3,9 +3,11 @@ import dataclasses
 import errno
 import gzip
 import os
+import pathlib
 import random
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -203,9 +205,20 @@ def lead_away(folder, elsewhere):
     if folder.exists():
         shutil.rmtree(folder)
     if os.name == "nt":  # what anyone may create there, without special rights
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(elsewhere)], check=True, capture_output=True)
+        import _winapi
+        _winapi.CreateJunction(str(elsewhere), str(folder))
     else:
         folder.symlink_to(elsewhere)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses it")
+def test_small_files_are_replaced_when_write_protected(tmp_path):
+    """Read-only in the properties of a folder protects all files in it."""
+    for name in ("note", "note.new"):
+        write(tmp_path, name, "old")
+        (tmp_path / name).chmod(0o444)
+    fsops.save(str(tmp_path / "note"), b"new")
+    assert tree(tmp_path) == {"note": "new"}
 
 
 def test_small_files_are_never_written_through_a_link(tmp_path):
@@ -714,16 +727,33 @@ class Cable:
                         REAL["close"](found)
                     elif real is REAL["scandir"]:
                         found.close()
-            REAL["rename"](self.drive, self.drive + "-away")
+            if system.WINDOWS:  # it does not rename a folder with open files, but lets go of one that leads there
+                REAL["rmdir"](self.drive)
+            else:
+                REAL["rename"](self.drive, self.drive + "-away")
             raise OSError(errno.EIO, "I/O error")
         return step
 
     def put_back(self):
         assert not os.path.lexists(self.drive), "the drive's folder appeared again on the computer"
-        REAL["rename"](self.drive + "-away", self.drive)
+        if system.WINDOWS:
+            lead_away(pathlib.Path(self.drive), self.drive + "-disk")
+        else:
+            REAL["rename"](self.drive + "-away", self.drive)
 
 
 REAL = {name: getattr(os, name) for name in (*Cable.STEPS, "close")}
+
+
+def new_drive(path):
+    """A folder that Cable can take away. Returns where its files really are."""
+    if not system.WINDOWS:
+        path.mkdir()
+        return path
+    disk = path.with_name(path.name + "-disk")
+    disk.mkdir()
+    lead_away(path, disk)
+    return disk
 
 
 def every_step(monkeypatch, drive, start, work):
@@ -742,14 +772,13 @@ def every_step(monkeypatch, drive, start, work):
         yield at
 
 
-@ubuntu
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
 def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     rng = random.Random(seed)
     home, src, drive = tmp_path / "home", tmp_path / "home" / "s", tmp_path / "usb"
     ready, truth = tmp_path / "ready", {}
-    store = BackupSet(str(drive / "set"))
-    (drive / "set").mkdir(parents=True)
+    store, disk = BackupSet(str(drive / "set")), new_drive(drive)
+    (drive / "set").mkdir()
     for turn in range(3):  # three versions, so that the next run also removes an old one
         for name in rng.sample(["a", "b", "d/c", "d/e/f", "x", "ü"], 4):
             write(src, name, f"{seed} {turn} {rng.random()}")
@@ -762,8 +791,8 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     shutil.copytree(drive, ready, symlinks=True)
 
     def start():
-        shutil.rmtree(drive)
-        shutil.copytree(ready, drive, symlinks=True)
+        shutil.rmtree(disk)
+        shutil.copytree(ready, disk, symlinks=True)
 
     def restored(run):
         out = home / "out"
@@ -784,14 +813,13 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     print(steps, "pulls")
 
 
-@ubuntu
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
 def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     rng = random.Random(seed)
     pc, usb, base = tmp_path / "pc", tmp_path / "usb", tmp_path / "base.json"
     names = ["a", "b", "d/c", "d/e/f", "x", "ü"]
     pc.mkdir()
-    usb.mkdir()
+    disk = new_drive(usb)
     sync.mark(str(usb), str(usb / "Sync"), "job")
     job = sync.Syncer("job", str(pc), str(usb / "Sync"), str(usb / "Archive"), str(base))
     for name in names:
@@ -815,7 +843,7 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
     contents = set(tree(pc).values()) | set(tree(usb / "Sync").values())
 
     def start():
-        for folder, kept in zip((pc, usb), old):
+        for folder, kept in zip((pc, disk), old):
             shutil.rmtree(folder)
             shutil.copytree(kept, folder)
         shutil.copy(tmp_path / "old-base", base)
@@ -835,3 +863,431 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
         assert contents <= everything() and set(tree(pc).values()) == wanted, at
     assert steps > 30
     print(steps, "pulls")
+
+
+# ---------- what people have on Windows ----------
+
+on_windows = pytest.mark.skipif(os.name != "nt", reason="Windows' own habits")
+
+
+def every_file(root):
+    """Like tree(), for any name and for paths of any length."""
+    root, found = system.long(str(root)), {}
+    for rel in fsops.scan(root, ()).files:
+        with open(fsops.at(root, rel), "rb") as file:
+            found[rel] = file.read().decode()
+    return {rel: text for rel, text in found.items() if rel != sync.MARKER}
+
+
+def put_in(root, files):
+    root = system.long(str(root))
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(fsops.at(root, rel)), exist_ok=True)
+        with open(fsops.at(root, rel), "wb") as file:
+            file.write(text.encode())
+
+
+@on_windows
+@pytest.mark.parametrize("side", ("computer", "drive"))
+def test_sync_follows_a_name_whose_case_was_changed(pair, side):
+    a, b, s, archive = pair
+    put_in(a, {"letter.txt": "1", "Photos/Old/x.jpg": "2", "Photos/y.jpg": "3", "other": "4"})
+    s.run()
+    one = a if side == "computer" else b
+    os.rename(one / "letter.txt", one / "Letter.TXT")
+    os.rename(one / "Photos", one / "photos")
+    result = s.run()
+    assert not result.problems
+    wanted = {"Letter.TXT": "1", "photos/Old/x.jpg": "2", "photos/y.jpg": "3", "other": "4"}
+    assert every_file(a) == every_file(b) == wanted and not archive.exists()
+    put_in(a, {"Letter.TXT": "a new text"})
+    put_in(b, {"photos/y.jpg": "a new photo"})
+    assert s.run().copied == 2
+    assert every_file(a) == every_file(b) == {**wanted, "Letter.TXT": "a new text", "photos/y.jpg": "a new photo"}
+    result = s.run()
+    assert not result.changed and not result.problems
+
+
+@on_windows
+def test_sync_keeps_an_edit_when_the_case_was_changed_too(pair):
+    a, b, s, _ = pair
+    put_in(a, {"letter.txt": "1", "plan.txt": "1"})
+    s.run()
+    os.rename(a / "letter.txt", a / "Letter.txt")
+    put_in(a, {"Letter.txt": "edited here"})
+    os.rename(a / "plan.txt", a / "Plan.txt")
+    put_in(b, {"plan.txt": "edited there"})
+    for _ in range(2):
+        assert not s.run().problems
+    assert every_file(a) == every_file(b) == {"Letter.txt": "edited here", "Plan.txt": "edited there"}
+
+
+@on_windows
+def test_backup_follows_a_name_whose_case_was_changed(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(src, {"letter.txt": "1", "Photos/Old/x.jpg": "2", "Photos/y.jpg": "3"})
+    first, _ = store.run([str(src)])
+    os.rename(src / "letter.txt", src / "Letter.txt")
+    os.rename(src / "Photos", src / "photos")
+    second, result = store.run([str(src)])
+    assert not result.problems and not store.run([str(src)])[1].changed
+    for run, wanted in ((first, {"s/letter.txt": "1", "s/Photos/Old/x.jpg": "2", "s/Photos/y.jpg": "3"}),
+                        (second, {"s/Letter.txt": "1", "s/photos/Old/x.jpg": "2", "s/photos/y.jpg": "3"})):
+        assert not store.restore(run, target=str(tmp_path / run))[1].problems
+        assert every_file(tmp_path / run) == wanted
+
+
+def test_names_that_differ_by_more_than_case_are_all_kept(tmp_path, pair):
+    """To Python, a German sharp s is the same as two letters s. To a drive it is not."""
+    a, b, s, _ = pair
+    files = {"straße.txt": "1", "strasse.txt": "2", "ﬁlm": "3", "film": "4", "İ": "5", "i̇": "6"}
+    put_in(a, files)
+    for _ in range(2):
+        assert not s.run().problems
+    assert every_file(b) == files
+    store = BackupSet(str(tmp_path / "d"))
+    run, result = store.run([str(a)])
+    assert not result.problems and not store.run([str(a)])[1].changed
+    store.restore(run, target=str(tmp_path / "out"))
+    assert every_file(tmp_path / "out" / "pc") == files
+
+
+ODD = ("con", "nul.txt", "AUX", "ends with a dot.", "ends with a space ", " begins with one", "a%3Ab", "100%",
+       "#1 [x] {y} 'z' & co;", "ছবি ও চিঠি.txt", "👩‍👩‍👧 family.txt", "\u202etxt.doc", "-rf", "~", "e\u0301", "\u00e9", "\ud800 half")
+
+
+@on_windows
+def test_odd_names_that_windows_allows(tmp_path, pair):
+    a, b, s, _ = pair
+    files = {f"{folder}{name}": name.encode("utf-8", "replace").decode() for name in ODD for folder in ("", "in con./")}
+    put_in(a, files)
+    for run in (0, 1):
+        result = s.run()
+        assert not result.problems and bool(result.copied) == (not run)
+    assert every_file(b) == files
+    store = BackupSet(str(tmp_path / "d"))
+    run, result = store.run([str(a)])
+    assert not result.problems and not store.run([str(a)])[1].changed
+    assert not store.restore(run, target=str(tmp_path / "out"))[1].problems
+    assert every_file(tmp_path / "out") == {fsops.portable("pc/" + rel): text for rel, text in files.items()}
+    assert importer.run(str(a), str(tmp_path / "imports"), today="day").problems == []
+    assert every_file(tmp_path / "imports" / "day") == files
+    assert not store.restore(run)[1].problems  # to where they came from
+    assert files.items() <= every_file(a).items()
+
+
+@on_windows
+def test_paths_far_beyond_the_old_limit(tmp_path, pair):
+    a, b, s, archive = pair
+    far = "/".join(["a folder whose name is rather long"] * 20)
+    put_in(a, {f"{far}/one.txt": "1", f"{far}/two.txt": "2"})
+    assert s.run().copied == 2 and every_file(b) == every_file(a)
+    os.unlink(fsops.at(system.long(str(b)), f"{far}/one.txt"))
+    put_in(b, {f"{far}/two.txt": "two"})
+    result = s.run()
+    assert (result.copied, result.removed, result.problems) == (1, 1, [])
+    assert every_file(a) == every_file(b) == {f"{far}/two.txt": "two"}
+    store = BackupSet(str(tmp_path / "d"))
+    for text in ("v1", "v2", "v3"):
+        put_in(a, {f"{far}/two.txt": text + text[-1] * int(text[-1])})
+        run, result = store.run([str(a)], keep=2)
+        assert not result.problems
+    assert len(store.runs()) == 2
+    assert not store.restore(run, target=str(tmp_path / "out"))[1].problems
+    assert every_file(tmp_path / "out") == {f"pc/{far}/two.txt": "v3333"}
+
+
+@on_windows
+def test_write_protected_and_hidden_files(tmp_path, pair):
+    import ctypes
+    a, b, s, _ = pair
+
+    def mark(path, attributes):
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(path), attributes)
+    put_in(a, {"fixed": "1", "hidden": "1", "system": "1"})
+    marks = {"fixed": 1, "hidden": 2, "system": 6}
+    store = BackupSet(str(tmp_path / "d"))
+    runs = []
+    for turn in range(1, 4):
+        for name, attributes in marks.items():
+            mark(a / name, 0x80)
+            (a / name).write_text("x" * turn)
+            mark(a / name, attributes)
+        run, result = store.run([str(a)], keep=2)
+        assert (result.copied, result.problems) == (3, [])
+        for folder, _, names in os.walk(tmp_path / "d"):  # someone protected the files on the drive
+            for name in names:
+                mark(os.path.join(folder, name), 1)
+        runs.append(run)
+        assert s.run().problems == [] and every_file(a) == every_file(b)
+        for name in marks:
+            mark(b / name, 1)
+    assert store.runs() == runs[1:] and sorted(os.listdir(tmp_path / "d" / "versions")) == [runs[2]]
+    (b / "hidden").chmod(0o666)
+    (b / "hidden").unlink()
+    (a / "fixed").rename(a / "renamed")
+    result = s.run()
+    assert not result.problems and every_file(a) == every_file(b) == {"renamed": "xxx", "system": "xxx"}
+    _, result = store.restore(runs[1])  # over protected files
+    assert not result.problems and (a / "fixed").read_text() == (a / "system").read_text() == "xx"
+
+
+@on_windows
+def test_old_versions_are_deleted_without_following_a_junction(tmp_path):
+    """Someone could have put one on the drive."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(tmp_path / "private", {"diary": "precious", ".stowlock-tmp-1": "mine too"})
+    for turn in range(4):
+        put_in(src, {"f": "x" * turn})
+        store.run([str(src)], keep=3)
+        for version in os.listdir(tmp_path / "d" / "versions"):
+            if not (tmp_path / "d" / "versions" / version / "away").exists():
+                lead_away(tmp_path / "d" / "versions" / version / "away", tmp_path / "private")
+        if not (tmp_path / "d/current/s/away").exists():
+            lead_away(tmp_path / "d/current/s/away", tmp_path / "private")
+    assert len(store.runs()) == 3
+    assert sorted(os.listdir(tmp_path / "private")) == [".stowlock-tmp-1", "diary"]
+
+
+@on_windows
+def test_an_old_version_that_someone_looks_at_does_not_stop_the_backup(tmp_path):
+    from stowlock.windows import api
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for turn in range(3):
+        put_in(src, {"f": "x" * turn, f"new {turn}": "1"})
+        store.run([str(src)], keep=2)
+    (kept,), runs = os.listdir(tmp_path / "d/versions"), store.runs()
+    put_in(src, {"f": "newest"})
+    with api.Device(str(tmp_path / "d/versions" / kept / "s/f"), api.READ, share=1):
+        for _ in range(2):
+            run, result = store.run([str(src)], keep=1)
+            (path, why), = result.problems
+            assert path.endswith(kept) and "another program is using this file" in why
+    assert result.copied == 0 and every_file(tmp_path / "d/current")["s/f"] == "newest"
+    assert not store.run([str(src)], keep=1)[1].problems
+    assert store.runs() == [run] and not os.listdir(tmp_path / "d/versions")
+
+
+def test_what_the_virus_protection_does_is_said():
+    for number, text in ((225, "virus protection"), (226, "virus protection"), (32, "another program")):
+        error = OSError(errno.EINVAL, "Operation did not complete successfully")
+        error.winerror = number
+        assert text in fsops.explain(error)
+
+
+@contextlib.contextmanager
+def denied(path, what):
+    """Take a right away from everyone, as Windows does for folders of other people."""
+    subprocess.run(["icacls", str(path), "/deny", f"*S-1-1-0:({what})"], check=True, capture_output=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["icacls", str(path), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+
+
+@on_windows
+def test_what_windows_refuses_to_open_is_not_taken_for_deleted(tmp_path, pair):
+    a, b, s, archive = pair
+    put_in(a, {"letter": "1", "other/people": "2", "free": "3"})
+    store = BackupSet(str(tmp_path / "d"))
+    s.run()
+    first, _ = store.run([str(a)])
+    put_in(a, {"letter": "one", "free": "three"})
+    with denied(a / "letter", "RD"), denied(a / "other", "RD"):
+        result = s.run()
+        assert result.removed == 0 and len(result.problems) == 2, result
+        _, backup = store.run([str(a)])
+        assert backup.removed == 0 and len(backup.problems) == 2, backup
+    assert every_file(b) == {"letter": "1", "other/people": "2", "free": "three"} and not (archive / "x").exists()
+    assert s.run().problems == store.run([str(a)])[1].problems == []
+    assert every_file(a) == every_file(b) == {"letter": "one", "other/people": "2", "free": "three"}
+    assert not store.restore(first, target=str(tmp_path / "out"))[1].problems
+    assert every_file(tmp_path / "out/pc") == {"letter": "1", "other/people": "2", "free": "3"}
+
+
+@on_windows
+def test_sync_waits_for_files_that_a_program_holds(pair):
+    from stowlock.windows import api
+    a, b, s, _ = pair
+    put_in(a, {"edited": "1", "deleted": "1"})
+    s.run()
+    put_in(a, {"edited": "one"})
+    (b / "deleted").unlink()
+    with api.Device(str(a / "edited"), api.READ, share=0), api.Device(str(a / "deleted"), api.READ, share=0):
+        result = s.run()
+        assert [why for _, why in result.problems] == ["another program is using this file"] * 2
+    assert every_file(b) == {"edited": "1"}
+    assert not s.run().problems and every_file(a) == every_file(b) == {"edited": "one"}
+
+
+@on_windows
+def test_a_copy_that_a_program_holds_is_not_written_again_and_again(tmp_path, pair, monkeypatch):
+    """A film that someone watches from the drive would be copied there every few seconds until they are done."""
+    from stowlock.windows import api, watch
+    a, b, s, _ = pair
+    store = BackupSet(str(tmp_path / "d"))
+    put_in(a, {"films/film": "1"})
+    s.run()
+    store.run([str(a)])
+    put_in(a, {"films/film": "another cut"})
+    copied, real = [], fsops._write_temp
+    monkeypatch.setattr(fsops, "_write_temp", lambda *args, **more: copied.append(args) or real(*args, **more))
+    with api.Device(str(b / "films/film"), api.READ, share=1), api.Device(str(tmp_path / "d/current/pc/films/film"), api.READ, share=1):
+        for result in (s.run(), store.run([str(a)])[1]):
+            assert [why for _, why in result.problems] == ["another program is using this file"]
+    assert not copied
+    assert s.run().copied == store.run([str(a)])[1].copied == 1
+
+
+@on_windows
+def test_only_real_changes_wake_a_mirror(tmp_path):
+    """Windows also tells that a folder changed when StowLock makes its own temporary files in it."""
+    from stowlock.windows.watch import Watcher
+    put_in(tmp_path / "w", {"sub/below/file": "1"})
+    time.sleep(0.3)
+    watcher, folder = Watcher(str(tmp_path / "w")), tmp_path / "w/sub/below"
+
+    def woken():
+        time.sleep(0.3)
+        return watcher.changed()
+    try:
+        woken()
+        for _ in range(3):
+            (folder / ".stowlock-tmp-1").write_text("half")
+            (folder / ".stowlock-tmp-1").unlink()
+            assert not woken()
+        for change in (lambda: (folder / "file").write_text("22"), lambda: (folder / "new").write_text(""), (folder / "new").unlink,
+                       lambda: (folder / "file").rename(folder / "other"), (folder / "empty").mkdir, (folder / "empty").rmdir,
+                       lambda: folder.rename(tmp_path / "w/sub/renamed"), lambda: shutil.rmtree(tmp_path / "w/sub/renamed")):
+            change()
+            assert woken(), change
+            assert not woken()
+    finally:
+        watcher.close()
+
+
+@on_windows
+@pytest.mark.parametrize("share", (0, 1), ids=("closed to others", "readable"))
+@pytest.mark.parametrize("held", ("newer", "older"))
+def test_a_conflict_is_kept_once_while_a_program_holds_the_file(pair, held, share):
+    """Each new try made one more copy, and the background program tries again after every change."""
+    from stowlock.windows import api
+    a, b, s, _ = pair
+    put_in(a, {"both.txt": "1"})
+    s.run()
+    for root, text, moment in ((a, "here", 2_000_000_000), (b, "there!", 1_900_000_000)):
+        put_in(root, {"both.txt": text})
+        os.utime(root / "both.txt", (moment, moment))
+    with api.Device(str((a if held == "newer" else b) / "both.txt"), api.READ, share=share):
+        for _ in range(4):
+            s.run()
+        for root in (a, b):
+            assert len(fsops.scan(str(root), (sync.MARKER,)).files) <= 2, os.listdir(root)
+    for _ in range(2):
+        assert not s.run().problems
+    assert every_file(a) == every_file(b) and len(every_file(a)) == 2
+    assert every_file(a).pop("both.txt") == "here" and "there!" in every_file(a).values()
+
+
+@pytest.mark.parametrize("letter", ("x", "ছ", "😀"))
+def test_a_second_copy_of_a_very_long_name(tmp_path, pair, letter):
+    """A name can have 255 letters on Windows and 255 bytes on Ubuntu, and StowLock makes some longer."""
+    a, b, s, _ = pair
+    room = 251 if os.name == "nt" and letter != "😀" else 251 // len(letter.encode())
+    name = letter * (room // (2 if os.name == "nt" and letter == "😀" else 1)) + ".txt"
+    put_in(a, {name: "1"})
+    s.run()
+    put_in(a, {name: "here"})
+    put_in(b, {name: "there!"})
+    result = s.run()
+    assert not result.problems and len(result.conflicts) == 1 and result.conflicts[0].endswith(").txt")
+    assert every_file(a) == every_file(b) and sorted(every_file(a).values()) == ["here", "there!"]
+    store = BackupSet(str(tmp_path / "d"))
+    store.run([str(a)])
+    put_in(a, {name: "another one"})
+    _, result = store.restore()
+    assert not result.problems and len(result.conflicts) == 1
+    assert sorted(every_file(a).values()) == ["another one", "here", "there!"]
+
+
+@on_windows
+def test_excluding_names_ignores_case(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(src, {"Film.ISO": "1", "film2.iso": "2", "Cache/x": "3", "$Recycle.Bin/y": "4", "DESKTOP.INI": "5", "kept": "6"})
+    assert store.run([str(src)], (*fsops.DEFAULT_EXCLUDES, "*.iso", "cache"))[1].copied == 1
+    assert every_file(tmp_path / "d" / "current") == {"s/kept": "6"}
+
+
+def test_patterns_mean_what_they_did():
+    """All of them are looked for at once, which is ten times faster."""
+    for pattern, yes, no in (("*.iso", "a/b.iso", "a/b.iso.txt"), ("a/*", "a/b/c", "b/a/c"), ("cache", "x/cache", "x/caches"),
+                             ("[ab]?", "x/a1", "x/c1"), ("x|y", "x|y", "x"), ("[", "q/[", "q"), ("(a", "(a", "a"),
+                             ("new\nline", "new\nline", "new"), ("a*b*c", "x/aabbc", "x/aabb"), ("?*d*e", "x/1de", "de")):
+        assert fsops.excluded(yes, ["other", pattern]) and not fsops.excluded(no, ["other", pattern]), pattern
+    assert not fsops.excluded("anything", []) and not fsops.excluded("anything", [""])
+    assert fsops.excluded("a/.stowlock-tmp-1", [])
+
+
+@on_windows
+def test_dates_that_the_drive_cannot_hold(tmp_path, monkeypatch, pair):
+    """FAT and exFAT know the years 1980 to 2107. Files out of a ZIP are often dated 1970 or 1601."""
+    from stowlock.windows import api
+    a, b, s, _ = pair
+    real, low, high = api.set_date, 315_532_800, 4_354_819_200
+
+    def set_date(path, changed):
+        if not low <= changed / 10**9 < high:
+            raise OSError(None, "The parameter is incorrect", path, 87)
+        real(path, changed)
+    for name, moment in (("zip", 0), ("older", -11_000_000_000), ("future", 7_000_000_000), ("usual", 1_500_000_000)):
+        put_in(a, {name: name})
+        real(str(a / name), moment * 10**9)
+    monkeypatch.setattr(api, "set_date", set_date)
+    store = BackupSet(str(tmp_path / "d"))
+    for turn in range(2):
+        for result in (s.run(), store.run([str(a)])[1]):
+            assert not result.problems and result.copied == (0 if turn else 4)
+    assert every_file(b) == every_file(a) == every_file(tmp_path / "d/current/pc")
+    assert int((b / "usual").stat().st_mtime) == 1_500_000_000
+
+
+@on_windows
+def test_a_large_file_does_not_stop_a_backup_to_a_fat32_stick(tmp_path, monkeypatch):
+    """Windows says that such a drive is full when a file reaches 4 GB, and every backup would end there."""
+    from stowlock.windows import api
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(src, {"a large film": "", "b": "x" * 100, "z": ""})
+    with api.Device(str(src / "a large film"), api.READ | api.WRITE) as file:
+        file.control(0x900C4)  # its empty part takes no room
+    os.truncate(src / "a large film", 4 << 30)
+    monkeypatch.setattr(api, "file_system", lambda path: "FAT32")
+    _, result = store.run([str(src)])
+    (name, why), = result.problems
+    assert name.endswith("a large film") and "4 GB" in why and result.copied == 2
+    monkeypatch.undo()
+    assert api.file_system(str(tmp_path)) == "NTFS"
+
+
+def test_a_changed_time_zone_copies_nothing_again(tmp_path, monkeypatch):
+    """Windows keeps local time on FAT32, so all dates there move with summer time and on journeys."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    put_in(src, {"a": "1", "b": "2", "c": "3"})
+    store.run([str(src)])
+    for name, hours in (("a", 1), ("b", -5.5), ("c", 1)):
+        path = tmp_path / "d/current/s" / name
+        os.utime(path, (path.stat().st_mtime + hours * 3600,) * 2)
+    put_in(tmp_path / "d/current/s", {"c": "?"})  # and this one is damaged
+    moment = (src / "c").stat().st_mtime + 3600
+    os.utime(tmp_path / "d/current/s/c", (moment, moment))
+    _, result = store.run([str(src)])
+    assert result.copied == 1 and every_file(tmp_path / "d/current") == {"s/a": "1", "s/b": "2", "s/c": "3"}
+    for name in "abc":  # and back, with nothing to copy this time
+        path = tmp_path / "d/current/s" / name
+        os.utime(path, (path.stat().st_mtime - 3600,) * 2)
+    assert not store.run([str(src)])[1].changed
+    compared = []
+    real = fsops.same_content
+    monkeypatch.setattr(fsops, "same_content", lambda *paths: compared.append(paths) or real(*paths))
+    for _ in range(2):
+        assert not store.run([str(src)])[1].changed
+    assert not compared, "a large backup would be read from the drive again each time"

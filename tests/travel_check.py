@@ -129,7 +129,10 @@ def connect():
     time.sleep(1.1)  # times are kept in whole seconds, and nobody plugs a drive in twice in one
     Popup.shown.clear()
     told = []
-    service = daemon.Service(tell=lambda *a: told.append(a), popup=Popup, show=lambda: True)
+    service, real = daemon.Service(tell=lambda *a: told.append(a), popup=Popup, show=lambda: True), drives.volumes
+    drives.volumes = list  # it runs already when the drive is plugged in
+    service.step()
+    drives.volumes = real
     service.step()
     service.close()
     return told

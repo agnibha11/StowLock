@@ -198,13 +198,14 @@ class BackupSet:
         names = {k: v for k, v in names.items() if k in state}
         # An earlier run that was cut off may have changed files without saving its list.
         unlisted = set(state) != set(before) or any(s > runs[-1] for s in self._stamps(self.versions) if runs)
-        modes_changed = any(before.get(rel, item)[4] != item[4] for rel, item in state.items())
-        if (result.changed or not runs or unlisted or modes_changed or links != previous.get("links", {})):
+        # Dates on a FAT drive move with the clock. Without the new ones, each run would read all files again.
+        noted = all(before.get(rel, item)[part] == item[part] for rel, item in state.items() for part in (1, 4))
+        if (result.changed or not runs or unlisted or not noted or links != previous.get("links", {})):
             self._save_manifest(run, {"sources": {labels[s]: s for s in sources}, "files": state,
                                       "names": names, "links": links})
         else:
             run = runs[-1]
-        self.prune(keep)  # also when nothing changed, as the last time may have been cut off
+        result.problems += self.prune(keep)  # also when nothing changed, as the last time may have been cut off
         result.problems = [[system.short(path), why] for path, why in result.problems]
         return run, result
 
@@ -216,7 +217,8 @@ class BackupSet:
         record = before.get(rel)
         if record and record[3] == item.mtime_ns and record[1] == old.mtime_ns:
             return True
-        if not fsops.close_times(item, old):
+        if not fsops.close_times(item, old) and not (
+                record and record[3] == item.mtime_ns and fsops.moved_clock(record[1], old.mtime_ns)):
             return False
         try:
             return fsops.same_content(path, fsops.at(self.current, rel))
@@ -224,17 +226,23 @@ class BackupSet:
             return False
 
     def prune(self, keep):
-        """Keep the newest `keep` versions. keep=0 keeps everything."""
-        runs = self.runs()
+        """Keep the newest `keep` versions. keep=0 keeps everything. Returns what could not be deleted now."""
+        runs, problems = self.runs(), []
         if not keep or len(runs) < keep:
-            return
+            return problems
         oldest_kept = runs[-keep]
         # Manifests go first: a manifest must never outlive the files it needs.
         for run in runs[:-keep]:
-            os.unlink(os.path.join(self.manifests, run + ".json.gz"))
+            fsops.remove(os.path.join(self.manifests, run + ".json.gz"))
         for run in self._stamps(self.versions):
             if run <= oldest_kept:
-                shutil.rmtree(os.path.join(self.versions, run))
+                try:
+                    fsops.remove_tree(os.path.join(self.versions, run))
+                except OSError as error:  # such as a file that someone is looking at; it is tried again each time
+                    fsops.stop_if_fatal(error, self.root)
+                    problems.append([os.path.join(self.versions, run),
+                                     f"this old version could not be deleted: {fsops.explain(error)}"])
+        return problems
 
     def locate(self, rel, run):
         """Where the content that `rel` had at `run` is stored now."""
@@ -253,7 +261,7 @@ class BackupSet:
     def _keep_existing(self, destination, result):
         stem, ext = os.path.splitext(destination)
         when = datetime.now().strftime("%Y-%m-%d %H%M%S")
-        aside = fsops._free_name(f"{stem} (before restore {when}){ext}")
+        aside = fsops._free_name(fsops.longer(stem, f" (before restore {when}){ext}"))
         system.patient(os.rename, destination, aside)
         result.conflicts.append(system.short(aside))
 

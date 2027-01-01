@@ -22,7 +22,7 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
     above, own = os.path.split(destination)
     fsops.make_parent(above, f"{own}/{day}/-")
     todo, names, number = [], {}, 0
-    spelled = str.casefold if fsops.traits(root).case_blind else str
+    spelled = fsops.fold if fsops.traits(root).case_blind else str
 
     def start(rel):
         nonlocal number
@@ -44,7 +44,7 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
         stem, ext = os.path.splitext(rel)
         count = 2
         while spelled(place) in names or os.path.lexists(fsops.at(root, place)):
-            place, count = f"{stem} ({count}){ext}", count + 1
+            place, count = fsops.longer(stem, f" ({count}){ext}"), count + 1
         names[spelled(place)] = rel
         todo.append(fsops.Copy(place, path, item, None))
     for file, copied, _, error in fsops.put_all(todo, root, start=lambda file: start(names[spelled(file.rel)])):
