@@ -1,5 +1,9 @@
 StowLock
-Copyright (c) 2026 Agnibha Sarkar. MIT License, see LICENSE.
+Copyright (c) 2026 Agnibha Sarkar
+
+StowLock is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3, as published by the Free
+Software Foundation. It comes without any warranty. See LICENSE.
 
 src/stowlock/opal/protocol.py and src/stowlock/opal/drive.py are derived from
 TCGstorageAPI, https://github.com/Seagate/TCGstorageAPI

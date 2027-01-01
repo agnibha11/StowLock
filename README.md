@@ -10,7 +10,7 @@
 [![Windows](https://github.com/agnibha11/StowLock/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/agnibha11/StowLock/actions/workflows/windows.yml)
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10_and_11-2b4796)](#compatibility)
 [![Ubuntu 20.04 to 26.10](https://img.shields.io/badge/Ubuntu-20.04_to_26.10-E95420?logo=ubuntu&logoColor=white)](#compatibility)
-[![License: MIT](https://img.shields.io/badge/License-MIT-2b4796)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-2b4796)](LICENSE)
 
 [Features](#features) · [Install](#installation) · [Get started](#getting-started) · [Switch from Toolkit](#switching-from-seagate-toolkit) · [Drive security](#drive-security) · [Commands](#command-reference) · [FAQ](#faq)
 
@@ -344,9 +344,9 @@ The [workflow](.github/workflows/windows.yml) lists what it needs.
 
 ## License
 
-StowLock is released under the [MIT License](LICENSE). Its drive security code is derived
-from Seagate's [TCGstorageAPI](https://github.com/Seagate/TCGstorageAPI), under the Apache
-License 2.0. See [NOTICE](NOTICE).
+StowLock is released under the [GNU General Public License, version 3](LICENSE). Its drive security
+code is derived from Seagate's [TCGstorageAPI](https://github.com/Seagate/TCGstorageAPI), under the
+Apache License 2.0. See [NOTICE](NOTICE).
 
 StowLock is an independent project and is not affiliated with or endorsed by Seagate.
 Seagate and Toolkit are trademarks of their respective owners.

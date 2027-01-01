@@ -11,7 +11,7 @@ import sys
 numbers = tuple(map(int, sys.argv[1].split("."))) + (0,)
 about = {"CompanyName": "Agnibha Sarkar", "FileDescription": "StowLock", "ProductName": "StowLock",
          "FileVersion": sys.argv[1], "ProductVersion": sys.argv[1], "OriginalFilename": "StowLock.exe",
-         "LegalCopyright": "MIT License"}
+         "LegalCopyright": "Copyright (c) 2026 Agnibha Sarkar. GNU General Public License, version 3"}
 print(f"""VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}), kids=[
 StringFileInfo([StringTable("040904B0", [{", ".join(f"StringStruct({k!r}, {v!r})" for k, v in about.items())}])]),
 VarFileInfo([VarStruct("Translation", [1033, 1200])])])""")

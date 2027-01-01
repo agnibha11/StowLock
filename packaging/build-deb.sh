@@ -28,7 +28,7 @@ done
 for file in LICENSE NOTICE LICENSES/Apache-2.0-TCGstorageAPI.md README.md; do
     install -Dm644 "$file" "$share/doc/stowlock/$(basename "$file")"
 done
-cp "$share/doc/stowlock/LICENSE" "$share/doc/stowlock/copyright"
+cat NOTICE LICENSE > "$share/doc/stowlock/copyright"
 find "$lib" -type f -exec chmod 644 {} +
 find "$root" -type d -exec chmod 755 {} +
 cat > "$root/DEBIAN/control" <<CONTROL
