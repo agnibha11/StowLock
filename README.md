@@ -21,8 +21,7 @@
 </div>
 
 StowLock looks after the files on your external drive. It makes scheduled backups with
-older versions, keeps folders in sync, and protects self-encrypting drives with a password. It is an open-source
-alternative to Seagate Toolkit that works the same way on Windows and Ubuntu, with no account and no cloud.
+older versions, keeps folders in sync, and protects self-encrypting drives with a password.
 
 > [!IMPORTANT]
 > StowLock is in early development. Drive password features have been tested only on
