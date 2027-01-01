@@ -20,6 +20,7 @@ ACCENTS = {False: ("#2b4796", "#27438c", ("#3557ab", "#1f3478"), ("#e6ecf9", "#f
 LOOKS = """
 button.suggested-action {{ background-image: linear-gradient(160deg, {top}, {bottom}); }}
 progressbar > trough > progress {{ background-image: linear-gradient(90deg, {bottom}, {top}); }}
+progressbar > text {{ color: @window_fg_color; opacity: 1; }}
 window.stowlock {{ background-image: linear-gradient(170deg, {above}, {below} 55%); }}
 window.message {{ background-image: linear-gradient(170deg, mix({above}, {top}, {lift}), {above}); }}
 button, row.activatable {{ transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms; }}
