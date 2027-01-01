@@ -275,8 +275,10 @@ class Syncer:
                         result.problems.append([system.short(self._path(1 - side, place)), fsops.explain(error)])
                     continue
                 for start, new in moved:
+                    alone = start in there  # a file, so that the whole list is not searched for each of many
                     for names in (there, base):
-                        for name in [n for n in names if n == start or n.startswith(start + "/")]:
+                        for name in [n for n in ((start,) if alone else names)
+                                     if n in names and (n == start or n.startswith(start + "/"))]:
                             now = new + name[len(start):]
                             names.setdefault(now, names[name])
                             del names[name]
