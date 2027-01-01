@@ -148,6 +148,8 @@ Commands marked *Pending* are built but turned off until they have been tested o
 
 ### Drives with built-in encryption
 
+#### Seagate and LaCie
+
 These drives have AES-256 hardware encryption and are listed by Seagate as working with
 [Seagate Secure](https://www.seagate.com/manuals/lacie/software/toolkit/secure). StowLock's password
 features are expected to work on them, but **none has been tested with StowLock yet**.
@@ -171,14 +173,37 @@ Seagate also advertises password protection on the Ultra Touch hard drive, but i
 list that model. Names alike can differ: a One Touch without "with Password" may have no encryption.
 Run `stowlock security status` to be sure.
 
-> [!WARNING]
-> Password features do **not** work on WD My Passport, WD My Book or Samsung portable SSDs. They
-> use their makers' own password systems. Opal tools have been
-> [reported to ruin some external drives](https://wiki.archlinux.org/title/Self-encrypting_drives),
-> so never force password commands on a drive that is not listed here. Backup, sync and import work
-> on any USB drive that Ubuntu can write to.
+#### Other brands
 
-Have you tried one of these? Please [share your result](https://github.com/agnibha11/StowLock/issues),
+We have not found a ready-made external hard drive from another brand that uses the Opal 2 standard.
+One internal hard drive series does, and can be used in a USB adapter that passes on Opal commands:
+
+| Internal hard drive | Opal standard |
+|---|---|
+| Toshiba MQ01ABU-W series (2.5-inch, 320 and 500 GB) | [Opal 2, tested by WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba) |
+
+Most USB adapters do not pass on these commands. The Sabrent EC-SS31 has been
+[reported to work on Linux](https://github.com/Drive-Trust-Alliance/sedutil/issues/128). Toshiba's drives
+can also be set to erase themselves when connected to another computer, so check a used one first.
+
+#### Password features do not work on
+
+| Drive | Why |
+|---|---|
+| WD My Passport and My Book | WD's own password system |
+| Toshiba Canvio | Toshiba's own Windows software |
+| Buffalo MiniStation | Buffalo's own password system |
+| Transcend StoreJet | Transcend's own software |
+| Samsung portable SSDs | Samsung's own password system |
+| HGST Travelstar Z7K500 and 7K750 Opal models | The older Opal 1 standard |
+
+Backup, sync and import work on any USB drive that Ubuntu can write to, including these.
+
+> [!WARNING]
+> Opal tools have been [reported to ruin some external drives](https://wiki.archlinux.org/title/Self-encrypting_drives),
+> such as WD My Book. Never force password commands on a drive that is not listed as expected to work.
+
+Have you tried StowLock's password features? Please [share your result](https://github.com/agnibha11/StowLock/issues),
 without any password, recovery code, SID or PSID.
 
 ### If you forget your password
