@@ -1,0 +1,45 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libadwaita mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-ntldd
+      - name: Check that the window toolkit works here
+        run: |
+          python - <<'PY'
+          import sys, os, platform
+          os.environ["GSK_RENDERER"] = "cairo"
+          import gi
+          gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
+          from gi.repository import Adw, Gtk, GLib
+          print(sys.version, platform.platform())
+          print("GTK", Gtk.get_major_version(), Gtk.get_minor_version(), "Adw", Adw.VERSION_S, "display", Gtk.init_check())
+          Adw.init()
+          loop = GLib.MainLoop(); w = Adw.Window(title="x", default_width=400, default_height=300)
+          page = Adw.PreferencesPage(); g = Adw.PreferencesGroup(title="Hello"); g.add(Adw.ActionRow(title="Row")); page.add(g); w.set_content(page)
+          w.present(); GLib.timeout_add(1500, lambda: (print("shown", w.get_width(), w.get_height(), Gtk.Settings.get_default().get_property("gtk-font-name")), loop.quit())); loop.run()
+          PY
+      - name: Size of what a package needs
+        run: |
+          cd /ucrt64
+          for f in bin/libgtk-4-1.dll bin/libadwaita-1-0.dll bin/libgirepository-2.0-0.dll lib/python3*/site-packages/gi/_gi*.pyd; do ntldd -R $f; done | grep -io '[a-z]:\\[^ ]*ucrt64[^ ]*' | sort -u > /tmp/dlls; wc -l < /tmp/dlls
+          cat /tmp/dlls | tr '\\' '/' | xargs du -ch | sort -h | tail -12
+          pacman -Ss ucrt-x86_64 | grep -iE 'pyinstaller|smartmon|cx.freeze|nsis|innoset|nuitka' || true
+          du -sh share/icons/Adwaita share/glib-2.0/schemas lib/python3*/ lib/girepository-1.0
+      - name: Installer tool
+        shell: pwsh
+        run: Get-ChildItem "C:\Program Files (x86)\Inno Setup*","C:\Program Files (x86)\NSIS" -ErrorAction SilentlyContinue | Select-Object FullName
