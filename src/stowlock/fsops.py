@@ -34,6 +34,7 @@ BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
+NO_LOG = "vfat", "msdos", "exfat", "ntfs3", "ntfs", "fuseblk", "hfs", "hfsplus"  # a power cut loses any part there
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
@@ -247,7 +248,7 @@ def save(path, data):
             raise
         os.chmod(path, stat.S_IWRITE)  # Windows does not replace read-only files either
         patient(os.replace, temp, path)
-    _sync_folder(os.path.dirname(path))
+    save_names(os.path.dirname(path))
 
 
 def make_parent(root, rel):
@@ -269,19 +270,43 @@ def make_folder(root, path):
     make_parent(root, os.path.relpath(path, root).replace(os.sep, "/") + "/-")
 
 
-def _sync_folder(path):
+def save_names(*folders, sure=True):
+    """Have the names of these folders, all on one drive, and of what is in them on that drive.
+
+    sure=False is for names that another wait follows.
+    """
     if WINDOWS:
-        return  # it has no way to flush a folder; renames are logged by NTFS
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    except OSError:
+        from .windows import api
+        if sure or api.file_system(folders[0]) not in ("NTFS", "ReFS"):  # these log all names with the next file
+            api.save_names(folders[0])
         return
+    alone = _kind(folders[0]) in NO_LOG
+    for folder in folders:
+        number = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if alone and not _shared(number):
+                _linux("syncfs", number)
+                _sync_folder(number)
+                return
+            _sync_folder(number)
+        finally:
+            os.close(number)
+        while alone and not os.path.ismount(folder):  # each folder is saved for itself there, also a new one
+            folder = os.path.dirname(folder)
+            number = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                _sync_folder(number)
+            finally:
+                os.close(number)
+
+
+def _sync_folder(number):
     try:
-        os.fsync(fd)
-    except OSError:
-        pass  # some filesystems cannot flush folders
-    finally:
-        os.close(fd)
+        os.fsync(number)
+    except OSError as error:
+        if is_fatal(error):
+            raise
+        # Some filesystems cannot flush folders.
 
 
 def _linux(call, number, *args):
@@ -377,16 +402,21 @@ def _free_name(path):
     raise FileProblem("too many archived copies of this file")
 
 
+def _kind(folder):
+    """The filesystem that a folder is on, as Linux calls it. "" when it is not known."""
+    device = os.stat(folder).st_dev
+    device = f"{os.major(device)}:{os.minor(device)}"
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as mounts:
+        return next((line.split(" - ")[1].split()[0] for line in mounts if line.split()[2] == device), "")
+
+
 def _holds_less(folder):
     """FAT32 ends at 4 GB. Ubuntu would copy all of them each time before it says so, and Windows calls the
     drive full, which would end every backup there."""
     if WINDOWS:
         from .windows import api
         return api.file_system(folder).startswith("FAT")
-    device = os.stat(folder).st_dev
-    with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as mounts:
-        return any(line.split()[2] == f"{os.major(device)}:{os.minor(device)}"
-                   and line.split(" - ")[1].split()[0] in ("vfat", "msdos") for line in mounts)
+    return _kind(folder) in ("vfat", "msdos")
 
 
 def _write_temp(source, folder, mode=None, moved=None, later=None):
@@ -466,6 +496,7 @@ def move_aside(root, rel, archive):
             raise
         temp, copied = _write_temp(source, os.path.dirname(target))
         patient(os.rename, temp, target)
+        save_names(os.path.dirname(target))  # without its name, nobody would find it after the original is gone
         if entry(source) != copied:
             raise FileProblem("the file changed while it was being archived") from None
         remove(source)
@@ -522,7 +553,8 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
                 raise FileProblem("a folder with the same name is in the way")
             if archive is None:
                 raise FileProblem("a file with this name already exists")
-            move_aside(root, rel, archive)
+            # Otherwise a power cut could leave the new file, but the old one nowhere.
+            save_names(os.path.dirname(move_aside(root, rel, archive)), sure=False)
         patient(os.rename, temp, target)
     except BaseException:
         try:
@@ -530,7 +562,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
         except OSError:
             pass
         raise
-    _sync_folder(os.path.dirname(target))
+    save_names(os.path.dirname(target), sure=False)
     placed = entry(target)
     if placed is None:
         raise OSError(errno.ENODEV, UNPLUGGED)
@@ -607,8 +639,8 @@ def _put_group(group, root, moved, start):
             except (OSError, FileProblem) as error:
                 stop_if_fatal(error, root)
                 found.append((file, None, None, error))
-        for folder in {os.path.dirname(at(root, file.rel)) for file, _, _, error in found if error is None}:
-            _sync_folder(folder)
+        if folders := {os.path.dirname(at(root, file.rel)) for file, _, _, error in found if error is None}:
+            save_names(*folders, sure=False)
         if any(error is None and placed is None for _, _, placed, error in found):
             raise OSError(errno.ENODEV, UNPLUGGED)
     finally:

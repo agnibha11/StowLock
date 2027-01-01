@@ -112,6 +112,22 @@ def write_out(number):
     return ntdll.NtFlushBuffersFileEx(msvcrt.get_osfhandle(number), 2, None, 0, answer) == 0  # 2: no wait for that memory
 
 
+def save_names(path):
+    """Have every name on the drive of this path written out. False if Windows cannot do that.
+
+    Only flushing the drive's top folder does this without administrator rights. A flush of the folder itself
+    and a rename that "writes through" both come back with the name still only in memory.
+    """
+    root = ctypes.create_unicode_buffer(32768)
+    if not kernel32.GetVolumePathNameW(path, root, len(root)):
+        return False
+    try:
+        with Device(root.value, 4, 0x02000000, share=7) as top:  # the right to add folders, which everyone has
+            return bool(kernel32.FlushFileBuffers(top.handle))
+    except OSError:
+        return False
+
+
 def error():
     return ctypes.WinError(ctypes.get_last_error())
 

@@ -5,7 +5,7 @@ disk and file system drivers, drive letters or udisks, and permission step are a
 
     python tests/usb_check.py PART [--bridge scsi|ata] [--locked denied|unreadable|aborted]
 
-Parts: life, cable, backup, drive-test, other-tools (Ubuntu), make-travel and use-travel (one drive, both systems).
+Parts: life, cable, backup, sync, drive-test, other-tools (Ubuntu), make-travel and use-travel (one drive, both systems).
 Meant for a test machine: it needs administrator rights, and on Ubuntu the installed package.
 """
 import argparse
@@ -459,6 +459,54 @@ def backup():
     shutil.rmtree(home, ignore_errors=True)
 
 
+def sync():
+    """A synced folder whose cable is pulled in the middle of a run, and at the moment one is finished.
+
+    The system may not have written everything by then. A name that the drive has lost must not look like
+    a file that somebody deleted there.
+    """
+    home = tempfile.mkdtemp(prefix="stowlock-")
+    os.environ.update(XDG_CONFIG_HOME=os.path.join(home, "config"), XDG_STATE_HOME=os.path.join(home, "state"))
+    docs, rng, pulled = os.path.join(home, "Notes"), random.Random(11), 0
+    write(docs, {f"folder {n % 7}/note {n}.bin": rng.randbytes(rng.randrange(1, 60_000)) for n in range(60)})
+    config.set_profile("Asha", "")
+    jobs.add_sync("Notes", docs, volume(), live=False)
+    jobs.run("Notes")
+    disk.unsaved = []  # the worst that a real drive may do
+    for turn in range(10):
+        names = sorted(read(docs))
+        write(docs, {name: rng.randbytes(rng.randrange(1, 60_000)) for name in rng.sample(names, 8)})
+        for name in rng.sample(names, 3):
+            os.remove(os.path.join(docs, *name.split("/")))
+        write(docs, {f"new {turn}/{n % 5}/{n}.bin": rng.randbytes(rng.randrange(1, 60_000)) for n in range(25)})
+        wanted = read(docs)
+        disk.unplug_at = rng.randrange(200, 5_000) if turn % 2 else None
+        try:
+            jobs.run("Notes")
+            how = "right after the end"
+        except Exception as error:  # noqa: BLE001
+            how = f"in the middle ({type(error).__name__} {str(error)[:60]})"
+            pulled += 1
+        disk.unplug_at = None
+        plug.unplug()
+        clean_up()
+        connect()
+        place = jobs.folder(jobs.get("Notes"), volume().mount)
+        there = {k: v for k, v in read(place).items() if ".stowlock-" not in k}
+        print(f"    the cable went {how}: {sum(there.get(k) != v for k, v in wanted.items())} files not on the drive, "
+              f"{len(set(there) - set(wanted))} too many")
+        result = jobs.run("Notes")
+        now = read(docs)
+        check(f"{turn}: no file vanished from the computer or came back to it", now == wanted and not result.problems,
+              (sorted(set(wanted) ^ set(now))[:5], result.problems))
+        check(f"{turn}: the drive has the same files", {
+            k: v for k, v in read(place).items() if ".stowlock-" not in k} == wanted)
+    check("the cable was pulled while it wrote", pulled >= 3, pulled)
+    disk.unsaved = None
+    check("the older files on the drive are unharmed", same_files())
+    shutil.rmtree(home, ignore_errors=True)
+
+
 def automatic(docs):
     """The background service, started by the system: unlock the drive, and the backup runs by itself."""
     own = os.path.expanduser("~/.config/stowlock")
@@ -601,7 +649,7 @@ if __name__ == "__main__":
             connect()
         else:
             write(os.path.join(prepare().mount, "Files"), FILES)
-        {"life": life, "cable": cable, "backup": backup, "other-tools": other_tools, "make-travel": make_travel, "drive-test": drive_test,
+        {"life": life, "cable": cable, "backup": backup, "sync": sync, "other-tools": other_tools, "make-travel": make_travel, "drive-test": drive_test,
          "use-travel": use_travel}[OPTIONS.part]()
         if plug.error:
             raise plug.error

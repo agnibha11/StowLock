@@ -118,8 +118,14 @@ class Disk:
         self.sense, self.fresh, self.refused, self.log = GOOD, True, 0, []
         self.seen = collections.deque(maxlen=12)
         self.unplug_at = None  # pull the cable after this many more written sectors
+        self.unsaved = None  # as a list, the drive forgets what is only in its write cache when the cable goes
 
     def power_on(self):
+        for at, old in reversed(self.unsaved or ()):
+            self.file.seek(at)
+            self.file.write(old)
+        if self.unsaved:
+            self.unsaved.clear()
         if self.chip:
             self.chip.power_cycle()
         self.sense, self.fresh = GOOD, True
@@ -151,6 +157,8 @@ class Disk:
     def carry_out(self, code, c, wanted, data):
         if code in (0x00, 0x1E, 0x2F, 0x35, 0x91, 0x1B):  # ready, keep in, verify, save, start or stop
             if code in (0x35, 0x91):
+                if self.unsaved:
+                    self.unsaved.clear()
                 os.fsync(self.file.fileno())
             return b""
         if code == 0x12:
@@ -208,6 +216,9 @@ class Disk:
         self.file.seek(at * SECTOR)
         if code not in (0x0A, 0x2A, 0x8A, 0xAA):
             return self.file.read(count * SECTOR)
+        if self.unsaved is not None:
+            self.unsaved.append((at * SECTOR, self.file.read(count * SECTOR)))
+            self.file.seek(at * SECTOR)
         if self.unplug_at is not None:
             self.unplug_at -= count
             if self.unplug_at < 0:

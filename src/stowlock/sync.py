@@ -59,21 +59,29 @@ def claim(mount, folder, job_id, finished):
 
 
 def load_baseline(path):
+    """Returns {name: (computer, drive)}, and the same from before for what the last run may not have finished."""
+    def pair(raw):
+        return raw and (Entry(*raw[0]), Entry(*raw[1]))
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as file:
             raw = json.load(file)
-        return {rel: (Entry(*a), Entry(*b)) for rel, (a, b) in raw.items()}
+        base = {rel: pair(found) for rel, found in raw.items() if found[0]}
+        return base, {rel: pair(found[2]) for rel, found in raw.items() if len(found) > 2}
     except FileNotFoundError:
-        return {}
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        return {}  # damaged: fall back to a merge that deletes nothing
+        return {}, {}
+    except (ValueError, TypeError, AttributeError, LookupError, RecursionError):
+        return {}, {}  # damaged: fall back to a merge that deletes nothing
 
 
-def save_baseline(path, base):
+def save_baseline(path, base, unsure=()):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = path + ".new"
-    raw = {rel: [[a.size, a.mtime_ns, a.link], [b.size, b.mtime_ns, b.link]]
-           for rel, (a, b) in base.items()}
+
+    def pair(found):
+        return [[one.size, one.mtime_ns, one.link] for one in found]
+    raw = {rel: pair(found) for rel, found in base.items()}
+    for rel in unsure:
+        raw[rel] = [*raw.get(rel, (None, None)), unsure[rel] and pair(unsure[rel])]
     with open(temp, "w", encoding="utf-8", errors="surrogateescape") as file:
         json.dump(raw, file)
         file.flush()
@@ -113,7 +121,15 @@ class Syncer:
         for root in self.roots:
             fsops.remove_stale_temps(root)
         scans = [fsops.scan(root, self.patterns) for root in self.roots]
-        base = load_baseline(self.baseline)
+        base, unsure = load_baseline(self.baseline)
+        for rel, before in unsure.items():
+            # The last run was cut off soon after it changed this file on the drive, which may have forgotten it.
+            # That must not be taken for a change that somebody made there.
+            if not scans[1].unknown(rel) and scans[1].files.get(rel) != base.get(rel, (None, None))[1]:
+                base.pop(rel, None)
+                if before:
+                    base[rel] = before
+        self.before = {rel: before for rel, before in unsure.items() if scans[1].unknown(rel)}
         result = Result()
         for side, found in enumerate(scans):
             for bad, why in found.unreadable.items():
@@ -174,7 +190,7 @@ class Syncer:
 
         existing = list(filter(is_stamp, os.listdir(self.archive))) if os.path.isdir(self.archive) else []
         aside = self.base, f"{self.place}/{next_stamp(existing, now)}"
-        total, number = len(deletes) + len(copies) + len(clashes), 0
+        total, number, finished = len(deletes) + len(copies) + len(clashes), 0, False
         new = [fsops.Copy(rel, self._path(0, rel), now_[0], None, self._mode(0, None))
                for rel, source, now_ in copies if source == 0 and now_[1] is None]
         fresh = {file.rel for file in new}
@@ -188,6 +204,7 @@ class Syncer:
         try:
             for file, copied, placed, error in fsops.put_all(new, drive, aside, start=start):
                 if error is None:
+                    self._on_drive(file.rel, base)
                     base[file.rel] = copied, placed
                     result.copied += 1
                     result.bytes += copied.size
@@ -204,9 +221,17 @@ class Syncer:
                     except (OSError, FileProblem) as error:
                         fsops.stop_if_fatal(error, drive)
                         result.problems.append([item[0], fsops.explain(error)])
+            if total:
+                old = fsops.at(*aside)
+                fsops.save_names(drive, *([old] if os.path.isdir(old) else ()))
+            finished = True
         finally:
-            save_baseline(self.baseline, base)
+            save_baseline(self.baseline, base, () if finished else self.before)
         return result
+
+    def _on_drive(self, rel, base):
+        """Called before the memory of a file that was just changed on the drive is updated."""
+        self.before.setdefault(rel, base.get(rel))
 
     def _follow_case(self, scans, base, can):
         """After a.txt became A.txt on one side, rename it on the other one too.
@@ -251,6 +276,8 @@ class Syncer:
             raise FileProblem("the file came back meanwhile; it will be retried")
         fsops.move_aside(self.roots[side], rel, aside)
         fsops.prune_empty_parents(self.roots[side], rel)
+        if side:
+            self._on_drive(rel, base)
         base.pop(rel, None)
         result.removed += 1
 
@@ -259,6 +286,8 @@ class Syncer:
         copied, placed = fsops.put(self._path(source, rel), self.roots[1 - source], rel,
                                    aside, expect=now_[1 - source],
                                    mode=self._mode(source, now_[1 - source]))
+        if source == 0:
+            self._on_drive(rel, base)
         base[rel] = (copied, placed) if source == 0 else (placed, copied)
         result.copied += 1
         result.bytes += copied.size
@@ -282,6 +311,7 @@ class Syncer:
             first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
                                       mode=self._mode(loser, now_[winner]))
             kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
+            self._on_drive(spare, base)
             base[spare] = (second, twin) if winner == 0 else (twin, second)
         self._copy((rel, winner, now_), base, aside, result, names)
         result.conflicts.append(spare)

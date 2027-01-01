@@ -329,7 +329,7 @@ class BackupSet:
         if only and not chosen:
             raise ValueError("nothing in that version matches: " + ", ".join(only))
         result, checked = Result(), set()
-        for number, (rel, (kept, size, _, link, _, mode)) in enumerate(sorted(chosen.items()), 1):
+        for number, (rel, (kept, size, date, link, _, mode)) in enumerate(sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
             label, _, inner = rel.partition("/")
@@ -358,6 +358,10 @@ class BackupSet:
                 found = fsops.entry(stored)
                 if found is None or (found.link, found.size) != (link, size):
                     raise FileProblem("the stored copy is missing or damaged")
+                if link is None and abs(found.mtime_ns - date) > fsops.TOLERANCE_NS and not \
+                        fsops.moved_clock(found.mtime_ns, date):
+                    result.problems.append([rel, "the stored copy has another date than the backup list says, so it "
+                                            "may be from another version"])
                 destination = fsops.at(root, place)
                 if os.path.lexists(destination):
                     if fsops.same_content(stored, destination):

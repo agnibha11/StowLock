@@ -8,6 +8,7 @@ import random
 import shutil
 import subprocess
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -969,6 +970,105 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
         assert contents <= everything() and set(tree(pc).values()) == wanted, at
     assert steps > 30
     print(steps, "pulls")
+
+
+def test_a_sync_that_was_cut_off_does_not_trust_a_forgetful_drive(pair, monkeypatch):
+    """A drive can lose what it got in the last seconds. That must not look as if somebody had changed it there."""
+    pc, usb, job, archive = pair
+    for name in ("same", "edited", "deleted", "both", "d/later"):
+        write(pc, name, f"first {name}", 1_000_000_000)
+    assert not job.run().problems
+    before = usb.with_name("before")
+    write(pc, "edited", "second", 1_500_000_000), write(pc, "new/1", "1"), write(pc, "new/2", "2")
+    (pc / "deleted").unlink()
+    write(pc, "both", "mine", 1_700_000_000), write(usb, "both", "theirs", 1_600_000_000)
+    shutil.copytree(usb, before)
+
+    def gone(*_, **__):
+        raise OSError(errno.EIO, "the cable was pulled out")
+    with monkeypatch.context() as patch:
+        real = fsops.save_names
+        patch.setattr(fsops, "save_names", lambda *folders, **more: (
+            gone() if folders[0] == job.roots[1] and not more else real(*folders, **more)))  # after the very last change
+        with pytest.raises(OSError):
+            job.run()
+    mine = {k: v for k, v in tree(pc).items()}
+    assert mine["both"] == "mine" and "theirs" in mine.values()
+    shutil.rmtree(usb), shutil.copytree(before, usb), shutil.rmtree(archive, ignore_errors=True)  # it forgot everything
+    assert not job.run().problems
+    assert tree(pc) == mine == {k: v for k, v in tree(usb).items() if k != sync.MARKER}
+    (usb / "new/1").unlink()  # what a person deletes after a run that ended well stays deleted
+    assert not job.run().problems
+    assert not (pc / "new/1").exists() and not job.run().changed
+
+
+@pytest.mark.parametrize("other_drive", [False, True])
+def test_an_old_copy_is_safe_before_the_new_one_takes_its_place(tmp_path, monkeypatch, other_drive):
+    steps, drive, pc = [], tmp_path / "drive", tmp_path / "pc"
+    write(drive, "d/a", "old"), write(pc, "a", "new"), (drive / "archive").mkdir()
+    rename, unlink, save = os.rename, os.unlink, fsops.save_names
+
+    def renamed(old, new):
+        if other_drive and "archive" in str(new) and fsops.PREFIX not in str(old):
+            raise OSError(errno.EXDEV, "another drive")
+        steps.append("name " + os.path.relpath(new, drive).replace(os.sep, "/"))
+        rename(old, new)
+    monkeypatch.setattr(os, "rename", renamed)
+    monkeypatch.setattr(os, "unlink", lambda path: (steps.append("delete " + os.path.basename(path)), unlink(path)))
+    monkeypatch.setattr(fsops, "save_names", lambda *folders, **more: (
+        steps.append("save " + os.path.relpath(folders[0], drive).replace(os.sep, "/")), save(*folders, **more)))
+    fsops.put(str(pc / "a"), str(drive), "d/a", (str(drive / "archive"), "run"))
+    both = [s for s in steps if s.startswith(("save", "delete"))] if other_drive else steps
+    first = ["save archive/run/d", "delete a", "save archive/run/d"] if other_drive else [
+        "name archive/run/d/a", "save archive/run/d", "name d/a"]
+    assert both == first + ["save d"]
+    assert tree(drive) == {"d/a": "new", "archive/run/d/a": "old"}
+
+
+def test_a_restore_says_when_another_version_took_the_place(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "set"))
+    write(src, "a", "one"), write(src, "b", "same")
+    first, _ = store.run([str(src)], now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    write(src, "a", "two", 2_000_000_000)
+    store.run([str(src)], now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert not store.restore(first, target=str(tmp_path / "out"))[1].problems
+    shutil.rmtree(tmp_path / "set/versions")  # the old copy is lost, and the new one has the same size
+    result = store.restore(first, target=str(tmp_path / "out 2"))[1]
+    assert [p[0] for p in result.problems] == ["s/a"] and "another version" in result.problems[0][1]
+    os.utime(store.locate("s/b", first), ns=(1, 1_000_000_000 - 7200 * 10**9))  # only the clock of a FAT drive
+    data = store.manifest(first)
+    data["files"]["s/b"][1] = 1_000_000_000
+    store._save_manifest(first, data)
+    assert [p[0] for p in store.restore(first, target=str(tmp_path / "out 3"))[1].problems] == ["s/a"]
+
+
+def test_names_are_saved_on_drives_without_a_log(tmp_path, monkeypatch):
+    """FAT and NTFS save only the folder that is asked for, not the one that a new folder is in."""
+    if system.WINDOWS:
+        from stowlock.windows import api
+        write(tmp_path, "d/a", "1")
+        assert api.save_names(str(tmp_path / "d")) and api.save_names(system.long(str(tmp_path / "d")))
+        assert not api.save_names("\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\x")
+        return
+    (tmp_path / "x/y").mkdir(parents=True)
+    saved, whole, fsync = [], [], os.fsync
+    monkeypatch.setattr(os, "fsync", lambda number: (saved.append(os.readlink(f"/proc/self/fd/{number}")), fsync(number)))
+    monkeypatch.setattr(fsops, "_linux", lambda call, number, *_: whole.append(call))
+    monkeypatch.setattr(os.path, "ismount", lambda path: path == str(tmp_path))
+    place = str(tmp_path / "x/y")
+    for kind, shared, folders in (("ext4", False, [place]), ("vfat", False, [place]),
+                                  ("ntfs3", True, [place, str(tmp_path / "x"), str(tmp_path)])):
+        saved.clear(), whole.clear()
+        monkeypatch.setattr(fsops, "_kind", lambda _: kind)
+        monkeypatch.setattr(fsops, "_shared", lambda _: shared)
+        fsops.save_names(place)
+        assert saved == folders and whole == (["syncfs"] if kind == "vfat" else [])
+
+    def broken(_):
+        raise OSError(errno.EIO, "I/O error")
+    monkeypatch.setattr(os, "fsync", broken)
+    with pytest.raises(OSError):  # the original must not be deleted then
+        fsops.save_names(place)
 
 
 # ---------- what people have on Windows ----------
