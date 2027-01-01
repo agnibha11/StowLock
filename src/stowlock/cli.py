@@ -1,0 +1,397 @@
+"""The stowlock command."""
+import argparse
+import getpass
+import json
+import os
+import sys
+
+from . import __version__, config, daemon, drives, jobs, security, sync
+from .opal.drive import SecurityError
+from .opal.protocol import ProtocolError
+from .opal.transport import TransportError
+
+ERRORS = (jobs.JobError, drives.DriveError, SecurityError, ProtocolError, TransportError,
+          sync.TooManyDeletions, ValueError, OSError)
+
+
+def size(number):
+    if number is None:
+        return "?"
+    for unit in ("B", "kB", "MB", "GB", "TB"):
+        if number < 1000 or unit == "TB":
+            return f"{number:.0f} {unit}" if unit == "B" else f"{number:.1f} {unit}"
+        number /= 1000
+
+
+def progress(number, total, name):
+    if sys.stderr.isatty():
+        line = f"[{number}/{total}] {name}"
+        printable = "".join(c if c.isprintable() else "?" for c in line)
+        sys.stderr.write("\r\x1b[K" + printable[:100] + ("\n" if number == total else ""))
+        sys.stderr.flush()
+
+
+def show(text):
+    print(str(text).encode(errors="backslashreplace").decode())
+
+
+def report(result, what="Done"):
+    parts = [f"{result.copied} copied ({size(result.bytes)})"]
+    if result.removed:
+        parts.append(f"{result.removed} removed and kept in the archive")
+    show(f"{what}: " + ", ".join(parts))
+    for path in result.conflicts:
+        show(f"  kept both versions: {path}")
+    for path, why in result.problems:
+        show(f"  not handled: {path} ({why})")
+    return 1 if result.problems else 0
+
+
+def ask(question, default=""):
+    shown = f"{question} [{default}]: " if default else f"{question}: "
+    return input(shown).strip() or default
+
+
+def yes(question, default=True):
+    while True:
+        answer = ask(question + (" (Y/n)" if default else " (y/N)")).lower()
+        if not answer:
+            return default
+        if answer in ("y", "yes", "n", "no"):
+            return answer[0] == "y"
+
+
+def read_password(prompt="Drive password: "):
+    """From the terminal without echo, or one line on standard input."""
+    if sys.stdin.isatty():
+        return getpass.getpass(prompt)
+    return sys.stdin.readline().rstrip("\n")
+
+
+def new_password():
+    password = read_password("New drive password: ")
+    score, tip = security.strength(password)
+    print("Strength: " + ("very weak", "weak", "fair", "good", "strong")[score]
+          + (f". {tip}" if tip else ""))
+    if read_password("Repeat the password: ") != password:
+        raise SecurityError("the two passwords are different")
+    return password
+
+
+# ---------- commands ----------
+
+def cmd_setup(args):
+    print("Welcome to StowLock. This takes about a minute. Nothing leaves this computer.\n")
+    old = config.load()["profile"] or {}
+    config.set_profile(ask("Your name", old.get("name", "") or getpass.getuser()),
+                       ask("Email (optional, only shown to you)", old.get("email", "")))
+    while not (ready := [v for v in drives.volumes() if v.mount]):
+        if not yes("\nNo external drive found. Plug one in. Look again?"):
+            print("Profile saved. Run 'stowlock setup' again when the drive is connected.")
+            return 0
+    print("\nDrives:")
+    for number, volume in enumerate(ready, 1):
+        show(f"  {number}. {volume.label} ({size(volume.size)}, {size(volume.free)} free)")
+    while True:
+        choice = ask("Which drive", "1")
+        if choice.isdigit() and 1 <= int(choice) <= len(ready):
+            volume = ready[int(choice) - 1]
+            break
+    if yes("\nBack up your folders to it?"):
+        home = os.path.expanduser("~")
+        usual = [f for f in ("Documents", "Pictures", "Desktop", "Music", "Videos")
+                 if os.path.isdir(os.path.join(home, f))]
+        print("Folders, separated by commas.")
+        folders = [f.strip() for f in ask("Folders", ", ".join(usual)).split(",") if f.strip()]
+        every = ask("How often (hourly, daily, weekly, monthly, manual)", "daily")
+        at = ask("At what time", "18:00") if every in ("daily", "weekly", "monthly") else "18:00"
+        job = jobs.add_backup("My backup", [os.path.join(home, os.path.expanduser(f)) for f in folders],
+                              volume, jobs.schedule(every, at))
+        show(f"Created {job['name']!r}.")
+    if yes("\nCreate a Mirror folder that stays the same on the computer and the drive?", False):
+        job = jobs.add_mirror(volume, ask("Mirror folder", "~/Mirror"))
+        show(f"Created. Anything you put in {job['path']} is copied both ways.")
+    if config.load()["jobs"] and yes("\nRun jobs automatically in the background?"):
+        try:
+            daemon.service_switch(True)
+            print("The background service is on.")
+        except jobs.JobError as error:
+            print(f"{error}\nYou can still run jobs with 'stowlock run'.")
+    print("\nDrive password: see 'stowlock security status'. All done.")
+    return 0
+
+
+def cmd_profile(args):
+    if args.name or args.email is not None:
+        old = config.load()["profile"] or {}
+        config.set_profile(args.name or old.get("name", ""),
+                           old.get("email", "") if args.email is None else args.email)
+    found = config.load()["profile"]
+    show(f"{found['name']}  {found['email']}".strip() if found else "No profile yet. Run 'stowlock setup'.")
+
+
+def cmd_drives(args):
+    found = drives.external()
+    if args.json:
+        print(json.dumps([{**vars(d), "volumes": [vars(v) for v in d.volumes]} for d in found], indent=2))
+        return
+    if not found:
+        print("No external drive is connected.")
+    for drive in found:
+        show(f"{drive.name}  {size(drive.size)}  {drive.path}")
+        for v in drive.volumes:
+            state = f"{v.mount}, {size(v.free)} free" if v.mount else "not mounted"
+            show(f"  {v.label}  [{v.uuid}]  {v.fstype}  {state}")
+
+
+def cmd_mount(args):
+    drives.mount(drives.find(args.drive, mounted=False))
+    show("Mounted at " + str(drives.find(args.drive).mount))
+
+
+def cmd_eject(args):
+    volume = drives.find(args.drive, mounted=False)
+    drives.eject(next(d for d in drives.external() if any(v.path == volume.path for v in d.volumes)))
+    print("It is safe to unplug the drive.")
+
+
+def cmd_backup(args):
+    plan = jobs.schedule(args.every, args.at, args.day)
+    job = jobs.add_backup(args.name, args.folders, drives.find(args.drive), plan, args.keep, args.exclude)
+    show(f"Created {job['name']!r}. Run it now with: stowlock run {job['id']}")
+
+
+def cmd_mirror(args):
+    job = jobs.add_mirror(drives.find(args.drive), args.folder)
+    show(f"{job['path']} now mirrors to {job['drive_label']}. Start it with: stowlock run {job['id']}")
+
+
+def cmd_sync(args):
+    job = jobs.add_sync(args.name, args.folder, drives.find(args.drive), not args.manual, args.exclude)
+    show(f"Created {job['name']!r}. Start it with: stowlock run {job['id']}")
+
+
+def cmd_jobs(args):
+    found = config.load()["jobs"]
+    if args.json:
+        print(json.dumps(found, indent=2))
+        return
+    if not found:
+        print("No jobs yet. Run 'stowlock setup'.")
+    for job in found:
+        when = job["schedule"]["every"] if job["type"] == "backup" else ("live" if job["live"] else "manual")
+        show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
+             f"last finished {job['last_ok'] or 'never'})")
+
+
+def cmd_run(args):
+    chosen = [jobs.get(args.job)] if args.job else config.load()["jobs"]
+    if not chosen:
+        raise jobs.JobError("there are no jobs yet. Run 'stowlock setup'")
+    worst = 0
+    for job in chosen:
+        try:
+            worst = max(worst, report(jobs.run(job["id"], args.confirm_deletes, progress), job["name"]))
+        except ERRORS as error:
+            if args.job:
+                raise
+            show(f"{job['name']}: {error}")
+            worst = 1
+    return worst
+
+
+def cmd_remove(args):
+    job = jobs.remove(args.job)
+    show(f"Removed the job {job['name']!r}. Its files were not deleted.")
+
+
+def cmd_restore(args):
+    found = jobs.backup_sets()
+    if not args.backup:
+        for item in found:
+            show(f"{item['name']}  (from {item['computer']}, on {item['drive']})")
+            for run in item["runs"]:
+                print(f"  {run}")
+        if not found:
+            print("No backups found on the connected drives.")
+        return 0
+    found = [i for i in found if args.backup in (i["name"], f"{i['computer']}/{i['name']}")]
+    if len(found) != 1:
+        raise jobs.JobError("no such backup on the connected drives" if not found else
+                            "several backups have this name; write it as COMPUTER/NAME")
+    item = found[0]
+    version = args.version or item["runs"][-1]
+    if version not in item["runs"]:
+        raise jobs.JobError(f"there is no version {version}")
+    if args.list:
+        for path in sorted(item["store"].manifest(version)["files"]):
+            show(path)
+        return 0
+    if args.to is None and not args.in_place:
+        raise jobs.JobError("choose --to FOLDER, or --in-place to restore to the original folders")
+    return report(jobs.restore(item, version, args.only, args.to, progress), "Restored")
+
+
+def cmd_import(args):
+    source, volume = drives.find(args.source), drives.find(args.to)
+    if args.auto is not None:
+        jobs.set_auto_import(source, volume, args.auto)
+        show(f"Automatic import from {source.label} is {'on' if args.auto else 'off'}.")
+        if not args.auto:
+            return 0
+    return report(jobs.run_import(source, volume, progress), "Imported")
+
+
+def cmd_history(args):
+    for r in config.history(args.limit):
+        text = r["error"] if not r["ok"] else (f"{r['copied']} copied, {r['removed']} removed, "
+                                               f"{len(r['problems'])} not handled")
+        show(f"{r['time']}  {r['name']}: {text}")
+
+
+def cmd_service(args):
+    if args.state != "status":
+        daemon.service_switch(args.state == "on")
+    print("Background service: " + daemon.service_state())
+
+
+def describe(info):
+    if not info["supported"]:
+        return ["This drive does not offer password security that StowLock can use."]
+    lines = ["Password security: " + ("on" if info["locking_enabled"] else "off"),
+             "Right now: " + ("locked" if info["locked"] else "unlocked")]
+    if not info["tested"]:
+        lines.append("This model has not been tried with StowLock yet, so changing its "
+                     "password settings is turned off.")
+    if info.get("replug_hint"):
+        lines.append("If the files do not appear, run 'stowlock drives' in a few seconds.")
+    return lines
+
+
+def security_device(name):
+    if name:
+        return name
+    found = [d for d in drives.external() if d.usb]
+    if len(found) != 1:
+        raise SecurityError("connect one USB drive, or name it, for example: --device /dev/sda")
+    return found[0].path
+
+
+def cmd_security(args):
+    device, extra = security_device(args.device), {}
+    if args.action in ("enable", "change", "disable") and args.untested_hardware:
+        show(f"This changes the security settings of {device} on a model that has not been tested.\n"
+             "In the worst case the drive becomes unusable and everything on it is lost.")
+        if ask("Type I HAVE A COPY to go on") != "I HAVE A COPY":
+            raise SecurityError("stopped; nothing was changed")
+        extra["accept_untested"] = True
+    if args.action in ("unlock", "lock"):
+        extra.update(password=read_password(), user=args.user)
+    elif args.action == "enable":
+        extra["password"] = new_password()
+        print("If this password is lost, the files cannot be recovered by anyone.")
+    elif args.action == "change":
+        extra["password"] = read_password("Current drive password: ")
+        extra["new_password"] = new_password()
+    elif args.action == "disable":
+        extra["password"] = read_password()
+    info = security.request(args.action, device, **extra)
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print("\n".join(describe(info)))
+
+
+def cmd_gui(args):
+    from .gui.app import main as gui
+    return gui()
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="stowlock", description="Backup, sync and password security for external drives.")
+    top.add_argument("--version", action="version", version=f"StowLock {__version__}")
+    subs = top.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add(name, run, text):
+        sub = subs.add_parser(name, help=text, description=text)
+        sub.set_defaults(run=run)
+        return sub
+
+    add("setup", cmd_setup, "first-time setup, step by step")
+    s = add("profile", cmd_profile, "show or change your local profile")
+    s.add_argument("--name")
+    s.add_argument("--email", help="use an empty value to remove it")
+    s = add("drives", cmd_drives, "list external drives")
+    s.add_argument("--json", action="store_true")
+    for name, run, text in (("mount", cmd_mount, "mount a drive"),
+                            ("eject", cmd_eject, "unmount a drive so it is safe to unplug")):
+        add(name, run, text).add_argument("drive", help="label, UUID or device")
+    s = add("backup", cmd_backup, "create a scheduled backup with versions")
+    s.add_argument("name")
+    s.add_argument("folders", nargs="+")
+    s.add_argument("--drive", required=True, help="label, UUID or device")
+    s.add_argument("--every", choices=jobs.EVERY, default="daily")
+    s.add_argument("--at", default="18:00", metavar="HH:MM")
+    s.add_argument("--day", choices=jobs.DAYS, default="monday", help="for weekly backups")
+    s.add_argument("--keep", type=int, default=30, help="versions to keep; 0 keeps all (default 30)")
+    s.add_argument("--exclude", action="append", default=[], metavar="PATTERN")
+    s = add("mirror", cmd_mirror, "create a Mirror folder kept the same on both sides")
+    s.add_argument("--drive", required=True)
+    s.add_argument("--folder", default="~/Mirror")
+    s = add("sync", cmd_sync, "keep a folder of your choice the same on both sides")
+    s.add_argument("name")
+    s.add_argument("folder")
+    s.add_argument("--drive", required=True)
+    s.add_argument("--manual", action="store_true", help="only sync when you run it")
+    s.add_argument("--exclude", action="append", default=[], metavar="PATTERN")
+    add("jobs", cmd_jobs, "list jobs").add_argument("--json", action="store_true")
+    s = add("run", cmd_run, "run one job, or all of them")
+    s.add_argument("job", nargs="?")
+    s.add_argument("--confirm-deletes", action="store_true",
+                   help="allow a sync that would delete most files")
+    add("remove", cmd_remove, "forget a job but keep its files").add_argument("job")
+    s = add("restore", cmd_restore, "list backups, or restore files from one")
+    s.add_argument("backup", nargs="?")
+    s.add_argument("--version", help="default: the newest")
+    s.add_argument("--only", action="append", default=[], metavar="PATH", help="a file or folder from --list")
+    where = s.add_mutually_exclusive_group()
+    where.add_argument("--to", metavar="FOLDER")
+    where.add_argument("--in-place", action="store_true", help="original folders; existing files are kept")
+    s.add_argument("--list", action="store_true", help="show the files in a version")
+    s = add("import", cmd_import, "copy files from a card or USB stick to a drive")
+    s.add_argument("source")
+    s.add_argument("--to", required=True, metavar="DRIVE")
+    s.add_argument("--auto", action=argparse.BooleanOptionalAction,
+                   help="also do this whenever the card is connected")
+    s = add("security", cmd_security, "password security of self-encrypting drives")
+    s.add_argument("action", choices=security.ACTIONS)
+    s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
+    s.add_argument("--user", choices=("Admin1", "User1"), default="Admin1", help="advanced: which drive user")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--untested-hardware", action="store_true", help=argparse.SUPPRESS)
+    add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
+    add("service", cmd_service, "background service").add_argument(
+        "state", choices=("on", "off", "status"), nargs="?", default="status")
+    add("daemon", lambda _: daemon.main(), "run the background service in this terminal")
+    add("gui", cmd_gui, "open the window")
+    return top
+
+
+def main(argv=None):
+    top = parser()
+    args = top.parse_args(argv)
+    if not args.command:
+        top.print_help()
+        return 0
+    try:
+        return args.run(args) or 0
+    except ERRORS as error:
+        print(f"stowlock: {error}".encode(errors="backslashreplace").decode(), file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nStopped.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
