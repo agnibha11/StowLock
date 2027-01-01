@@ -1,0 +1,210 @@
+"""Two-way sync between a folder on the computer and one on the drive.
+
+The baseline records what both sides looked like after the last sync, which is
+how a deletion on one side is told apart from a new file on the other.
+"""
+import json
+import os
+import shutil
+from datetime import datetime
+
+from . import fsops
+from .backup import next_stamp
+from .fsops import Entry, FileProblem, Result
+
+MARKER = fsops.PREFIX + "job"
+
+
+class TooManyDeletions(Exception):
+    def __init__(self, count, side):
+        self.count, self.side = count, side
+        super().__init__(f"{count} files are missing from the {side}. Nothing was changed. "
+                         "If you deleted them on purpose, confirm the deletion")
+
+
+def mark(folder, job_id):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, MARKER), "w") as file:
+        file.write(job_id)
+
+
+def check_mark(folder, job_id):
+    try:
+        with open(os.path.join(folder, MARKER)) as file:
+            if file.read().strip() == job_id:
+                return
+    except OSError:
+        pass
+    raise FileNotFoundError(f"the sync folder {folder} is missing or belongs to another job. "
+                            "Nothing was changed")
+
+
+def load_baseline(path):
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
+            raw = json.load(file)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        return {}  # damaged: fall back to a merge that deletes nothing
+    return {rel: (Entry(*a), Entry(*b)) for rel, (a, b) in raw.items()}
+
+
+def save_baseline(path, base):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temp = path + ".new"
+    raw = {rel: [[a.size, a.mtime_ns, a.link], [b.size, b.mtime_ns, b.link]]
+           for rel, (a, b) in base.items()}
+    with open(temp, "w", encoding="utf-8", errors="surrogateescape") as file:
+        json.dump(raw, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp, path)
+
+
+def conflict_name(rel, side, taken):
+    stem, ext = os.path.splitext(rel)
+    when = datetime.now().strftime("%Y-%m-%d %H%M%S")
+    name, number = f"{stem} (conflict, {side} copy {when}){ext}", 2
+    while name in taken:
+        name = f"{stem} (conflict, {side} copy {when} {number}){ext}"
+        number += 1
+    return name
+
+
+class Syncer:
+    SIDES = ("computer", "drive")
+
+    def __init__(self, job_id, computer, drive, archive, baseline,
+                 patterns=fsops.DEFAULT_EXCLUDES):
+        self.job_id = job_id
+        self.roots = (computer, drive)
+        self.archive = archive
+        self.baseline = baseline
+        self.patterns = patterns
+
+    def run(self, allow_deletes=False, progress=None, now=None):
+        computer, drive = self.roots
+        if not os.path.isdir(computer):
+            raise FileNotFoundError(f"the folder {computer} is missing. Nothing was changed")
+        check_mark(drive, self.job_id)
+        for root in self.roots:
+            fsops.remove_stale_temps(root)
+        scans = [fsops.scan(root, self.patterns) for root in self.roots]
+        base = load_baseline(self.baseline)
+        result = Result()
+        for side, found in enumerate(scans):
+            for bad, why in found.unreadable.items():
+                result.problems.append([os.path.join(self.roots[side], bad), why])
+
+        names = set(scans[0].files) | set(scans[1].files) | set(base)
+        names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
+                                          or fsops.excluded(n, self.patterns))}
+        for side, root in enumerate(self.roots):
+            if fsops.ignores_case(root):
+                # Only an addition on the other side can clash here.
+                for rel in fsops.case_clashes(set(scans[0].files) | set(scans[1].files)):
+                    if rel in names and rel not in base:
+                        names.discard(rel)
+                        result.problems.append([rel, "another file has the same name apart "
+                                                     "from upper/lower case"])
+
+        deletes, copies, clashes = [], [], []
+        for rel in sorted(names):
+            now_ = [scans[0].files.get(rel), scans[1].files.get(rel)]
+            old = base.get(rel, (None, None))
+            changed = [now_[side] != old[side] for side in (0, 1)]
+            if not any(changed):
+                continue
+            if now_[0] is None and now_[1] is None:
+                base.pop(rel, None)
+            elif all(changed) or (now_[0] and now_[1]):
+                if now_[0] is None or now_[1] is None:
+                    copies.append((rel, 0 if now_[0] else 1, now_))  # an edit beats a deletion
+                elif self._equal(rel, now_):
+                    base[rel] = (now_[0], now_[1])
+                elif all(changed):
+                    clashes.append((rel, now_))
+                else:
+                    copies.append((rel, changed.index(True), now_))
+            else:
+                side = changed.index(True)
+                if now_[side] is None:
+                    deletes.append((rel, 1 - side, now_))
+                else:
+                    copies.append((rel, side, now_))
+
+        if not allow_deletes:
+            for side in (0, 1):  # side the files vanished from
+                count = sum(1 for _, victim, _ in deletes if victim == 1 - side)
+                emptied = not scans[side].files and count > 3
+                if emptied or (count > 10 and count > len(base) / 2):
+                    raise TooManyDeletions(count, self.SIDES[side])
+        for side in (0, 1):
+            needed = sum(now_[source].size for _, source, now_ in copies if source != side)
+            needed += sum(now_[1 - side].size for _, now_ in clashes)
+            if needed > shutil.disk_usage(self.roots[side]).free:
+                raise OSError(f"not enough space on the {self.SIDES[side]}")
+
+        existing = os.listdir(self.archive) if os.path.isdir(self.archive) else []
+        aside = os.path.join(self.archive, next_stamp(existing, now))
+        total, number = len(deletes) + len(copies) + len(clashes), 0
+        try:
+            for work, items in ((self._delete, deletes), (self._copy, copies),
+                                (self._conflict, clashes)):
+                for item in items:
+                    number += 1
+                    if progress:
+                        progress(number, total, item[0])
+                    try:
+                        work(item, base, aside, result, names)
+                    except (OSError, FileProblem) as error:
+                        if fsops.is_fatal(error):
+                            raise
+                        result.problems.append([item[0], fsops.explain(error)])
+        finally:
+            save_baseline(self.baseline, base)
+        return result
+
+    def _path(self, side, rel):
+        return os.path.join(self.roots[side], rel)
+
+    def _equal(self, rel, now_):
+        try:
+            return fsops.same_content(self._path(0, rel), self._path(1, rel))
+        except OSError:
+            return False
+
+    def _delete(self, item, base, aside, result, names):
+        rel, side, now_ = item
+        if fsops.entry(self._path(side, rel)) != now_[side]:
+            raise FileProblem("the file changed meanwhile; it will be retried")
+        if os.path.lexists(self._path(1 - side, rel)) and \
+                fsops.entry(self._path(1 - side, rel)) is not None:
+            raise FileProblem("the file came back meanwhile; it will be retried")
+        fsops.move_aside(self.roots[side], rel, aside)
+        fsops.prune_empty_parents(self.roots[side], rel)
+        base.pop(rel, None)
+        result.removed += 1
+
+    def _copy(self, item, base, aside, result, names):
+        rel, source, now_ = item
+        copied, placed = fsops.put(self._path(source, rel), self.roots[1 - source], rel,
+                                   aside, expect=now_[1 - source])
+        base[rel] = (copied, placed) if source == 0 else (placed, copied)
+        result.copied += 1
+        result.bytes += copied.size
+
+    def _conflict(self, item, base, aside, result, names):
+        """Keep both: the newer keeps the name, the older gets a conflict name."""
+        rel, now_ = item
+        winner = 0 if now_[0].mtime_ns >= now_[1].mtime_ns else 1
+        loser = 1 - winner
+        spare = conflict_name(rel, self.SIDES[loser], names)
+        names.add(spare)
+        # Copy rather than rename, so a failure halfway leaves both originals.
+        first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None)
+        kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
+        base[spare] = (second, twin) if winner == 0 else (twin, second)
+        result.conflicts.append(spare)
+        self._copy((rel, winner, now_), base, aside, result, names)
