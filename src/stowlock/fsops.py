@@ -674,10 +674,21 @@ def fold(name):
 
 def respell(root, old, new):
     """Change only the upper and lower case of a path below root."""
-    done = ""
+    from .windows import api
+    done, direct = "", api.file_system(root) in ("NTFS", "ReFS")
     for before, after in zip(old.split("/"), new.split("/")):
         if before != after:
-            patient(os.rename, at(root, done + before), at(root, done + after))
+            now, wanted = at(root, done + before), at(root, done + after)
+            if direct:
+                patient(os.rename, now, wanted)
+            else:  # on exFAT, Windows says yes and does nothing, so it takes another name in between
+                between = _free_name(longer(wanted, " (renaming)"))
+                patient(os.rename, now, between)
+                try:
+                    patient(os.rename, between, wanted)
+                except OSError:
+                    patient(os.rename, between, now)
+                    raise
         done += after + "/"
 
 

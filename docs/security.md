@@ -27,7 +27,8 @@ How StowLock protects your drive and your computer, and what no software can pro
 ## Files on a drive
 
 StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
-restore never follow links that lead out of their own folders. File names that Windows cannot use are
+restore never follow links that lead out of their own folders. A backup list that is damaged or forged is
+put aside, and the next backup goes on without it. File names that Windows cannot use are
 reported and left alone. Restoring puts files back only into folders
 that are in your settings, or into one that you choose.
 

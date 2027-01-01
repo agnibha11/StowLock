@@ -36,6 +36,18 @@ def source_labels(sources):
     return labels
 
 
+def _is_list(found):
+    """Whether this has the parts and kinds of values that a backup list has."""
+    def kinds(part, *allowed):
+        return isinstance(found.get(part), dict) and all(type(value) in allowed for value in found[part].values())
+
+    number = (int, type(None))
+    return (isinstance(found, dict) and kinds("names", str) and kinds("links", str) and kinds("sources", str)
+            and kinds("files", list) and all(
+                len(item) == 5 and type(item[0]) is int and type(item[1]) is int and type(item[2]) in (str, type(None))
+                and type(item[3]) in number and type(item[4]) in number for item in found["files"].values()))
+
+
 class BackupSet:
     def __init__(self, root):
         self.root = root = system.long(root)
@@ -56,20 +68,25 @@ class BackupSet:
         return self._stamps(self.manifests, ".json.gz")
 
     def manifest(self, run):
+        """The list of one version. It comes from the drive, so it may be damaged or made by someone else."""
         if not STAMP_RE.fullmatch(run):
             raise ValueError(f"not a backup version: {run}")
-        with gzip.open(os.path.join(self.manifests, run + ".json.gz"), "rt",
-                       encoding="utf-8", errors="surrogateescape") as file:
-            return json.load(file)
+        try:
+            with gzip.open(os.path.join(self.manifests, run + ".json.gz"), "rt",
+                           encoding="utf-8", errors="surrogateescape") as file:
+                found = json.load(file)
+        except (gzip.BadGzipFile, EOFError, ValueError, RecursionError, zlib.error):
+            found = None
+        if not _is_list(found):
+            raise ValueError("the list of this backup version is damaged")
+        return found
 
     def _newest(self):
         """The newest readable manifest. One that a power cut damaged is put aside, or no backup could run again."""
         for run in reversed(self.runs()):
             try:
-                found = self.manifest(run)
-                if isinstance(found, dict) and {"files", "names", "links", "sources"} <= set(found):
-                    return found
-            except (gzip.BadGzipFile, EOFError, ValueError, zlib.error):
+                return self.manifest(run)
+            except ValueError:
                 pass
             path = os.path.join(self.manifests, run + ".json.gz")
             system.patient(os.replace, path, path + ".damaged")

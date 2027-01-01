@@ -144,7 +144,11 @@ def test_files_from_a_cut_off_run_are_listed_by_the_next(tmp_path, monkeypatch):
     assert tree(tmp_path / "first" / "s") == {"same": "1", "edited": "1", "gone": "1"}
 
 
-@pytest.mark.parametrize("damage", [b"", b"\0" * 300, b"half", b"{}"])
+@pytest.mark.parametrize("damage", [
+    b"", b"\0" * 300, b"half", b"{}", b"deep", b"[]", b'{"files": [], "names": {}, "links": {}, "sources": {}}',
+    b'{"files": {"s/f": 5}, "names": {}, "links": {}, "sources": {}}',
+    b'{"files": {"s/f": [1, 2, null, "3", null]}, "names": {}, "links": {}, "sources": {}}',
+    b'{"files": {}, "names": {"s/f": 7}, "links": {}, "sources": {}}'])
 def test_a_damaged_list_does_not_stop_backups(tmp_path, damage):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "1")
@@ -153,7 +157,10 @@ def test_a_damaged_list_does_not_stop_backups(tmp_path, damage):
     second, _ = store.run([str(src)])
     path = tmp_path / "d" / "manifests" / f"{second}.json.gz"
     whole = path.read_bytes()
-    path.write_bytes({b"half": whole[:len(whole) // 2], b"{}": gzip.compress(b"{}")}.get(damage, damage))
+    path.write_bytes({b"half": whole[:len(whole) // 2], b"deep": gzip.compress(b"[" * 200_000)}.get(
+        damage, gzip.compress(damage) if damage[:1] in (b"{", b"[") else damage))
+    with pytest.raises(ValueError, match="list of this backup version is damaged"):
+        store.restore(second, target=str(tmp_path / "damaged"))
     third, result = store.run([str(src)])
     assert not result.problems and store.runs() == [first, third]
     for run, text in ((first, "1"), (third, "22")):
@@ -906,6 +913,60 @@ def test_sync_follows_a_name_whose_case_was_changed(pair, side):
     assert every_file(a) == every_file(b) == {**wanted, "Letter.TXT": "a new text", "photos/y.jpg": "a new photo"}
     result = s.run()
     assert not result.changed and not result.problems
+
+
+@pytest.fixture
+def exfat(monkeypatch):
+    """On exFAT, Windows says yes to a rename that only changes upper and lower case, and does nothing."""
+    from stowlock.windows import api
+    real, kind = os.rename, api.file_system
+
+    def rename(old, new):
+        if os.path.normcase(old) != os.path.normcase(new):
+            real(old, new)
+    monkeypatch.setattr(api, "file_system", lambda path: "exFAT" if f"{os.sep}drive" in str(path) else kind(path))
+    return lambda: monkeypatch.setattr(os, "rename", rename)
+
+
+@on_windows
+def test_sync_changes_the_case_of_names_on_exfat(pair, exfat, monkeypatch):
+    a, b, s, archive = pair
+    put_in(a, {"letter.txt": "1", "Photos/Old/x.jpg": "2", "Photos/y.jpg": "3", "x" * 251 + ".txt": "4"})
+    s.run()
+    os.rename(a / "letter.txt", a / "Letter.TXT")
+    os.rename(a / "Photos", a / "photos")
+    os.rename(a / ("x" * 251 + ".txt"), a / ("X" * 251 + ".txt"))
+    wanted = {"Letter.TXT": "1", "photos/Old/x.jpg": "2", "photos/y.jpg": "3", "X" * 251 + ".txt": "4"}
+    exfat()
+    result = s.run()
+    assert not result.problems and every_file(b) == wanted and not archive.exists()
+    result = s.run()
+    assert not result.changed and not result.problems and every_file(a) == wanted
+
+
+@on_windows
+@pytest.mark.parametrize("step", (1, 2))
+def test_a_name_survives_when_its_case_cannot_be_changed(pair, exfat, monkeypatch, step):
+    a, b, s, _ = pair
+    put_in(a, {"Photos/x.jpg": "1"})
+    s.run()
+    os.rename(a / "Photos", a / "photos")
+    exfat()
+    usual, calls = os.rename, []
+
+    def rename(old, new):
+        if "hotos" in os.path.basename(old):
+            calls.append(old)
+            if len(calls) == step:
+                raise OSError(errno.EACCES, "no")
+        usual(old, new)
+    monkeypatch.setattr(system, "patient", lambda action, *args: action(*args))
+    monkeypatch.setattr(fsops, "patient", lambda action, *args: action(*args))
+    monkeypatch.setattr(os, "rename", rename)
+    s.run()
+    assert every_file(b) == {"Photos/x.jpg": "1"} and every_file(a) == {"photos/x.jpg": "1"}
+    assert not s.run().problems
+    assert every_file(a) == every_file(b) == {"photos/x.jpg": "1"}
 
 
 @on_windows
