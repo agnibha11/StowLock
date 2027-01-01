@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -57,6 +58,27 @@ def test_unplugged_drive_waits_and_writes_nothing(pc):
     with pytest.raises(FileNotFoundError):
         jobs.run("B")
     assert os.listdir(usb.mount) == []
+
+
+def test_a_job_says_when_only_its_drives_name_is_there(pc, capsys):
+    """After a reset the drive has its old name, but it is a new one. Its old plans must not look as if they ran."""
+    home, plugged = pc
+    job = jobs.add_backup("B", [str(home / "home/Documents")], plugged[0])
+    usb = plugged.pop(0)
+    before = os.listdir(usb.mount)
+    assert jobs.away(job, plugged) == "waiting for the drive"
+    with pytest.raises(jobs.DriveAway, match="Stick is not connected. B will wait for it"):
+        jobs.run("B")
+    plugged.append(dataclasses.replace(usb, uuid="U-2"))
+    assert "another drive named Stick" in jobs.away(job, plugged) and "erased" in jobs.away(job, plugged)
+    with pytest.raises(jobs.DriveAway, match="B was made for another drive named Stick, or before it was erased"):
+        jobs.run("B")
+    assert os.listdir(usb.mount) == before
+    assert cli.main(["jobs"]) == 0 and "made for another drive named Stick" in capsys.readouterr().out
+    plugged.append(usb)  # both are there
+    assert jobs.run("B").problems == [] and jobs.away(job, plugged) == "waiting for the drive"
+    cli.main(["jobs"])
+    assert "another drive" not in capsys.readouterr().out
 
 
 def test_bad_jobs_are_refused(pc):

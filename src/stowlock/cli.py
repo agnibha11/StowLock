@@ -245,9 +245,12 @@ def cmd_jobs(args):
         return
     if not found:
         print("No jobs yet. Run 'stowlock setup'.")
+    volumes = drives.volumes() if found else ()
     for job in found:
         when = jobs.EVERY_TEXT.get(job["schedule"]["every"], job["schedule"]["every"]) if job["type"] == "backup" else ("live" if job["live"] else "manual")
         when += ", PAUSED" if job.get("paused") else ""
+        why = jobs.away(job, volumes)
+        when += f", {why}" if why.startswith("made") else ""
         show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
              f"last finished {job['last_ok'] or 'never'})")
 
@@ -452,7 +455,8 @@ def cmd_security(args):
         print("\n".join(describe(info, args.action)))
         if args.action == "erase":
             print("The drive is empty and ready for files, on both Ubuntu and Windows. To protect it, run:\n"
-                  "stowlock security enable")
+                  "stowlock security enable\n"
+                  "Backup plans and synced folders from before no longer run. Remove them and make new ones.")
 
 
 def cmd_gui(args):

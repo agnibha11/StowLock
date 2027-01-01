@@ -255,15 +255,26 @@ def _stop_when_paused(job_id, call):
     return report
 
 
+def away(job, volumes):
+    """Why a job cannot run now. Many drives share a name, and a reset or a format turns a drive into a new one."""
+    label = job["drive_label"]
+    if any(v.label == label for v in volumes) and not any(v.uuid == job["drive"] for v in volumes):
+        return f"made for another drive named {label}, or before it was erased"
+    return "waiting for the drive"
+
+
 def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, background=False, last=...):
     """Run one job now. Returns a fsops.Result.
 
     last is its last_ok when the caller decided to run it. If it has run since then, that is enough.
     """
     job = get(key)
-    mount = drives.mount_of(job["drive"])
+    volumes = drives.volumes()
+    mount = drives.mount_of(job["drive"], volumes)
     if not mount:
-        raise DriveAway(f"{job['drive_label']} is not connected. {job['name']} will wait for it")
+        why = away(job, volumes)
+        raise DriveAway(f"{job['name']} was {why}. For this drive, make a new one" if why.startswith("made") else
+                        f"{job['drive_label']} is not connected. {job['name']} will wait for it")
     with _exclusive(job["id"]), awake(job["name"]):
         job = get(job["id"])  # it may have been edited a moment ago
         if last is not ... and job.get("last_ok") != last:

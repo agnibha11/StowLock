@@ -2,6 +2,7 @@
 
     xvfb-run -a dbus-run-session -- python3 tests/gui_check.py [SCREENSHOT_FOLDER]
 """
+import dataclasses
 import os
 import subprocess
 import sys
@@ -178,6 +179,14 @@ def script():
         shoot("3-" + name)
     if WINDOWS:
         yield from movement(window)
+    window.drives = [dataclasses.replace(window.drives[0], volumes=[dataclasses.replace(volume, uuid="U-2")])]
+    window.home.fill()  # the drive was erased and has its old name again
+    yield 300
+    shoot("3-erased")
+    assert sum("made for another drive named" in (w.get_subtitle() or "") for w in walk(window.home.body)
+               if isinstance(w, gui.Adw.ActionRow)) == 2
+    window.refresh()
+    yield 300
     for paused, tip in ((True, "Pause My backup"), (False, "Resume My backup")):
         next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
         yield 900

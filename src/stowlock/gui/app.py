@@ -294,7 +294,7 @@ class HomePage(Page):
         elif job.get("paused"):
             text += " · paused"
         elif not any(v.uuid == job["drive"] and v.mount for v in window.volumes()):
-            text += " · waiting for the drive"
+            text += " · " + jobs.away(job, window.volumes())
         else:
             text += " · last run " + (job["last_ok"] or "never").replace("T", " ")
         item = row(job["name"], text)
@@ -794,8 +794,8 @@ class SwitchPage(Page):
             item = row(self.drive.name, "You also get a recovery code", "object-select-symbolic")
             item.add_suffix(button("Set a password", style="suggested-action", run=self.set_password))
             group.add(item)
-            group = self.group("4. Copy your files back", "Then make a backup plan on the first page. StowLock looks "
-                               "after the drive from here on.")
+            group = self.group("4. Copy your files back", "Then make a new backup plan on the first page. Plans "
+                               "and synced folders from before the reset no longer run, so delete them there.")
             group.add(button("Done", run=lambda: self.window.back("You are all set")))
             return
         group = self.group("1. Copy your files off the drive", "Resetting erases everything on it. "
