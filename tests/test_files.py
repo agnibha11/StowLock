@@ -1904,7 +1904,8 @@ def test_restored_files_get_their_exact_date_back(tmp_path, monkeypatch):
         assert result.copied == 4 and [p[0] for p in result.problems] == ["s/d"]
         return {name: (tmp_path / "out/s" / name).stat().st_mtime_ns for name in dates}
     assert restored() == {**dates, "d": 1_500_000_000 * 10**9}
-    assert restored(a=1 << 70, b=0, c=None)["a"] == 1_798_806_510 * 10**9
+    for other in (1 << 70, 0, None, 1_700_000_000 * 10**9):  # forged, or of an older version, after a run was cut off
+        assert restored(a=other)["a"] == 1_798_806_510 * 10**9
 
 
 @ubuntu

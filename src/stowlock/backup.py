@@ -58,6 +58,11 @@ def _is_list(found):
                 and type(item[3]) in number and type(item[4]) in number for item in found["files"].values()))
 
 
+def _same_date(one, two):
+    """Whether two dates are the same, apart from what a drive does to them."""
+    return abs(one - two) <= fsops.TOLERANCE_NS or fsops.moved_clock(one, two)
+
+
 class BackupSet:
     def __init__(self, root):
         self.root = root = system.long(root)
@@ -373,8 +378,7 @@ class BackupSet:
                 found = fsops.entry(stored)
                 if found is None or (found.link, found.size) != (link, size):
                     raise FileProblem("the stored copy is missing or damaged")
-                if link is None and abs(found.mtime_ns - date) > fsops.TOLERANCE_NS and not \
-                        fsops.moved_clock(found.mtime_ns, date):
+                if link is None and not _same_date(found.mtime_ns, date):
                     result.problems.append([rel, "the stored copy has another date than the backup list says, so it "
                                             "may be from another version"])
                     exact = None
@@ -391,8 +395,8 @@ class BackupSet:
                     # lets everyone change every file.
                     fsops.put(stored, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
                               mode=None if mode is None else mode & 0o775,
-                              # The drive may only know it to two seconds. 0 is for a file that changed meanwhile.
-                              date=exact if exact and abs(exact) < 1 << 63 else None)
+                              # The drive may only know it to two seconds.
+                              date=exact if exact is not None and _same_date(exact, date) else None)
                 finally:  # it is back in its place if the stored copy could not be
                     result.conflicts += [system.short(path) for path in kept if fsops.exists(path)]
                 result.copied += 1
