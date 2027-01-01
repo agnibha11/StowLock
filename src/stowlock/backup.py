@@ -6,7 +6,7 @@ import re
 import shutil
 from datetime import datetime, timedelta, timezone
 
-from . import fsops
+from . import fsops, system
 from .fsops import Entry, FileProblem, Result
 
 STAMP = "%Y-%m-%dT%H%M%SZ"
@@ -37,7 +37,7 @@ def source_labels(sources):
 
 class BackupSet:
     def __init__(self, root):
-        self.root = root
+        self.root = root = system.long(root)
         self.current = os.path.join(root, "current")
         self.versions = os.path.join(root, "versions")
         self.manifests = os.path.join(root, "manifests")
@@ -69,7 +69,7 @@ class BackupSet:
                 json.dump(data, file)
             raw.flush()
             os.fsync(raw.fileno())
-        os.rename(temp, final)
+        system.patient(os.rename, temp, final)
 
     def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None, meter=None):
         """Back up source folders. Returns (run name, Result).
@@ -92,12 +92,13 @@ class BackupSet:
         labels = source_labels(sources)
         wanted, keep_prefixes = {}, []
         for source, label in labels.items():
+            source = system.long(source)
             found = fsops.scan(source, patterns)
             for bad, why in found.unreadable.items():
                 keep_prefixes.append(f"{label}/{bad}" if bad else label)
-                result.problems.append([os.path.join(source, bad), why])
+                result.problems.append([fsops.at(source, bad), why])
             for rel, item in found.files.items():
-                wanted[f"{label}/{rel}"] = (os.path.join(source, rel), item)
+                wanted[f"{label}/{rel}"] = (fsops.at(source, rel), item)
 
         stored = fsops.scan(self.current, ())
         if stored.unreadable:
@@ -179,7 +180,7 @@ class BackupSet:
                 if fsops.is_fatal(error):
                     raise
                 # put() may have archived the old copy before failing.
-                if fsops.entry(os.path.join(self.current, rel)) is None:
+                if fsops.entry(fsops.at(self.current, rel)) is None:
                     state.pop(rel, None)
                 result.problems.append([path, fsops.explain(error)])
             finished += wanted[rel][1].size
@@ -193,6 +194,7 @@ class BackupSet:
             self.prune(keep)
         else:
             run = runs[-1]
+        result.problems = [[system.short(path), why] for path, why in result.problems]
         return run, result
 
     def _unchanged(self, path, item, rel, old, before):
@@ -206,7 +208,7 @@ class BackupSet:
         if not fsops.close_times(item, old):
             return False
         try:
-            return fsops.same_content(path, os.path.join(self.current, rel))
+            return fsops.same_content(path, fsops.at(self.current, rel))
         except OSError:
             return False
 
@@ -227,10 +229,10 @@ class BackupSet:
         """Where the content that `rel` had at `run` is stored now."""
         for later in self._stamps(self.versions):
             if later > run:
-                path = os.path.join(self.versions, later, rel)
+                path = fsops.at(os.path.join(self.versions, later), rel)
                 if fsops.entry(path) is not None:
                     return path
-        return os.path.join(self.current, rel)
+        return fsops.at(self.current, rel)
 
     def files(self, run):
         """Original paths in a run, for listing."""
@@ -241,11 +243,11 @@ class BackupSet:
         stem, ext = os.path.splitext(destination)
         when = datetime.now().strftime("%Y-%m-%d %H%M%S")
         aside = fsops._free_name(f"{stem} (before restore {when}){ext}")
-        os.rename(destination, aside)
-        result.conflicts.append(aside)
+        system.patient(os.rename, destination, aside)
+        result.conflicts.append(system.short(aside))
 
     def _restore_link(self, link, root, place, result):
-        destination = os.path.join(root, place)
+        destination = fsops.at(root, place)
         os.makedirs(root, exist_ok=True)
         fsops.make_parent(root, place)
         if os.path.lexists(destination):
@@ -286,8 +288,11 @@ class BackupSet:
                 continue
             root, place = (target, rel) if target else (data["sources"].get(label), inner)
             try:
-                if not root:
+                if not root or not os.path.isabs(root):
                     raise FileProblem("its original folder is unknown; restore to another folder")
+                root = system.long(root)
+                if system.WINDOWS:  # the backup may come from Ubuntu, which allows more names
+                    place = fsops.portable(place)
                 if kept is None:
                     self._restore_link(link, root, place, result)
                     continue
@@ -295,7 +300,7 @@ class BackupSet:
                 found = fsops.entry(stored)
                 if found is None or (found.link, found.size) != (link, size):
                     raise FileProblem("the stored copy is missing or damaged")
-                destination = os.path.join(root, place)
+                destination = fsops.at(root, place)
                 if os.path.lexists(destination):
                     if fsops.same_content(stored, destination):
                         continue

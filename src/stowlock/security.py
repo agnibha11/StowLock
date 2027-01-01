@@ -3,17 +3,24 @@
 The unprivileged app calls request(), which starts the helper as root through
 pkexec. The helper validates everything again in perform().
 """
-import fcntl
+import contextlib
 import json
 import os
 import re
 import stat
 import subprocess
 
-from . import config, drives, health
+from . import config, drives, health, prepare
 from .opal.drive import OpalDrive, SecurityError
 from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
+from .system import WINDOWS
+
+if WINDOWS:
+    from .windows import elevate, volumes
+    from .windows.transport import WindowsTransport
+else:
+    import fcntl
 
 HELPER = "/usr/libexec/stowlock/security-helper"
 # recover stays available: it needs a code that can only exist once settings were changed.
@@ -35,6 +42,8 @@ BLKRRPART = 0x125F
 
 def check_device(path):
     """Only whole external USB disks that the system does not run from."""
+    if WINDOWS:
+        return volumes.check(path)
     if not isinstance(path, str) or not re.fullmatch(r"/dev/sd[a-z]{1,3}", path):
         raise SecurityError("only whole external USB drives are supported, such as /dev/sda")
     try:
@@ -62,7 +71,30 @@ def refuse_other_brands(device):
                             "damage drives it was not made for. See the list of supported drives in the README")
 
 
-def perform(request, open_transport=SgTransport, check=check_device):
+def _hold(action, device):
+    """Nothing may use a drive's files while its lock changes."""
+    if action not in NEEDS_UNMOUNT:
+        return contextlib.nullcontext()
+    if "number" in device:
+        return volumes.hold(device["number"])
+    if any(drives._mounts(part) for part in drives._walk(device)):
+        raise SecurityError("unmount the drive first")
+    return contextlib.nullcontext()
+
+
+def _look_again(path, transport):
+    """Show the partitions that are readable now. False when the drive must be plugged in again."""
+    try:
+        if WINDOWS:
+            volumes.refresh(path)
+        else:
+            fcntl.ioctl(transport.fd, BLKRRPART)
+        return True
+    except OSError:
+        return False
+
+
+def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport, check=check_device):
     """Carry out one request. Needs root."""
     action = request.get("action")
     if action not in (*ACTIONS, "health"):
@@ -77,11 +109,20 @@ def perform(request, open_transport=SgTransport, check=check_device):
             refuse_other_brands(device)
         if action != "erase" and model not in TESTED_MODELS and not request.get("has_copy"):
             raise SecurityError("confirm first that you have a copy of your files")
-    if action in NEEDS_UNMOUNT and any(
-            drives._mounts(part) for part in drives._walk(device)):
-        raise SecurityError("unmount the drive first")
-    if action == "erase" and request.get("confirm") != "ERASE":
-        raise SecurityError("erasing was not confirmed")
+    if action == "erase":
+        if request.get("confirm") != "ERASE":
+            raise SecurityError("erasing was not confirmed")
+        if request.get("label"):
+            prepare.check(request["label"])  # before anything is lost
+    with _hold(action, device):
+        info = _carry_out(action, request, path, model, open_transport)
+    if action == "erase" and request.get("label"):
+        prepare.make_ready(path, device, request["label"])
+        info["replug_hint"] = False
+    return info
+
+
+def _carry_out(action, request, path, model, open_transport):
     password = request.get("password") or ""
     code = request.get("recovery_code") or ""
     transport = open_transport(path)
@@ -111,11 +152,8 @@ def perform(request, open_transport=SgTransport, check=check_device):
             drive.disable(password)
         info = {**drive.info, "model": model, "tested": model in TESTED_MODELS,
                 "wrapping": getattr(transport, "mode", None)}
-        if action in ("unlock", "recover", "erase") and hasattr(transport, "fd"):
-            try:
-                fcntl.ioctl(transport.fd, BLKRRPART)  # show the partitions now readable
-            except OSError:
-                info["replug_hint"] = True
+        if action in ("unlock", "recover", "erase") and (hasattr(transport, "fd") or hasattr(transport, "device")):
+            info["replug_hint"] = not _look_again(path, transport)
         return info
     finally:
         transport.close()
@@ -152,7 +190,8 @@ def remember(action, device):
 
 def request(action, device, **extra):
     """Run a security action, unmounting the drive meanwhile when that is needed."""
-    found = [d for d in drives.external() if d.path == device] if action in NEEDS_UNMOUNT else []
+    # On Windows the helper does this, as it needs administrator rights there.
+    found = [d for d in drives.external() if d.path == device] if action in NEEDS_UNMOUNT and not WINDOWS else []
     mounted = [v for d in found for v in d.volumes if v.mount]
     try:
         for drive in found:
@@ -169,8 +208,22 @@ def request(action, device, **extra):
 def _request(action, device, **extra):
     """Ask the helper, which needs administrator rights."""
     message = {"action": action, "device": device, **extra}
-    if os.geteuid() == 0:
+    if WINDOWS:
+        answer = elevate.ask(message)
+    elif os.geteuid() == 0:
         return perform(message)
+    else:
+        answer = _ask_helper(message)
+    if not answer["ok"]:
+        raise SecurityError(answer["error"])
+    try:
+        remember(action, device)
+    except (OSError, ValueError, drives.DriveError, subprocess.SubprocessError):
+        pass  # the drive itself is done; only opening by itself is affected
+    return answer["info"]
+
+
+def _ask_helper(message):
     if not os.path.exists(HELPER):
         raise SecurityError("drive security needs the installed StowLock package, "
                             "or run this command with sudo")
@@ -179,16 +232,9 @@ def _request(action, device, **extra):
     if done.returncode in (126, 127):
         raise SecurityError("administrator permission was not given")
     try:
-        answer = json.loads(done.stdout)
+        return json.loads(done.stdout)
     except ValueError:
         raise SecurityError("the security helper failed to start") from None
-    if not answer["ok"]:
-        raise SecurityError(answer["error"])
-    try:
-        remember(action, device)
-    except (OSError, ValueError, drives.DriveError, subprocess.SubprocessError):
-        pass  # the drive itself is done; only opening by itself is affected
-    return answer["info"]
 
 
 def strength(password):

@@ -249,10 +249,9 @@ class OpalDrive:
             found = session.authenticate_any(p.ADMIN1, known)
             if found is None:
                 raise SecurityError(
-                    "password security is already turned on for this drive. If other "
-                    "software, such as Seagate Toolkit, set it up, StowLock cannot take it over, even after the "
-                    "password is turned off there. Keep using that software, or factory reset the drive with its "
-                    "PSID, which erases everything")
+                    "this drive already has a password. If it was made with StowLock, change it instead. If it was "
+                    "made with other software, such as Seagate Toolkit, even if it was turned off there, copy your "
+                    "files off the drive and reset it once with Switch to StowLock. Nothing was changed")
             if found != secret:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
             session.set(self.range, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,

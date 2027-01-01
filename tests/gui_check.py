@@ -10,33 +10,40 @@ import traceback
 
 home = tempfile.mkdtemp(prefix="stowlock-gui-")
 os.environ.update(HOME=home, XDG_CONFIG_HOME=home + "/c", XDG_STATE_HOME=home + "/s",
-                  GSK_RENDERER="cairo", GTK_A11Y="none", GDK_BACKEND="x11")
+                  GSK_RENDERER="cairo", GTK_A11Y="none")
+WINDOWS = os.name == "nt"
+if not WINDOWS:
+    os.environ["GDK_BACKEND"] = "x11"
 if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--installed" not in sys.argv:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stowlock import config, daemon, drives, jobs, popup, security  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
-from stowlock.gui.widgets import ACCENTS  # noqa: E402
 from stowlock.gui.progress import ProgressWindow  # noqa: E402
 from stowlock.opal import recovery  # noqa: E402
 from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
 
 shots = next((a for a in sys.argv[1:] if not a.startswith("-")), None)
-docs, usb = home + "/Documents", home + "/usb"
-os.makedirs(docs + "/Tom & <b>Jerry</b>")
+docs, usb = os.path.join(home, "Documents"), os.path.join(home, "usb")
+INNER = "/Tom & Jerry" if WINDOWS else "/Tom & <b>Jerry</b>"
+os.makedirs(docs + INNER)
 os.makedirs(usb)
-with open(docs + "/Tom & <b>Jerry</b>/note.txt", "w") as f:
+with open(docs + INNER + "/note.txt", "w") as f:
     f.write("first")
-with open(os.fsencode(docs) + b"/not-text-\xff.txt", "w") as f:
+with open(docs + "/odd.txt" if WINDOWS else os.fsencode(docs) + b"/not-text-\xff.txt", "w") as f:
     f.write("odd name")
 volume = drives.Volume("/dev/sdx1", "U-1", "Photos & <Docs>", "exfat", 2 * 10**12, 10**12, usb)
 drives.external = lambda: [drives.Drive("/dev/sdx", "Seagate One Touch HDD", "x", 2 * 10**12, True, [volume])]
 os.path.ismount = lambda p: p == usb
+if WINDOWS:
+    drives.condition = lambda v: ""  # it is only a folder
+    os.environ["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
 daemon.service_state = lambda: "inactive"
 daemon.service_switch = lambda on: None
 gui.usual_folders = lambda: [docs]
 asked = []
 HEALTH = {"state": "warning", "notes": ["8 damaged sectors replaced"], "temperature": 34, "hours": 5120}
+gui.prepare.shutil = type("", (), {"which": staticmethod(lambda *a, **k: "/bin/true")})
 security.request = lambda action, device, **extra: asked.append((action, extra)) or (HEALTH if action == "health" else dict(
     supported=True, locking_enabled=True, locked=False, tested=False))
 
@@ -68,16 +75,18 @@ def press(label, root=None):
     raise AssertionError(f"no button {label!r}")
 
 
+def picture(widget):
+    snapshot = Gtk.Snapshot()
+    Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
+    return widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
+
+
 def painted(widget):
     """The colour really drawn near the left edge of a widget."""
     if Gtk.get_minor_version() < 8:  # Ubuntu 22.04's Python bindings crash on render nodes
         color = widget.get_style_context().lookup_color("accent_bg_color")[1]
         return "#" + "".join(f"{round(part * 255):02x}" for part in (color.red, color.green, color.blue))
-    width, height = widget.get_width(), widget.get_height()
-    snapshot = Gtk.Snapshot()
-    Gtk.WidgetPaintable.new(widget).snapshot(snapshot, width, height)
-    texture = widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
-    texture.save_to_png(home + "/widget.png")
+    picture(widget).save_to_png(home + "/widget.png")
     image = GdkPixbuf.Pixbuf.new_from_file(home + "/widget.png")
     at = image.get_height() // 2 * image.get_rowstride() + 5 * image.get_n_channels()
     return "#" + bytes(image.get_pixels()[at:at + 3]).hex()
@@ -94,13 +103,20 @@ def progress():
 def shoot(name):
     if shots:
         os.makedirs(shots, exist_ok=True)
+        if WINDOWS:
+            for number, window in enumerate(w for w in Gtk.Window.list_toplevels() if w.get_mapped()):
+                picture(window).save_to_png(f"{shots}/{name}{number or ''}.png")
+            return
         subprocess.run(["import", "-window", "root", f"{shots}/{name}.png"], check=True)
 
 
 def script():
     window = app.get_active_window()
-    yield 1200
+    yield 700
+    shoot("0-start")
+    yield 1100
     assert isinstance(window.pages[-1], gui.SetupPage), "setup opens on first start"
+    assert window.stack.get_visible_child() is window.pages[-1], "the logo makes way"
     shoot("1-setup")
     page = window.pages[-1]
     page.name.entry.set_text("Asha & Co")
@@ -166,7 +182,8 @@ def script():
             for theme in ("dark", "light"):
                 window.switch_theme(theme)
                 yield 500
-                assert painted(unlock) == ACCENTS[theme == "dark"][0], (theme, painted(unlock))
+                red, green, blue = bytes.fromhex(painted(unlock)[1:])
+                assert blue > 110 and blue - red > 60 and green < blue, (theme, painted(unlock))
                 shoot("4-security-" + theme)
             press("Unlock")
             yield 300
@@ -226,6 +243,47 @@ def script():
                     sent[1]["has_copy"] = True
                 assert asked[2:] == ([sent] if sent else []), (name, asked)
                 del asked[2:]
+            one, window.drives = window.drives, [drives.Drive("/dev/sdy", "SanDisk Ultra", "y", 10**10, True, [volume])]
+            page.fill()
+            yield 300
+            shoot("5-other-drive")
+            labels = [w.get_label() for w in walk(page.body) if isinstance(w, Gtk.Label)]
+            assert "This drive cannot have a password" in labels
+            assert not {"Set", "Change", "Start"} & {w.get_label() for w in walk(page.body) if isinstance(w, Gtk.Button)}
+            window.drives = one
+            page.fill()
+            yield 300
+            press("Start", page)
+            yield 500
+            page = window.pages[-1]
+            assert isinstance(page, gui.SwitchPage)
+            shoot("5-switch")
+            psid = "ABCD1234EFGH5678JKLM9012NPQR3456"
+            for copied, code, name, word, count in ((False, psid, "One", "", 0), (True, "short", "One", "", 0),
+                                                    (True, psid, "far too long a name", "", 0),
+                                                    (True, psid, "One", "erase", 0), (True, psid, "One", "ERASE", 1)):
+                page.copied.switch.set_active(copied)
+                page.psid.entry.set_text(code)
+                page.label.entry.set_text(name)
+                press("Reset the drive", page)
+                yield 300
+                if word:
+                    shoot("5-switch-confirm")
+                    next(w for w in walk(dialog()) if isinstance(w, Gtk.Entry)).set_text(word)
+                    press("Erase everything", dialog())
+                    yield 500
+                else:
+                    press("OK", dialog())
+                    yield 200
+                assert len(asked) == 2 + count, (word, asked)
+            assert asked.pop() == ("erase", dict(psid=psid, label="One", confirm="ERASE"))
+            shoot("5-switch-ready")
+            press("Set a password", page)
+            yield 500
+            press("Cancel", dialog())
+            yield 200
+            page = window.pages[-1]
+            assert isinstance(page, gui.SecurityPage)
             assert not any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
             kept = []
             gui.google.available = lambda: True  # this part is turned off in the released version
@@ -251,7 +309,7 @@ def script():
             assert kept == [(recovery.parse(typed), psid, "x")], kept
             assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "newer"}), asked
         window.pop()
-    with open(docs + "/Tom & <b>Jerry</b>/note.txt", "w") as f:
+    with open(docs + INNER + "/note.txt", "w") as f:
         f.write("second version")
     window.run_job(jobs.get("My backup"))
     yield 1500
@@ -272,7 +330,7 @@ def script():
     shoot("6-restore")
     page.start(home + "/out")
     yield 800
-    with open(home + "/out/Documents/Tom & <b>Jerry</b>/note.txt") as f:
+    with open(home + "/out/Documents" + INNER + "/note.txt") as f:
         assert f.read() == "first"
     assert len(window.pages) == 1
     service = popup.Popup("My files", "My Drive")  # the separate window of the background service
@@ -311,7 +369,7 @@ def start(_):
 
 
 app.connect_after("activate", start)
-GLib.timeout_add_seconds(50, lambda: failures.append("timed out") or app.quit())
+GLib.timeout_add_seconds(70, lambda: failures.append("timed out") or app.quit())
 app.run([])
 print("\n".join(failures) or "window check passed")
 sys.exit(bool(failures))

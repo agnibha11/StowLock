@@ -39,7 +39,7 @@ Section: utils
 Priority: optional
 Homepage: https://github.com/agnibha11/StowLock
 Depends: python3 (>= 3.8), udisks2, util-linux, pkexec | policykit-1
-Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, python3-zxcvbn, libnotify-bin, smartmontools, python3-cryptography
+Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, python3-zxcvbn, libnotify-bin, smartmontools, python3-cryptography, exfatprogs | exfat-utils
 Description: Backup, sync and password security for external drives
  Scheduled backups with versions, a Mirror folder, two-way sync, import from
  cards, and passwords for TCG Opal self-encrypting USB drives, from a window

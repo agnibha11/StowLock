@@ -5,7 +5,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 
 THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
@@ -13,17 +13,29 @@ THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
           "dark": ("Dark", Adw.ColorScheme.FORCE_DARK)}
 
 
-# StowLock's green instead of the desktop's accent: (background, text) for light and dark.
-ACCENTS = {False: ("#1b6b43", "#17603b"), True: ("#25855a", "#7bd3a0")}
+# The blues of the logo instead of the desktop's accent, for light and dark:
+# (background, text, ends of a button's gradient, ends of the window's gradient)
+ACCENTS = {False: ("#2b4796", "#27438c", ("#3557ab", "#1f3478"), ("#e6ecf9", "#fafbfd")),
+           True: ("#4565bd", "#a9bdf5", ("#4b6cc6", "#33509f"), ("#1a2242", "#17181d"))}
+LOOKS = """
+button.suggested-action {{ background-image: linear-gradient(160deg, {top}, {bottom}); }}
+progressbar > trough > progress {{ background-image: linear-gradient(90deg, {bottom}, {top}); }}
+window.stowlock {{ background-image: linear-gradient(170deg, {above}, {below} 55%); }}
+button, row.activatable {{ transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms; }}
+@keyframes rise {{ from {{ opacity: 0; transform: translateY(10px); }} to {{ opacity: 1; transform: none; }} }}
+.rise {{ animation: rise 260ms cubic-bezier(0.2, 0, 0, 1); }}
+"""
+SWITCH = 260  # milliseconds for moving between pages
 _css = Gtk.CssProvider()
 
 
 def _paint(style, *_):
-    background, text = ACCENTS[style.get_dark()]
+    background, text, (top, bottom), (above, below) = ACCENTS[style.get_dark()]
     colors = {"accent-bg-color": background, "accent-fg-color": "#ffffff", "accent-color": text}
     css = "".join(f"@define-color {name.replace('-', '_')} {value};\n" for name, value in colors.items())
     if Gtk.get_minor_version() >= 16:  # newer releases read variables instead
         css += ":root {" + "".join(f"--{name}: {value};" for name, value in colors.items()) + "}"
+    css += LOOKS.format(top=top, bottom=bottom, above=above, below=below)
     _css.load_from_data(css.encode())
 
 
@@ -39,9 +51,85 @@ def apply_theme(name):
     _paint(style)
 
 
+def _picture(name):
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+
+
 def logo(size):
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
-    return Gtk.Image(file=path, pixel_size=size, accessible_role=Gtk.AccessibleRole.PRESENTATION)
+    return Gtk.Image(file=_picture("logo.png"), pixel_size=size, accessible_role=Gtk.AccessibleRole.PRESENTATION)
+
+
+def moving():
+    """False when the person asked their computer for fewer animations."""
+    return Gtk.Settings.get_default().get_property("gtk-enable-animations")
+
+
+class Loader(Gtk.Overlay):
+    """The logo, drawing its own line again and again while something is going on."""
+    FRAMES, SIDE, COLUMNS = 40, 192, 8
+    DRAW, REST, FADE = 1100, 500, 300  # milliseconds
+    frames = []
+
+    def __init__(self, size=72):
+        super().__init__(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        name_for_screen_readers(self, "Working")
+        if not self.frames:
+            sheet = GdkPixbuf.Pixbuf.new_from_file(_picture("logo-line.png"))
+            self.frames += [Gdk.Texture.new_for_pixbuf(sheet.new_subpixbuf(
+                n % self.COLUMNS * self.SIDE, n // self.COLUMNS * self.SIDE, self.SIDE, self.SIDE))
+                for n in range(self.FRAMES)]
+        self.tile = Gtk.Image(file=_picture("logo-tile.png"), pixel_size=size)
+        self.line = Gtk.Image.new_from_paintable(self.frames[-1])
+        self.line.set_pixel_size(size)
+        self.set_child(self.tile)
+        self.add_overlay(self.line)
+        self.began = None
+        self.ticking = self.add_tick_callback(self._tick) if moving() else None
+        if not self.ticking:
+            self.stop()
+
+    def _tick(self, _, clock):
+        now = clock.get_frame_time() / 1000
+        self.began = self.began or now
+        at = (now - self.began) % (self.DRAW + self.REST + self.FADE)
+        frame = self.frames[min(self.FRAMES - 1, int(at / self.DRAW * self.FRAMES))]
+        if self.line.get_paintable() is not frame:
+            self.line.set_from_paintable(frame)
+        self.line.set_opacity(min(1, max(0, (self.DRAW + self.REST + self.FADE - at) / self.FADE)))
+        return True
+
+    def stop(self):
+        """Rest as the finished logo."""
+        if self.ticking:
+            self.remove_tick_callback(self.ticking)
+        self.ticking = None
+        self.tile.set_from_file(_picture("logo.png"))
+        self.line.set_visible(False)
+
+
+def loading(text, size=64):
+    """The moving logo with a line of text, in the place where something will appear."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
+                  css_classes=["rise"])
+    box.append(Loader(size))
+    box.append(Gtk.Label(label=clean(text), wrap=True, css_classes=["dim-label"]))
+    return box
+
+
+class Smooth:
+    """Moves a progress bar to each new value instead of jumping there."""
+
+    def __init__(self, bar):
+        self.bar, self.goal = bar, 0.0
+        self.move = Adw.TimedAnimation.new(bar, 0, 0, 450, Adw.CallbackAnimationTarget.new(bar.set_fraction))
+
+    def to(self, share):
+        if share != self.goal:
+            self.goal = share
+            self.move.pause()
+            self.move.set_value_from(self.bar.get_fraction())
+            self.move.set_value_to(share)
+            self.move.play()
 
 
 def clean(text):
@@ -134,7 +222,7 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     dialog = Gtk.Window(transient_for=parent, modal=True, resizable=False, title=clean(title))
     dialog.set_titlebar(Gtk.Box(visible=False))
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24,
-                  margin_bottom=24, margin_start=24, margin_end=24)
+                  margin_bottom=24, margin_start=24, margin_end=24, css_classes=["rise"])
     for words, style in ((title, "title-3"), (text, None)):
         label = Gtk.Label(label=clean(words), wrap=True, max_width_chars=44, selectable=not style,
                           justify=Gtk.Justification.CENTER, focusable=False)
@@ -159,6 +247,19 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     keys = Gtk.EventControllerKey()
     keys.connect("key-pressed", lambda _, key, *__: key == Gdk.KEY_Escape and (dialog.close() or True))
     dialog.add_controller(keys)
+    dialog.present()
+    return dialog
+
+
+def busy(parent, text):
+    """A message that stays until its destroy() is called, with the moving logo."""
+    dialog = Gtk.Window(transient_for=parent, modal=True, resizable=False, deletable=False, title="StowLock")
+    dialog.set_titlebar(Gtk.Box(visible=False))
+    box = loading(text, 88)
+    for side in ("top", "bottom", "start", "end"):
+        box.set_property(f"margin-{side}", 30)
+    dialog.set_child(box)
+    dialog.connect("close-request", lambda _: True)
     dialog.present()
     return dialog
 

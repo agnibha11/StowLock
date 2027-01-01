@@ -8,7 +8,7 @@ import os
 import shutil
 from datetime import datetime
 
-from . import fsops
+from . import fsops, system
 from .backup import next_stamp
 from .fsops import Entry, FileProblem, Result
 
@@ -35,7 +35,7 @@ def check_mark(folder, job_id):
                 return
     except OSError:
         pass
-    raise FileNotFoundError(f"the sync folder {folder} is missing or belongs to another job. "
+    raise FileNotFoundError(f"the sync folder {system.short(folder)} is missing or belongs to another job. "
                             "Nothing was changed")
 
 
@@ -59,7 +59,7 @@ def save_baseline(path, base):
         json.dump(raw, file)
         file.flush()
         os.fsync(file.fileno())
-    os.replace(temp, path)
+    system.patient(os.replace, temp, path)
 
 
 def conflict_name(rel, side, taken):
@@ -78,15 +78,15 @@ class Syncer:
     def __init__(self, job_id, computer, drive, archive, baseline,
                  patterns=fsops.DEFAULT_EXCLUDES):
         self.job_id = job_id
-        self.roots = (computer, drive)
-        self.archive = archive
+        self.roots = (system.long(computer), system.long(drive))
+        self.archive = system.long(archive)
         self.baseline = baseline
         self.patterns = patterns
 
     def run(self, allow_deletes=False, progress=None, now=None):
         computer, drive = self.roots
         if not os.path.isdir(computer):
-            raise FileNotFoundError(f"the folder {computer} is missing. Nothing was changed")
+            raise FileNotFoundError(f"the folder {system.short(computer)} is missing. Nothing was changed")
         check_mark(drive, self.job_id)
         for root in self.roots:
             fsops.remove_stale_temps(root)
@@ -95,7 +95,7 @@ class Syncer:
         result = Result()
         for side, found in enumerate(scans):
             for bad, why in found.unreadable.items():
-                result.problems.append([os.path.join(self.roots[side], bad), why])
+                result.problems.append([system.short(fsops.at(self.roots[side], bad)), why])
 
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
@@ -169,7 +169,7 @@ class Syncer:
         return result
 
     def _path(self, side, rel):
-        return os.path.join(self.roots[side], rel)
+        return fsops.at(self.roots[side], rel)
 
     def _equal(self, rel, now_):
         try:

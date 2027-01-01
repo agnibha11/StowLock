@@ -3,6 +3,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends udisks2 exfatprogs
+      - name: Make a virtual disk ready for files
+        run: |
+          truncate -s 400M /tmp/disk && loop=$(sudo losetup --find --show -P /tmp/disk)
+          sudo PYTHONPATH=src python3 -c "from stowlock import prepare; prepare.make_ready('$loop', {}, 'One')"
+          lsblk -o NAME,FSTYPE,LABEL,PARTTYPENAME "$loop"
+          test "$(lsblk -no FSTYPE,LABEL "${loop}p1" | xargs)" = "exfat One"
   test:
     runs-on: ubuntu-latest
     strategy:

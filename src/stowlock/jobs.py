@@ -1,13 +1,12 @@
 """Create, schedule and run backup, sync and import jobs."""
 import contextlib
-import fcntl
 import os
 import re
 import secrets
 import time
 from datetime import datetime, timedelta
 
-from . import config, drives, fsops, importer, sync
+from . import config, drives, fsops, importer, sync, system
 from .awake import awake
 from .backup import BackupSet
 
@@ -85,9 +84,9 @@ def _checked_folder(path, mount, create=False):
     if not os.path.isdir(path):
         raise JobError(f"the folder {path} does not exist")
     mount = os.path.realpath(mount)
-    if path == mount or path.startswith(mount + "/"):
+    if system.inside(path, mount):
         raise JobError(f"{path} is on the drive itself; choose a folder on this computer")
-    if mount.startswith(path.rstrip("/") + "/"):
+    if system.inside(mount, path):
         raise JobError(f"{path} contains the drive; choose a smaller folder")
     return path
 
@@ -107,6 +106,8 @@ def _add(kind, name, volume, fields):
             job["folder"], number = f"{base} {number}", number + 1
         sync.mark(folder(job, volume.mount), job["id"])
         data["jobs"].append(job)
+    with contextlib.suppress(OSError):
+        config.leave_card(volume.mount)
     return job
 
 
@@ -115,7 +116,7 @@ def _checked_sources(sources, mount):
     if not paths:
         raise JobError("choose at least one folder to back up")
     for one in paths:
-        if any(one != other and one.startswith(other.rstrip("/") + "/") for other in paths):
+        if any(one != other and system.inside(one, other) for other in paths):
             raise JobError(f"{one} is already inside another chosen folder")
     return paths
 
@@ -137,8 +138,7 @@ def _checked_sync(path, mount, own=None):
     path = _checked_folder(path, mount, create=True)
     for job in config.load()["jobs"]:
         other = job.get("path")
-        if other and job["id"] != own and (
-                (path + "/").startswith(other + "/") or (other + "/").startswith(path + "/")):
+        if other and job["id"] != own and (system.inside(path, other) or system.inside(other, path)):
             raise JobError(f"{path} overlaps the folder of the sync {job['name']!r}")
     return path
 
@@ -218,7 +218,7 @@ def _exclusive(name):
     os.makedirs(config.state_dir(), mode=0o700, exist_ok=True)
     with open(os.path.join(config.state_dir(), f"{name}.lock"), "w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            system.lock(lock, wait=False)
         except BlockingIOError:
             raise Busy("this job is already running") from None
         yield

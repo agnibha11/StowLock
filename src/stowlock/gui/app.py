@@ -8,17 +8,19 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from .. import config, daemon, drives, google, health, jobs, security, sync  # noqa: E402
+from .. import config, daemon, drives, google, health, jobs, prepare, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
 from ..opal.drive import SecurityError, password_bytes, sid_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
+from ..system import WINDOWS  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
-    THEMES, EntryRow, NumberRow, SwitchRow, apply_theme, ask, button, choose_folder, clean, logo, row)
+    SWITCH, THEMES, EntryRow, Loader, NumberRow, SwitchRow, apply_theme, ask, busy, button, choose_folder, clean,
+    loading, logo, moving, row)
 
 APP_ID = "io.github.agnibha11.StowLock"
 
@@ -39,26 +41,53 @@ def background(work, done):
     threading.Thread(target=target, daemon=True).start()
 
 
+def later(milliseconds, run):
+    """After a transition: run once, a moment later than it ends."""
+    GLib.timeout_add(milliseconds + 60, lambda: run() and False)
+
+
+def scrolled(widget):
+    """The scroll position inside a page."""
+    while widget and not isinstance(widget, Gtk.ScrolledWindow):
+        widget = widget.get_first_child()
+    return widget.get_vadjustment() if widget else None
+
+
 class Page(Gtk.Box):
     """A page with a header, a back button and grouped rows."""
 
     def __init__(self, window, title):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.window, self.body = window, None
-        header = Adw.HeaderBar(title_widget=Adw.WindowTitle(title=title))
+        header = Adw.HeaderBar(title_widget=Adw.WindowTitle(title=title), css_classes=["flat"])
         if window.pages:
             header.pack_start(button(icon="go-previous-symbolic", tip="Back", run=window.pop))
         else:
             header.pack_start(logo(24))
         self.append(header)
+        self.holder = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=180)
+        self.append(self.holder)
         self.fill()
 
     def fill(self):
-        if self.body:
-            self.remove(self.body)
-        self.body = Adw.PreferencesPage(vexpand=True)
-        self.append(self.body)
+        """Build the rows, or build them again in place of the old ones."""
+        old, self.body = self.body, Adw.PreferencesPage(vexpand=True)
+        self.holder.add_child(self.body)
         self.build()
+        self.holder.set_visible_child(self.body)
+        if old:
+            self._scroll_like(old)
+            later(self.holder.get_transition_duration(), lambda: self.holder.remove(old))
+
+    def _scroll_like(self, old):
+        before, after = (scrolled(b) for b in (old, self.body))
+        place = before.get_value() if before and after else 0
+        if place:
+            def settle(adjustment):
+                if adjustment.get_upper() - adjustment.get_page_size() >= place:
+                    adjustment.disconnect(watch)
+                    GLib.idle_add(lambda: adjustment.set_value(place))
+            watch = after.connect("changed", settle)
 
     def group(self, title="", text=""):
         item = Adw.PreferencesGroup(title=title, description=text)
@@ -366,7 +395,7 @@ class MirrorPage(FormPage):
         group = self.group(text="Files you add, change or delete in the Mirror folder change on the "
                                 "other side too. Deleted files are kept in the Archive folder on the drive.")
         group.add(self.drive)
-        self.folder = EntryRow(title="Folder on this computer", text=os.path.expanduser("~/Mirror"))
+        self.folder = EntryRow(title="Folder on this computer", text=os.path.normpath(os.path.expanduser("~/Mirror")))
         group.add(self.folder)
 
     def submit(self):
@@ -425,7 +454,7 @@ class RestorePage(Page):
 
     def build(self):
         group = self.group(text="Backups on the connected drives")
-        waiting = row("Looking for backups")
+        waiting = loading("Looking for backups")
         group.add(waiting)
 
         def done(found, error):
@@ -475,6 +504,9 @@ class RestoreVersionPage(Page):
 
     def load(self):
         wanted = self.run_name
+        if not self.rows:
+            self.rows = [loading("Reading the list of files")]
+            self.files.add(self.rows[0])
 
         def done(data, error):
             if wanted != self.run_name:
@@ -532,7 +564,7 @@ class SecurityPage(Page):
         if not found:
             group.add(row("No USB drive connected"))
         for drive in found:
-            item = row(drive.name, drive.path, "drive-harddisk-usb-symbolic")
+            item = row(drive.name, drive.path.replace("\\\\.\\PhysicalDrive", "Disk "), "drive-harddisk-usb-symbolic")
             item.add_suffix(button("Check", run=lambda d=drive: self.ask("status", d)))
             item.add_suffix(button("Unlock", style="suggested-action",
                                    run=lambda d=drive: self.password("Unlock", d, "unlock")))
@@ -555,7 +587,8 @@ class SecurityPage(Page):
         for drive in found:
             group = self.group(f"Password of {clean(drive.name)}", "Your files stay when you set, change or remove it.")
             if not security.supported(drive.name):
-                group.add(row("Not available for this drive", "It is not on the list of supported drives"))
+                group.add(row("This drive cannot have a password", "It is not on the list of drives that encrypt "
+                              "themselves. Backup, restore, Mirror, sync, import and everything else work on it"))
                 continue
             for title, text, label, run in (
                     ("Set a password", "The drive asks for it each time it is connected", "Set", self.set_password),
@@ -565,6 +598,12 @@ class SecurityPage(Page):
                 item = row(title, text)
                 item.add_suffix(button(label, run=lambda r=run, d=drive: r(d)))
                 group.add(item)
+            group = self.group("Coming from Seagate Toolkit?", "A password made in Toolkit works only in Toolkit, even "
+                               "after it was turned off there. Reset the drive once to use StowLock's instead. Drives "
+                               "that never had a Toolkit password do not need this.")
+            item = row("Switch to StowLock", "Erases the drive, so copy your files first")
+            item.add_suffix(button("Start", run=lambda d=drive: self.window.push(SwitchPage(self.window, d, self))))
+            group.add(item)
 
     def password(self, title, drive, action):
         entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
@@ -661,7 +700,6 @@ class SecurityPage(Page):
                   "are gone for good.", "I saved it", ("Last five characters of the code",), check, code=code)
 
     def change(self, action, drive, **extra):
-        self.window.toast("Working. Do not unplug the drive")
         self.ask(action, drive, has_copy=True, **extra)
 
     def google_save(self, drive):
@@ -694,7 +732,77 @@ class SecurityPage(Page):
             self.window.tell("Drive security" if info else "That did not work",
                              "\n".join(describe(info)) if info else str(error))
             self.window.refresh()
-        background(lambda: security.request(action, drive.path, **extra), done)
+        self.window.wait("Reading from the drive" if action == "status" else "Working. Do not unplug the drive",
+                         lambda: security.request(action, drive.path, **extra), done)
+
+
+class SwitchPage(Page):
+    """From Seagate Toolkit to StowLock: copy the files, reset the drive once, set a password."""
+
+    def __init__(self, window, drive, security_page):
+        self.drive, self.security, self.ready = drive, security_page, False
+        super().__init__(window, "Switch to StowLock")
+
+    def build(self):
+        if self.ready:
+            group = self.group("3. Set your new password", "The drive is empty and ready for files. It works on both "
+                               "Ubuntu and Windows.")
+            item = row(self.drive.name, "You also get a recovery code", "emblem-ok-symbolic")
+            item.add_suffix(button("Set a password", style="suggested-action", run=self.set_password))
+            group.add(item)
+            group = self.group("4. Copy your files back", "Then make a backup plan on the first page. StowLock looks "
+                               "after the drive from here on.")
+            group.add(button("Done", run=lambda: self.window.back("You are all set")))
+            return
+        used = sum(v.size - v.free for v in self.drive.volumes if v.mount and v.free is not None)
+        group = self.group("1. Copy your files off the drive", "Resetting erases everything on it. "
+                           "If it is locked, unlock it with Toolkit first.")
+        self.copied = SwitchRow(title="I have a copy of everything I need",
+                                subtitle=f"{size(used)} is on the drive now" if used else "The drive shows no files now")
+        group.add(self.copied)
+        group = self.group("2. Reset the drive once", "The PSID is the code of 32 letters and numbers on the drive's "
+                           "label. It proves that the drive is in your hands.")
+        self.psid = EntryRow(title="PSID")
+        name = next((v.label for v in self.drive.volumes), "") or "StowLock"
+        self.label = EntryRow(title="Name for the empty drive", text="".join(
+            c for c in name if c.isascii() and (c.isalnum() or c in " _-"))[:11].strip() or "StowLock")
+        group.add(self.psid)
+        group.add(self.label)
+        self.group().add(button("Reset the drive", style="destructive-action", run=self.check))
+
+    def check(self):
+        psid, label = self.psid.get_text(), self.label.get_text().strip()
+        try:
+            if not self.copied.get_active():
+                raise ValueError("copy your files first, then turn on the switch. Nothing was changed")
+            google.clean_psid(psid)
+            prepare.check(label)
+        except (ValueError, drives.DriveError, google.GoogleError) as error:
+            self.window.tell("Please check", str(error)[0].upper() + str(error)[1:])
+            return
+        entry = Gtk.Entry(activates_default=True, placeholder_text="ERASE")
+        entry.update_property([Gtk.AccessibleProperty.LABEL], ["Type ERASE"])
+        ask(self.window, f"Erase {self.drive.name}?", "Every file on this drive is destroyed and cannot be brought "
+            "back. Type ERASE to go on.", "Erase everything", lambda: self.reset(psid, label, entry.get_text().strip()),
+            danger=True, extra=entry)
+
+    def reset(self, psid, label, word):
+        def done(_, error):
+            self.window.refresh()
+            if error:
+                self.window.tell("That did not work", str(error)[0].upper() + str(error)[1:])
+                return
+            self.ready = True
+            self.fill()
+        if word != "ERASE":
+            self.window.toast("Nothing was erased")
+            return
+        self.window.wait("Resetting the drive. Do not unplug it", lambda: security.request(
+            "erase", self.drive.path, psid=psid, label=label, confirm=word), done)
+
+    def set_password(self):
+        self.window.pop()
+        self.security.set_password(self.drive)
 
 
 class SetupPage(Page):
@@ -706,13 +814,20 @@ class SetupPage(Page):
     def build(self):
         self.group().add(logo(96))
         known = GLib.get_real_name()
-        old = config.load()["profile"] or {"name": "" if known == "Unknown" else known, "email": ""}
-        group = self.group("About you", "Kept on this computer only. There is no account to sign in to.")
+        mounted = [v for v in self.window.volumes() if v.mount]
+        mine = config.load()["profile"]
+        card = None if mine else next(filter(None, (config.read_card(v.mount) for v in mounted)), None)
+        old = mine or card or {"name": "" if known == "Unknown" else known, "email": ""}
+        if card:
+            group = self.group(f"Welcome back, {clean(card['name'])}", "Your drive is already set up on "
+                               f"{clean(' and '.join(card['computers']))}. This system gets its own backup plan, and "
+                               "its backups are kept apart on the drive. Your drive password is the same on both.")
+        group = self.group("About you", "Kept on this computer and on the drives you back up to, never online. "
+                           "There is no account to sign in to.")
         self.name = EntryRow(title="Name", text=old["name"])
         self.email = EntryRow(title="Email (optional)", text=old["email"])
         group.add(self.name)
         group.add(self.email)
-        mounted = [v for v in self.window.volumes() if v.mount]
         self.drive = None
         if mounted:
             group = self.group("Your drive")
@@ -760,17 +875,36 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="StowLock", default_width=640, default_height=760)
         self.drives, self.problem, self.service, self.running = [], "", "unknown", set()
         self.pages = []
+        self.add_css_class("stowlock")
         self.toasts = Adw.ToastOverlay()
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack = Gtk.Stack(transition_duration=SWITCH)
         self.toasts.set_child(self.stack)
         self.set_content(self.toasts)
         self.home = HomePage(self)
         self.push(self.home)
         self.refresh()
+        if moving():
+            self._welcome()
         self.timer = GLib.timeout_add_seconds(5, self._tick)
         self.connect("close-request", self._closing)
         if config.load()["profile"] is None:
             self.refresh(self.setup)
+
+    def _welcome(self):
+        """The logo draws itself once while the drives are looked up."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(Adw.HeaderBar(css_classes=["flat"], title_widget=Gtk.Label()))
+        box.append(Loader(128))
+        box.get_last_child().set_vexpand(True)
+        self.stack.add_child(box)
+        self.stack.set_visible_child(box)
+
+        def leave():
+            self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            self.stack.set_visible_child(self.pages[-1])
+            later(SWITCH, lambda: self.stack.remove(box))
+        self.welcome = box
+        GLib.timeout_add(Loader.DRAW + 150, lambda: setattr(self, "welcome", None) or leave() or False)
 
     def volumes(self):
         return [v for d in self.drives for v in d.volumes if v.uuid]
@@ -809,13 +943,16 @@ class Window(Adw.ApplicationWindow):
     def push(self, page):
         self.pages.append(page)
         self.stack.add_child(page)
-        self.stack.set_visible_child(page)
+        if not getattr(self, "welcome", None):  # otherwise it is shown after the logo
+            self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT)
+            self.stack.set_visible_child(page)
 
     def pop(self):
         if len(self.pages) > 1:
             old = self.pages.pop()
+            self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_RIGHT)
             self.stack.set_visible_child(self.pages[-1])
-            self.stack.remove(old)
+            later(SWITCH, lambda: self.stack.remove(old))
 
     def back(self, message):
         while len(self.pages) > 1:
@@ -831,6 +968,19 @@ class Window(Adw.ApplicationWindow):
 
     def confirm(self, title, text, action, run):
         ask(self, title, text, action, run, danger=True)
+
+    def wait(self, text, work, done):
+        """Show that the drive is busy, unless it answers at once."""
+        shown = []
+        timer = GLib.timeout_add(250, lambda: shown.append(busy(self, text)) or False)
+
+        def finish(result, error):
+            if shown:
+                shown[0].destroy()
+            else:
+                GLib.source_remove(timer)
+            done(result, error)
+        background(work, finish)
 
     def work(self, key, name, action, failed=None):
         if key in self.running:
@@ -888,7 +1038,7 @@ class Window(Adw.ApplicationWindow):
         self.refresh()
 
     def health(self, drive):
-        background(lambda: security.request("health", drive.path), lambda found, error: self.tell(
+        self.wait("Asking the drive", lambda: security.request("health", drive.path), lambda found, error: self.tell(
             drive.name, str(error) if error else "\n".join(health.describe(found))))
 
     def remove_job(self, job):
@@ -942,12 +1092,22 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID)
+        # Windows has no session bus to find an open window with; see main().
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE if WINDOWS else
+                         Gio.ApplicationFlags.FLAGS_NONE)
 
     def do_activate(self):
         apply_theme(config.load()["theme"])
+        Gtk.Window.set_default_icon_name("stowlock")
         (self.get_active_window() or Window(self)).present()
 
 
-def main():
-    return App().run(sys.argv[:1])
+def main(arrived=False):
+    app = App()
+    if WINDOWS:
+        from ..windows import service
+        if not service.when_shown(lambda: GLib.idle_add(lambda: app.activate() and False)):
+            return 0
+        if arrived:  # opened by the background program, which may not put it in front by itself
+            GLib.timeout_add(600, lambda: service.lift() and False)
+    return app.run(sys.argv[:1])

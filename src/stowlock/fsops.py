@@ -13,12 +13,19 @@ import secrets
 import stat
 from dataclasses import dataclass, field
 
+from .system import WINDOWS, patient
+
 PREFIX = ".stowlock-"
 TOLERANCE_NS = 2_000_000_000  # FAT stores times to two seconds
 DEFAULT_EXCLUDES = (
     "lost+found", ".Trash-*", "System Volume Information", "$RECYCLE.BIN",
     ".~lock.*#", ".fuse_hidden*",
+    *(("[Dd]esktop.ini", "[Tt]humbs.db", "~$*") if WINDOWS else ()),
 )
+# Windows' own numbers for a drive that is full, missing, broken or write-protected.
+DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
+IN_USE = (32, 33)
+CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
 class FileProblem(Exception):
@@ -61,8 +68,19 @@ class Result:
                     conflicts=self.conflicts, problems=self.problems)
 
 
+def at(root, rel):
+    """Where root/rel is on this computer. rel always has forward slashes."""
+    if not WINDOWS:
+        return os.path.join(root, rel)
+    return root.rstrip("\\") + "\\" + rel.replace("/", "\\") if rel else root
+
+
 def explain(error):
     if isinstance(error, OSError) and error.strerror:
+        if getattr(error, "winerror", None) in IN_USE:
+            return "another program is using this file"
+        if getattr(error, "winerror", None) in DRIVE_TROUBLE[:2] + DRIVE_TROUBLE[4:]:
+            return error.strerror
         if error.errno == errno.ENOSPC:
             return "the drive is full"
         if error.errno == errno.EINVAL:
@@ -73,8 +91,8 @@ def explain(error):
 
 def is_fatal(error):
     """Errors about the whole drive rather than about one file."""
-    return isinstance(error, OSError) and error.errno in (
-        errno.ENOSPC, errno.EIO, errno.EROFS, errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN)
+    return isinstance(error, OSError) and (getattr(error, "winerror", None) in DRIVE_TROUBLE or error.errno in (
+        errno.ENOSPC, errno.EIO, errno.EROFS, errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN))
 
 
 def excluded(rel, patterns):
@@ -102,17 +120,21 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
     while pending:
         base = pending.pop()
         try:
-            with os.scandir(os.path.join(root, base)) as items:
+            with os.scandir(at(root, base)) as items:
                 for item in items:
                     rel = f"{base}/{item.name}" if base else item.name
                     if excluded(rel, patterns):
                         continue
                     try:
+                        if WINDOWS and item.is_junction():
+                            continue  # leads to a folder that is stored somewhere else
                         if item.is_dir(follow_symlinks=False):
                             pending.append(rel)
                             continue
+                        if WINDOWS and item.stat(follow_symlinks=False).st_file_attributes & CLOUD_ONLY:
+                            raise FileProblem("it is only in the cloud; open it once to have it copied")
                         found = entry(item.path)
-                    except OSError as error:
+                    except (OSError, FileProblem) as error:
                         result.unreadable[rel] = explain(error)
                         continue
                     if found:
@@ -156,6 +178,8 @@ def make_parent(root, rel):
 
 
 def _sync_folder(path):
+    if WINDOWS:
+        return  # it has no way to flush a folder; renames are logged by NTFS
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
@@ -166,6 +190,16 @@ def _sync_folder(path):
         pass  # some filesystems cannot flush folders
     finally:
         os.close(fd)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except PermissionError:
+        if not WINDOWS:
+            raise
+        os.chmod(path, stat.S_IWRITE)  # Windows does not delete read-only files
+        patient(os.unlink, path)
 
 
 def _private(path, flags):
@@ -192,11 +226,13 @@ def _write_temp(source, folder, mode=None, moved=None):
         if before.link is not None:
             try:
                 os.symlink(before.link, temp)
-            except PermissionError:
+            except OSError as error:
+                if not WINDOWS and not isinstance(error, PermissionError):
+                    raise
                 raise FileProblem("links cannot be stored on that drive") from None
             return temp, before
         # O_NOFOLLOW: the file must not turn into a link after we looked at it.
-        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(source, os.O_RDONLY | (os.O_BINARY | os.O_NOINHERIT if WINDOWS else os.O_NOFOLLOW))
         with os.fdopen(fd, "rb") as reader, open(temp, "xb", opener=_private) as writer:
             unsaved = 0
             while chunk := reader.read(1 << 20):
@@ -205,12 +241,13 @@ def _write_temp(source, folder, mode=None, moved=None):
                     unsaved += len(chunk)
                     if unsaved >= 32 << 20:  # so that progress means data on the drive
                         writer.flush()
-                        os.fdatasync(writer.fileno())
+                        (os.fsync if WINDOWS else os.fdatasync)(writer.fileno())
                         unsaved = 0
                     moved(len(chunk))
             writer.flush()
             try:
-                os.fchmod(writer.fileno(), (before.mode if mode is None else mode) | 0o600)
+                if not WINDOWS:
+                    os.fchmod(writer.fileno(), (before.mode if mode is None else mode) | 0o600)
             except OSError:
                 pass  # exFAT and NTFS have no Unix permissions
             os.fsync(writer.fileno())
@@ -230,20 +267,20 @@ def _write_temp(source, folder, mode=None, moved=None):
 
 def move_aside(root, rel, archive_root):
     """Move root/rel under archive_root, keeping its relative path."""
-    source = os.path.join(root, rel)
+    source = at(root, rel)
     os.makedirs(archive_root, exist_ok=True)
     make_parent(archive_root, rel)
-    target = _free_name(os.path.join(archive_root, rel))
+    target = _free_name(at(archive_root, rel))
     try:
-        os.rename(source, target)
+        patient(os.rename, source, target)
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
         temp, copied = _write_temp(source, os.path.dirname(target))
-        os.rename(temp, target)
+        patient(os.rename, temp, target)
         if entry(source) != copied:
             raise FileProblem("the file changed while it was being archived") from None
-        os.unlink(source)
+        _unlink(source)
     return target
 
 
@@ -251,7 +288,7 @@ def prune_empty_parents(root, rel):
     parent = os.path.dirname(rel)
     while parent:
         try:
-            os.rmdir(os.path.join(root, parent))
+            os.rmdir(at(root, parent))
         except OSError:
             return
         parent = os.path.dirname(parent)
@@ -267,7 +304,7 @@ def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None)
     """
     os.makedirs(root, exist_ok=True)
     make_parent(root, rel)
-    target = os.path.join(root, rel)
+    target = at(root, rel)
     temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)
     try:
         if expect is not ... and entry(target) != expect:
@@ -278,7 +315,7 @@ def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None)
             if archive_root is None:
                 raise FileProblem("a file with this name already exists")
             move_aside(root, rel, archive_root)
-        os.rename(temp, target)
+        patient(os.rename, temp, target)
     except BaseException:
         try:
             os.unlink(temp)

@@ -1,0 +1,115 @@
+"""The Windows functions StowLock calls, with their exact types."""
+import ctypes
+import os
+from ctypes import wintypes as w
+
+READ, WRITE, OVERLAPPED = 0x80000000, 0x40000000, 0x40000000
+INVALID = ctypes.c_void_p(-1).value
+TEXT, WORD, LONG, HANDLE, POINTER = w.LPCWSTR, w.WORD, w.DWORD, w.HANDLE, ctypes.c_void_p
+
+
+class Guid(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_ubyte * 16)]
+
+    @classmethod
+    def of(cls, text):
+        import uuid
+        return cls.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+class Overlapped(ctypes.Structure):
+    _fields_ = [("internal", POINTER), ("internal_high", POINTER), ("offset", LONG), ("offset_high", LONG),
+                ("event", HANDLE)]
+
+
+def _library(name, functions):
+    library = ctypes.WinDLL(name, use_last_error=True)
+    for function, (result, *arguments) in functions.items():
+        found = getattr(library, function)
+        found.restype, found.argtypes = result, arguments
+    return library
+
+
+if os.name == "nt":
+    kernel32 = _library("kernel32", {
+        "CreateFileW": (HANDLE, TEXT, LONG, LONG, POINTER, LONG, LONG, HANDLE),
+        "CloseHandle": (w.BOOL, HANDLE),
+        "DeviceIoControl": (w.BOOL, HANDLE, LONG, POINTER, LONG, POINTER, LONG, POINTER, POINTER),
+        "SetErrorMode": (w.UINT, w.UINT),
+        "GetSystemWindowsDirectoryW": (w.UINT, w.LPWSTR, w.UINT),
+        "FindFirstVolumeW": (HANDLE, w.LPWSTR, LONG),
+        "FindNextVolumeW": (w.BOOL, HANDLE, w.LPWSTR, LONG),
+        "FindVolumeClose": (w.BOOL, HANDLE),
+        "GetVolumePathNamesForVolumeNameW": (w.BOOL, TEXT, POINTER, LONG, POINTER),
+        "GetVolumeInformationW": (w.BOOL, TEXT, w.LPWSTR, LONG, POINTER, POINTER, POINTER, w.LPWSTR, LONG),
+        "GetDiskFreeSpaceExW": (w.BOOL, TEXT, POINTER, POINTER, POINTER),
+        "CreateEventW": (HANDLE, POINTER, w.BOOL, w.BOOL, TEXT),
+        "OpenEventW": (HANDLE, LONG, w.BOOL, TEXT),
+        "SetEvent": (w.BOOL, HANDLE),
+        "ResetEvent": (w.BOOL, HANDLE),
+        "WaitForSingleObject": (LONG, HANDLE, LONG),
+        "WaitForMultipleObjects": (LONG, LONG, POINTER, w.BOOL, LONG),
+        "GetOverlappedResult": (w.BOOL, HANDLE, POINTER, POINTER, w.BOOL),
+        "CancelIoEx": (w.BOOL, HANDLE, POINTER),
+        "ReadDirectoryChangesW": (w.BOOL, HANDLE, POINTER, LONG, w.BOOL, LONG, POINTER, POINTER, POINTER),
+        "SetThreadExecutionState": (LONG, LONG),
+        "GetSystemPowerStatus": (w.BOOL, POINTER),
+        "GetCurrentProcess": (HANDLE,),
+        "SetPriorityClass": (w.BOOL, HANDLE, LONG),
+        "CreateNamedPipeW": (HANDLE, TEXT, LONG, LONG, LONG, LONG, LONG, LONG, POINTER),
+        "ConnectNamedPipe": (w.BOOL, HANDLE, POINTER),
+        "GetNamedPipeClientProcessId": (w.BOOL, HANDLE, POINTER),
+        "SetNamedPipeHandleState": (w.BOOL, HANDLE, POINTER, POINTER, POINTER),
+        "GetProcessId": (LONG, HANDLE),
+        "ReadFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
+        "WriteFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
+        "FlushFileBuffers": (w.BOOL, HANDLE),
+        "LocalFree": (POINTER, POINTER),
+        "GetModuleHandleW": (HANDLE, TEXT),
+    })
+    cfgmgr32 = _library("cfgmgr32", {
+        "CM_Get_Device_Interface_List_SizeW": (LONG, POINTER, POINTER, TEXT, LONG),
+        "CM_Get_Device_Interface_ListW": (LONG, POINTER, TEXT, POINTER, LONG, LONG),
+        "CM_Get_Device_Interface_PropertyW": (LONG, TEXT, POINTER, POINTER, POINTER, POINTER, LONG),
+        "CM_Locate_DevNodeW": (LONG, POINTER, TEXT, LONG),
+        "CM_Get_Parent": (LONG, POINTER, LONG, LONG),
+        "CM_Request_Device_EjectW": (LONG, LONG, POINTER, w.LPWSTR, LONG, LONG),
+        "CM_Register_Notification": (LONG, POINTER, POINTER, POINTER, POINTER),
+        "CM_Unregister_Notification": (LONG, HANDLE),
+    })
+    # Without this, Windows itself shows a message about every empty card reader.
+    kernel32.SetErrorMode(0x8001)
+
+
+def error():
+    return ctypes.WinError(ctypes.get_last_error())
+
+
+class Device:
+    """An open drive, volume or folder."""
+
+    def __init__(self, path, access=0, flags=0, share=3):
+        self.handle = kernel32.CreateFileW(path, access, share, None, 3, flags, None)
+        if self.handle == INVALID:
+            self.handle = None
+            raise error()
+
+    def control(self, code, data=b"", room=0):
+        given = ctypes.create_string_buffer(data, len(data)) if data else None
+        answer = ctypes.create_string_buffer(room) if room else None
+        size = LONG()
+        if not kernel32.DeviceIoControl(self.handle, code, given, len(data), answer, room,
+                                        ctypes.byref(size), None):
+            raise error()
+        return answer.raw[:size.value] if room else b""
+
+    def close(self):
+        if self.handle is not None:
+            kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

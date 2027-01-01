@@ -1,14 +1,20 @@
 """Keeps the computer from going to sleep while files are copied."""
 import contextlib
+import ctypes
 import glob
 import os
 import subprocess
 
 from . import config
+from .system import WINDOWS
 
 
 def on_battery(folder="/sys/class/power_supply"):
     """True only for a laptop that is not plugged in."""
+    if WINDOWS:
+        from .windows import api
+        state = (ctypes.c_ubyte * 12)()
+        return bool(api.kernel32.GetSystemPowerStatus(state)) and state[0] == 0
     supplies = []
     for path in glob.glob(os.path.join(folder, "*")):
         try:
@@ -26,7 +32,17 @@ def on_battery(folder="/sys/class/power_supply"):
 def awake(name):
     """Hold off sleep. On battery the computer's own settings decide."""
     guard = None
-    if config.load()["keep_awake"] and not on_battery():
+    wanted = config.load()["keep_awake"] and not on_battery()
+    if WINDOWS:
+        from .windows import api
+        try:
+            # Ends with this thread, so the hold is gone even if StowLock is killed.
+            api.kernel32.SetThreadExecutionState(0x80000001 if wanted else 0x80000000)
+            yield
+        finally:
+            api.kernel32.SetThreadExecutionState(0x80000000)
+        return
+    if wanted:
         try:
             # cat ends with its input, so the hold is gone even if StowLock is killed.
             guard = subprocess.Popen(

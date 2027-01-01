@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 
+from .system import WINDOWS
+
 TOOL = "/usr/sbin/smartctl"
 # Sector counts that stay at zero on a sound drive.
 BAD_SECTORS = {5: "replaced", 197: "waiting to be replaced", 198: "unreadable"}
@@ -24,6 +26,13 @@ def assess(data):
 
 def read(path, run=subprocess.run):
     """Ask one drive. Many USB cases need to be told that a SATA drive is inside."""
+    if WINDOWS:
+        from .windows import smart, transport
+        link = transport.WindowsTransport(path)
+        try:
+            return assess(smart.read(link))
+        finally:
+            link.close()
     if not os.path.exists(TOOL):
         raise OSError("checking drive health needs smartmontools: sudo apt install smartmontools")
     found = {"state": "unknown", "notes": [], "temperature": None, "hours": None}

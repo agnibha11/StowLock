@@ -233,6 +233,102 @@ def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsy
     assert config.load()["protected"] == [] and connect() == 2 and connect(ours) == 2
 
 
+def test_window_opens_for_a_drive_locked_on_another_system(pc, monkeypatch):
+    plugged, shown = [], []
+    monkeypatch.setattr(drives, "external", lambda: list(plugged))
+    service = daemon.Service(lambda: 1.0, lambda *a: None, show=lambda: shown.append(1) or True)
+    locked = drives.Drive("/dev/sdx", "Seagate One Touch w/PW", "S-1", 10**12, True)
+    stick = drives.Drive("/dev/sdy", "SanDisk Ultra", "S-2", 10**9, True)
+    plugged[:] = [locked]
+    for _ in range(8):
+        service.step()
+    assert not shown  # it was there when the service started
+    plugged[:] = []
+    service.step()
+    plugged[:] = [locked, stick]
+    for _ in range(daemon.BLANK - 1):
+        service.step()
+    assert not shown  # its files may still be on their way
+    for _ in range(5):
+        service.step()
+    assert shown == [1]  # once, and never for a stick that cannot have a password
+    plugged[:] = []
+    service.step()
+    plugged[:] = [locked]
+    service.step()
+    locked.volumes.append(drives.Volume("/dev/sdx1", "U", "One", "exfat", 1, 1, None))
+    for _ in range(8):
+        service.step()
+    assert shown == [1]
+
+
+def test_everything_but_the_password_works_on_any_drive(pc, monkeypatch):
+    home, plugged = pc
+    drive, docs = plugged[0], home / "home/Documents"
+    stick = drives.Drive("/dev/sdx", "SanDisk Ultra", "S-9", 10**10, True, [drive])
+    monkeypatch.setattr(drives, "external", lambda: [stick])
+    assert not security.supported(stick.name)
+    with pytest.raises(security.SecurityError, match="does not change passwords"):
+        security.refuse_other_brands({"vendor": "SanDisk", "model": "Ultra"})
+    (docs / "a").write_text("one")
+    jobs.add_backup("B", [str(docs)], drive, jobs.schedule("connect"))
+    jobs.add_mirror(drive, str(home / "home/Mirror"))
+    (home / "home/Mirror/m").write_text("two")
+    service = daemon.Service(lambda: 1.0, lambda *a: None, popup=FakePopup, show=lambda: pytest.fail("no password"))
+    service.step()
+    service.close()
+    assert jobs.run("Mirror").copied + jobs.run("Mirror").copied <= 1
+    there = jobs.folder(jobs.get("Mirror"), drive.mount)
+    with open(os.path.join(there, "m")) as file:
+        assert file.read() == "two"
+    item, = jobs.backup_sets()
+    assert jobs.restore(item, target=str(home / "out")).copied == 1
+    card = drives.Volume("/dev/sdy1", "CARD", "Camera", "vfat", 1, 1, str(home / "card"))
+    (home / "card/photo.jpg").write_text("p")
+    assert jobs.run_import(card, drive).copied == 1
+
+
+def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
+    """The same drive, used from both systems of one computer, each with its own settings."""
+    home, plugged = pc
+    drive, docs = plugged[0], home / "home/Documents"
+    config.set_profile("Asha", "asha@example.com")
+    (docs / "a").write_text("from ubuntu")
+    jobs.add_backup("My backup", [str(docs)], drive, jobs.schedule("connect"))
+    jobs.run("My backup")
+    first = config.load()["computer"]
+    assert first.endswith(" (Ubuntu)")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "other-config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "other-state"))
+    monkeypatch.setattr(config.system, "WINDOWS", True)
+    second = config.load()["computer"]
+    monkeypatch.setattr(config.system, "WINDOWS", False)
+    assert second == first.replace("(Ubuntu)", "(Windows)") and config.load()["profile"] is None
+    with config.edit() as data:
+        data["computer"] = second
+    card = config.read_card(drive.mount)
+    assert (card["name"], card["computers"]) == ("Asha", [first])
+    config.set_profile(card["name"], card["email"])
+    (docs / "a").write_text("from windows")
+    jobs.add_backup("My backup", [str(docs)], drive, jobs.schedule("connect"))  # its own plan, same name
+    service = daemon.Service(lambda: 1.0, lambda *a: None, popup=FakePopup, show=lambda: True)
+    service.step()  # the drive is connected: the backup of this system runs by itself
+    service.close()
+    found = {item["computer"]: item for item in jobs.backup_sets()}
+    assert set(found) == {first, second} and all(len(i["runs"]) == 1 for i in found.values())
+    for name, text in ((first, "from ubuntu"), (second, "from windows")):
+        with open(os.path.join(found[name]["store"].current, "Documents/a")) as file:
+            assert file.read() == text
+    assert config.read_card(drive.mount)["computers"] == sorted([first, second])
+    with pytest.raises(jobs.JobError, match="another computer"):
+        jobs.restore(found[first])
+    assert jobs.restore(found[first], target=str(home / "out")).copied == 1
+    (home / "x/StowLock").mkdir(parents=True)
+    for broken in ("", "[]", '{"name": "x"}', "{"):
+        (home / "x/StowLock/profile.json").write_text(broken)
+        assert config.read_card(str(home / "x")) is None
+
+
 def test_paused_jobs_wait_and_resume(pc):
     home, plugged = pc
     told, FakePopup.made = [], []

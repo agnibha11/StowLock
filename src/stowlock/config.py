@@ -1,14 +1,16 @@
 """Settings, profile and history. Everything stays on this computer."""
 import contextlib
-import fcntl
 import json
 import os
 import re
 import socket
 
+from . import system
+
 
 def _base(variable, fallback):
-    return os.path.join(os.environ.get(variable) or os.path.expanduser(fallback), "stowlock")
+    usual = os.environ.get("LOCALAPPDATA") if system.WINDOWS else None
+    return os.path.join(os.environ.get(variable) or usual or os.path.expanduser(fallback), "stowlock")
 
 
 def config_dir():
@@ -22,7 +24,9 @@ def state_dir():
 def safe_name(text, fallback="Item"):
     """A folder name that every common drive format accepts."""
     text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", text).strip(" .")
-    return text[:80].rstrip(" .") or fallback
+    text = text[:80].rstrip(" .") or fallback
+    # Windows keeps these names for devices, with or without an ending.
+    return f"_{text}" if re.match(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", text, re.I) else text
 
 
 def _path():
@@ -31,12 +35,14 @@ def _path():
 
 def load():
     try:
-        with open(_path(), encoding="utf-8") as file:
+        with system.patient(lambda: open(_path(), encoding="utf-8")) as file:
             data = json.load(file)
     except FileNotFoundError:
         data = {}
     data.setdefault("profile", None)
-    data.setdefault("computer", safe_name(socket.gethostname(), "Computer"))
+    # Windows and Ubuntu on one computer often share its name, but never their backups.
+    data.setdefault("computer", f"{safe_name(socket.gethostname(), 'Computer')} "
+                                f"({'Windows' if system.WINDOWS else 'Ubuntu'})")
     data.setdefault("jobs", [])
     data.setdefault("imports", [])
     data.setdefault("progress", True)
@@ -52,7 +58,7 @@ def edit():
     """Change the settings safely even if the window and a command run together."""
     os.makedirs(config_dir(), mode=0o700, exist_ok=True)
     with open(os.path.join(config_dir(), ".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        system.lock(lock)
         data = load()
         yield data
         temp = _path() + ".new"
@@ -60,7 +66,7 @@ def edit():
             json.dump(data, file, indent=2, ensure_ascii=False)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temp, _path())
+        system.patient(os.replace, temp, _path())
 
 
 def set_profile(name, email=""):
@@ -73,6 +79,35 @@ def set_profile(name, email=""):
         data["profile"] = {"name": name, "email": email}
 
 
+def _card(mount):
+    return os.path.join(mount, "StowLock", "profile.json")
+
+
+def leave_card(mount):
+    """Keep the profile on a drive, so that StowLock on another system knows its owner."""
+    data = load()
+    if not data["profile"]:
+        return
+    found = read_card(mount) or {"computers": []}
+    card = {**data["profile"], "computers": sorted({*found["computers"], data["computer"]})}
+    if card != found:
+        os.makedirs(os.path.dirname(_card(mount)), exist_ok=True)
+        with open(_card(mount) + ".new", "w", encoding="utf-8") as file:
+            json.dump(card, file, indent=2)
+        system.patient(os.replace, _card(mount) + ".new", _card(mount))
+
+
+def read_card(mount):
+    """{"name", "email", "computers"} from a drive, or None."""
+    try:
+        with open(_card(mount), encoding="utf-8") as file:
+            found = json.loads(file.read(20_000))
+        return {"name": str(found["name"])[:200], "email": str(found["email"])[:200],
+                "computers": [str(c)[:200] for c in found["computers"]][:50]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def log(record):
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     path = os.path.join(state_dir(), "history.jsonl")
@@ -82,7 +117,7 @@ def log(record):
         keep = history(2000)
         with open(path + ".new", "w", encoding="utf-8") as file:
             file.writelines(json.dumps(r) + "\n" for r in reversed(keep))
-        os.replace(path + ".new", path)
+        system.patient(os.replace, path + ".new", path)
 
 
 def history(limit=50, job=None):

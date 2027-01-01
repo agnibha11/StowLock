@@ -3,8 +3,12 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: windows-2022
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]  # the same systems underneath as Windows 10 and 11
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: msys2 {0}
@@ -14,32 +18,42 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          path-type: inherit
           install: >-
             mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libadwaita mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-python-pytest
-            mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-ntldd
-      - name: Check that the window toolkit works here
-        run: |
-          python - <<'PY'
-          import sys, os, platform
-          os.environ["GSK_RENDERER"] = "cairo"
-          import gi
-          gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
-          from gi.repository import Adw, Gtk, GLib
-          print(sys.version, platform.platform())
-          print("GTK", Gtk.get_major_version(), Gtk.get_minor_version(), "Adw", Adw.VERSION_S, "display", Gtk.init_check())
-          Adw.init()
-          loop = GLib.MainLoop(); w = Adw.Window(title="x", default_width=400, default_height=300)
-          page = Adw.PreferencesPage(); g = Adw.PreferencesGroup(title="Hello"); g.add(Adw.ActionRow(title="Row")); page.add(g); w.set_content(page)
-          w.present(); GLib.timeout_add(1500, lambda: (print("shown", w.get_width(), w.get_height(), Gtk.Settings.get_default().get_property("gtk-font-name")), loop.quit())); loop.run()
-          PY
-      - name: Size of what a package needs
-        run: |
-          cd /ucrt64
-          for f in bin/libgtk-4-1.dll bin/libadwaita-1-0.dll bin/libgirepository-2.0-0.dll lib/python3*/site-packages/gi/_gi*.pyd; do ntldd -R $f; done | grep -io '[a-z]:\\[^ ]*ucrt64[^ ]*' | sort -u > /tmp/dlls; wc -l < /tmp/dlls
-          cat /tmp/dlls | tr '\\' '/' | xargs du -ch | sort -h | tail -12
-          pacman -Ss ucrt-x86_64 | grep -iE 'pyinstaller|smartmon|cx.freeze|nsis|innoset|nuitka' || true
-          du -sh share/icons/Adwaita share/glib-2.0/schemas lib/python3*/ lib/girepository-1.0
-      - name: Installer tool
+            mingw-w64-ucrt-x86_64-python-cryptography mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-pyinstaller
+      - run: python -m pip install --quiet --break-system-packages --no-deps zxcvbn==4.5.0
+      - name: Tests
+        run: python -m pytest -q -rs
+      - name: Window check
+        run: PYTHONPATH=src python tests/gui_check.py shots
+      - name: Build the installer
+        run: sh packaging/windows/build.sh
+      - name: Install it
         shell: pwsh
-        run: Get-ChildItem "C:\Program Files (x86)\Inno Setup*","C:\Program Files (x86)\NSIS" -ErrorAction SilentlyContinue | Select-Object FullName
+        run: |
+          $setup = (Get-Item dist\StowLock-*-setup.exe).FullName
+          $done = Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -Wait -PassThru
+          if ($done.ExitCode) { Get-Content setup.log -Tail 40; exit 1 }
+          Get-Item "$env:ProgramFiles\StowLock\StowLock.exe" | Select-Object -ExpandProperty VersionInfo | Format-List
+          Get-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StowLock.lnk"
+      - name: Test the installed program
+        run: |
+          export STOWLOCK_EXE="$(cygpath -w "$PROGRAMFILES")\\StowLock\\StowLock.exe"
+          python -m pytest -q tests/test_windows.py -k "helper or background"
+          PYTHONPATH=src python tests/program_check.py shots
+      - name: Remove it
+        shell: pwsh
+        run: |
+          Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait
+          Start-Sleep 3
+          if (Test-Path "$env:ProgramFiles\StowLock\StowLock.exe") { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: StowLock-${{ matrix.os }}
+          path: |
+            dist/*-setup.exe
+            shots

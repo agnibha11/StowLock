@@ -6,16 +6,26 @@ import subprocess
 import time
 from datetime import datetime
 
-from . import config, drives, jobs, sync
+from . import config, drives, jobs, security, sync
 from .popup import Popup, files, open_window, result_text
-from .watch import Watcher
+from .system import WINDOWS
+
+if WINDOWS:
+    from .windows import service as own
+    from .windows.watch import Watcher
+else:
+    from .watch import Watcher
 
 FULL_CHECK = 15 * 60   # live syncs are also fully checked this often
 RETRY = 10 * 60        # wait after a failure
 SETTLE = 3             # seconds of quiet before a live sync starts
+BLANK = 4              # looks at a new drive before it counts as locked
 
 
 def notify(title, text):
+    if WINDOWS:
+        own.notify(title, text)
+        return
     if shutil.which("notify-send"):
         subprocess.run(["notify-send", "-a", "StowLock", "-i", "stowlock", title, text],
                        capture_output=True, timeout=10)
@@ -24,7 +34,7 @@ def notify(title, text):
 class Service:
     def __init__(self, clock=time.monotonic, tell=notify, popup=Popup, show=open_window):
         self.clock, self.tell, self.popup, self.show = clock, tell, popup, show
-        self.attached = None
+        self.attached, self.blank = None, {}
         self.arrived, self.served = {}, set()
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
         self.seen = set()
@@ -92,15 +102,19 @@ class Service:
 
     def _protected(self, data):
         """Open the window when a password-protected drive is plugged in, locked or not."""
-        if not data["protected"]:
-            self.attached = None
-            return
-        before, self.attached = self.attached, {d.serial: d.name for d in drives.external()}
+        before, found = self.attached, drives.external()
+        self.attached = {d.serial: d.name for d in found}
+        # A password set on another computer or system is not known here, but shows:
+        # a drive that can have one appears without any files and stays that way.
+        self.blank = {d.serial: self.blank.get(d.serial, 0 if before is not None and d.serial not in before else BLANK) + 1
+                      for d in found if d.usb and not d.volumes and security.supported(d.name)}
         if before is None or not data["auto_open"]:
             return
-        new = [s for s in self.attached if s not in before and s in data["protected"]]
+        new = [s for s in self.attached if s in data["protected"] and s not in before
+               or s not in data["protected"] and self.blank.get(s) == BLANK]
         if new and not self.show():
             self.tell(f"{self.attached[new[0]]} connected",
+                      "If it is locked, open StowLock to unlock it" if WINDOWS else
                       "If it is locked, unlock it with: stowlock security unlock")
 
     def _arrivals(self, ready, listed, now):
@@ -142,7 +156,7 @@ class Service:
 
     def _live(self, job, mount, waiting):
         key, now = job["id"], self.clock()
-        if key in self.watchers and self.watchers[key][0] != mount:
+        if key in self.watchers and (self.watchers[key][0] != mount or any(w.lost for w in self.watchers[key][1])):
             self._drop(key)
         if key not in self.watchers:
             paths = (job["path"], jobs.folder(job, mount))
@@ -162,17 +176,32 @@ class Service:
             self._drop(key)
 
 
+def _serve(service):
+    try:
+        service.step()
+    except Exception as error:  # keep serving other jobs; the journal has the reason
+        print(f"problem: {error}", flush=True)
+
+
 def main():
+    if WINDOWS:
+        end = own.Stop()
+        if end.second:
+            return 0
+        own.log_to_file()
+        service = Service()
+        while not end.wait(2):
+            _serve(service)
+        service.close()
+        end.close()
+        return 0
     stop = []
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stop.append(1))
     service = Service()
     print("StowLock service started", flush=True)
     while not stop:
-        try:
-            service.step()
-        except Exception as error:  # keep serving other jobs; the journal has the reason
-            print(f"problem: {error}", flush=True)
+        _serve(service)
         for _ in range(4):
             if not stop:
                 time.sleep(0.5)
@@ -188,10 +217,15 @@ def service_command(*args):
 
 
 def service_state():
+    if WINDOWS:
+        return own.state()
     return service_command("is-active").stdout.strip() or "unknown"
 
 
 def service_switch(on):
+    if WINDOWS:
+        own.switch(on)
+        return
     done = service_command(*(("enable", "--now") if on else ("disable", "--now")))
     if done.returncode:
         raise jobs.JobError("could not change the background service: " + done.stderr.strip())

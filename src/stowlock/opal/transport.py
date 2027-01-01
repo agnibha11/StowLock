@@ -1,12 +1,14 @@
-"""Send TCG security commands to a drive through the Linux SG_IO interface.
+"""Send TCG security commands to a drive, on Ubuntu through the SG_IO interface.
 
 USB enclosures differ in which wrapping they accept, so a read-only discovery
 request is tried with each until one gives a sensible answer.
 """
 import ctypes
-import fcntl
 import os
 import struct
+
+if os.name != "nt":
+    import fcntl
 
 SG_IO = 0x2285
 TO_DEVICE, FROM_DEVICE = -2, -3
@@ -47,33 +49,16 @@ def command(mode, receive, protocol, com_id, length):
     return bytes([0xA1, pio, transfer, protocol, blocks, 0, low, high, 0, ata, 0, 0])
 
 
-class SgTransport:
+class Transport:
+    """Shared by both systems. raw(block, receive, data) sends one command and returns the data."""
     MODES = ("scsi-blocks", "scsi-bytes", "ata16", "ata12")
+    mode = None
 
-    def __init__(self, path):
-        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
-        self.mode = None
-
-    def close(self):
-        os.close(self.fd)
+    def raw(self, block, receive, data):
+        raise NotImplementedError
 
     def _transfer(self, mode, receive, protocol, com_id, data):
-        buffer = ctypes.create_string_buffer(data, len(data))
-        block = command(mode, receive, protocol, com_id, len(data))
-        cdb = ctypes.create_string_buffer(block, len(block))
-        sense = ctypes.create_string_buffer(64)
-        header = _SgHeader(
-            interface_id=ord("S"), dxfer_direction=FROM_DEVICE if receive else TO_DEVICE,
-            cmd_len=len(block), mx_sb_len=64, dxfer_len=len(data),
-            dxferp=ctypes.addressof(buffer), cmdp=ctypes.addressof(cdb),
-            sbp=ctypes.addressof(sense), timeout=30_000)
-        try:
-            fcntl.ioctl(self.fd, SG_IO, header)
-        except OSError as error:
-            raise TransportError(f"the drive did not accept the command: {error.strerror}") from None
-        if header.status or header.host_status or header.driver_status & 0x07:
-            raise TransportError("the drive or its USB adapter rejected the security command")
-        return buffer.raw
+        return self.raw(command(mode, receive, protocol, com_id, len(data)), receive, data)
 
     def discover(self):
         """Raw Level 0 Discovery data, or None if no wrapping works. Read-only."""
@@ -93,3 +78,29 @@ class SgTransport:
 
     def send(self, com_id, data):
         self._transfer(self.mode, False, 1, com_id, data)
+
+
+class SgTransport(Transport):
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.mode = None
+
+    def close(self):
+        os.close(self.fd)
+
+    def raw(self, block, receive, data):
+        buffer = ctypes.create_string_buffer(data, len(data))
+        cdb = ctypes.create_string_buffer(block, len(block))
+        sense = ctypes.create_string_buffer(64)
+        header = _SgHeader(
+            interface_id=ord("S"), dxfer_direction=FROM_DEVICE if receive else TO_DEVICE,
+            cmd_len=len(block), mx_sb_len=64, dxfer_len=len(data),
+            dxferp=ctypes.addressof(buffer), cmdp=ctypes.addressof(cdb),
+            sbp=ctypes.addressof(sense), timeout=30_000)
+        try:
+            fcntl.ioctl(self.fd, SG_IO, header)
+        except OSError as error:
+            raise TransportError(f"the drive did not accept the command: {error.strerror}") from None
+        if header.status or header.host_status or header.driver_status & 0x07:
+            raise TransportError("the drive or its USB adapter rejected the security command")
+        return buffer.raw

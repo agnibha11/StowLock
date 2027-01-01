@@ -6,6 +6,8 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 
+from .system import WINDOWS
+
 COLUMNS = "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,VENDOR,MODEL,SERIAL,SIZE,FSTYPE,LABEL,UUID,PARTTYPE,MOUNTPOINTS,FSAVAIL"
 EFI_SYSTEM = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"  # hidden start-up partition on many ready-made drives
 
@@ -94,6 +96,9 @@ def parse(devices, allow_loop=False):
 
 
 def external():
+    if WINDOWS:
+        from .windows import volumes as own
+        return own.external()
     # Loop devices are for trying StowLock out without a spare drive.
     return parse(_lsblk(), allow_loop=os.environ.get("STOWLOCK_ALLOW_LOOP") == "1")
 
@@ -103,7 +108,12 @@ def condition(volume):
     if not volume.mount:
         return ""
     try:
-        if os.statvfs(volume.mount).f_flag & os.ST_RDONLY:
+        if WINDOWS:
+            from .windows import volumes as own
+            locked = own.read_only(volume.mount)
+        else:
+            locked = os.statvfs(volume.mount).f_flag & os.ST_RDONLY
+        if locked:
             return "read-only"
     except OSError:
         return "not answering"
@@ -146,6 +156,9 @@ def _udisks(*args):
 
 
 def mount(volume):
+    if WINDOWS:
+        raise DriveError("Windows gave this drive no letter. Open Disk Management, right-click the drive and "
+                         "choose Change Drive Letter and Paths")
     _udisks("mount", "-b", volume.path)
 
 
@@ -157,6 +170,10 @@ def unmount(drive):
 
 def eject(drive):
     """Unmount every volume, then power the drive off so it is safe to unplug."""
+    if WINDOWS:
+        from .windows import volumes as own
+        own.eject(drive)
+        return
     unmount(drive)
     if drive.usb:
         _udisks("power-off", "-b", drive.path)

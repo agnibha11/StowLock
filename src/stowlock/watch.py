@@ -12,6 +12,7 @@ _ONLYDIR, _DONT_FOLLOW, _ISDIR, _OVERFLOW = 0x01000000, 0x02000000, 0x40000000, 
 
 class Watcher:
     """complete is False when the system limit was hit; then rely on periodic runs."""
+    lost = False
 
     def __init__(self, root):
         self.fd = _libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)

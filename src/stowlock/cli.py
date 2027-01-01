@@ -415,6 +415,7 @@ def cmd_security(args):
         extra["confirm"] = ask("Type ERASE to destroy all files on the drive")
         if extra["confirm"] != "ERASE":
             raise SecurityError("stopped; nothing was erased")
+        extra["label"] = ask("Name for the empty drive, up to 11 letters", "StowLock")
     elif args.action == "change":
         extra["password"] = read_password("Current drive password: ")
         extra["new_password"] = new_password()
@@ -431,7 +432,8 @@ def cmd_security(args):
         elif args.action == "recover":
             print("Your new password is set. The recovery code still works; keep it.")
         elif args.action == "erase":
-            print("The drive is empty. Unplug it, plug it in again and format it with the Disks app.")
+            print("The drive is empty and ready for files, on both Ubuntu and Windows. To protect it, run:\n"
+                  "stowlock security enable")
 
 
 def cmd_gui(args):

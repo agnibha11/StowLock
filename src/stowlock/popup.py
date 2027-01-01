@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from .system import WINDOWS, command
+
 NO_WINDOW = 3  # exit code when GTK 4 or a display is missing
 _SESSION = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
 
@@ -63,6 +65,10 @@ def _environment():
 
 def open_window():
     """Open StowLock on the desktop. False when that is not possible."""
+    if WINDOWS:
+        from .windows import service
+        service.start("--arrived")
+        return True
     try:
         import gi
         gi.require_version("Gtk", "4.0")
@@ -96,8 +102,9 @@ class Popup:
     def _open(self):
         try:
             self.process = subprocess.Popen(
+                command("--progress", self.name, self.drive) if WINDOWS else
                 [sys.executable, "-m", "stowlock.gui.progress", self.name, self.drive],
-                stdin=subprocess.PIPE, env=_environment(), cwd="/")
+                stdin=subprocess.PIPE, env=None if WINDOWS else _environment(), cwd=os.path.abspath(os.sep))
             os.set_blocking(self.process.stdin.fileno(), False)
         except OSError:
             self.process = None

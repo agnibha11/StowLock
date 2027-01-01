@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import subprocess
 
 import pytest
 
@@ -149,7 +150,7 @@ def test_a_drive_set_up_by_other_software_is_left_alone():
     fake.active, fake.pins[p.SID], fake.pins[p.ADMIN1] = True, b"elsewhere", b"elsewhere"
     before = dict(fake.pins)
     for sid in ("", "aB3dE6g8"):
-        with pytest.raises(SecurityError, match="take it over"):
+        with pytest.raises(SecurityError, match="other software"):
             OpalDrive(fake).enable("new", sid)
         assert fake.pins == before and not fake.range[5]
 
@@ -399,6 +400,43 @@ def test_erase_with_the_label_code():
     info = erase(confirm="ERASE")
     assert fake.data is None and fake.readable and not info["locking_enabled"]
     OpalDrive(fake).enable("fresh start")
+
+
+def test_switching_from_toolkit_resets_once_and_leaves_the_drive_ready(monkeypatch):
+    fake, ran = FakeOpal(), []
+    device = {"vendor": "Seagate ", "model": "One Touch w/PW", "mountpoints": [None]}
+    OpalDrive(fake).enable("set elsewhere")
+    monkeypatch.setattr(security.prepare.time, "sleep", lambda _: None)
+    monkeypatch.setattr(security.prepare.shutil, "which", lambda tool, path=None: "/usr/bin/" + tool)
+    busy = [1]
+
+    def run(command, **_):
+        assert fake.data is None, "the drive is erased before it is formatted"
+        ran.append(command[5:])
+        return subprocess.CompletedProcess(command, busy.pop() if busy else 0, "", "Device is busy\n")
+    monkeypatch.setattr(security.prepare, "make_ready",
+                        lambda *a, real=security.prepare.make_ready: real(*a, run=run))
+    monkeypatch.setattr(security.prepare, "WINDOWS", False)
+
+    def reset(**extra):
+        return security.perform({"action": "erase", "device": "/dev/sdx", "psid": "labelpsid123", "confirm": "ERASE",
+                                 "label": "One", **extra}, lambda _: fake, lambda _: device)
+    for bad in (dict(label="a name that is too long"), dict(label="x'; rm"), dict(label="   "), dict(psid="WRONG"),
+                dict(confirm="yes")):
+        with pytest.raises((SecurityError, security.drives.DriveError)):
+            reset(**bad)
+        assert fake.data and fake.active and not ran, bad
+    info = reset()
+    assert fake.data is None and not info["locking_enabled"] and not info["replug_hint"]
+    assert [c[1] for c in ran] == ["Format", "Format", "CreatePartitionAndFormat"]  # tried again while it was busy
+    assert all(c[0].startswith("org.freedesktop.UDisks2.") for c in ran)
+    assert ran[-1][-5:] == ["exfat", "1", "label", "s", "One"]
+    OpalDrive(fake).enable("mine now", "")
+    fake.power_cycle()
+    OpalDrive(fake).unlock("mine now")
+    monkeypatch.setattr(security.prepare.shutil, "which", lambda tool, path=None: None)
+    with pytest.raises(security.drives.DriveError, match="exfatprogs"):
+        reset()  # found out before anything is erased
 
 
 def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):

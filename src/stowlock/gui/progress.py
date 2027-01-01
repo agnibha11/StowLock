@@ -8,7 +8,7 @@ import time
 from ..popup import NO_WINDOW
 
 try:
-    from .widgets import Adw, GLib, Gtk, apply_theme, button, clean, logo
+    from .widgets import Adw, GLib, Gtk, Loader, Smooth, apply_theme, button, clean
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(NO_WINDOW)
@@ -33,7 +33,8 @@ class ProgressWindow(Adw.Window):
         self.started = None
         self.heading = Gtk.Label(label=clean(f"Backing up {name}"), wrap=True, xalign=0)
         self.heading.add_css_class("title-3")
-        self.bar = Gtk.ProgressBar(show_text=True, text="")
+        self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)
+        self.smooth, self.logo = Smooth(self.bar), Loader(44)
         self.bar.update_property([Gtk.AccessibleProperty.LABEL], ["Backup progress"])
         self.amount = Gtk.Label(label=clean(f"Looking through your folders for changes on {drive}"),
                                 wrap=True, xalign=0)
@@ -44,7 +45,7 @@ class ProgressWindow(Adw.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
                       margin_start=18, margin_end=18)
         top = Gtk.Box(spacing=12)
-        top.append(logo(40))
+        top.append(self.logo)
         top.append(self.heading)
         for item in (top, self.bar, self.amount, self.file, self.close_button):
             box.append(item)
@@ -53,7 +54,8 @@ class ProgressWindow(Adw.Window):
         whole.append(box)
         self.set_content(whole)
         self.name, self.drive, self.phase = name, drive, "look"
-        self.timer = GLib.timeout_add(120, self._pulse)
+        self.add_css_class("stowlock")
+        GLib.timeout_add(25, self._pulse)
 
     def _pulse(self):
         if self.phase != "look":
@@ -66,7 +68,7 @@ class ProgressWindow(Adw.Window):
         if self.phase == "copy":
             done, total = state["done"], state["total"]
             share = min(1.0, done / total) if total else state["number"] / max(1, state["count"])
-            self.bar.set_fraction(share)
+            self.smooth.to(share)
             self.bar.set_text(f"{int(share * 100)}%")
             text = (f"File {state['number']:,} of {state['count']:,} to {self.drive} · "
                     f"{size(done)} of {size(total)}")
@@ -78,8 +80,9 @@ class ProgressWindow(Adw.Window):
             self.amount.set_label(clean(text))
             self.file.set_label(clean(state["name"]))
         elif self.phase == "done":
+            self.logo.stop()
             if state["ok"]:
-                self.bar.set_fraction(1)
+                self.smooth.to(1.0)
                 self.bar.set_text("100%")
             else:
                 self.bar.set_text("Stopped")
@@ -113,7 +116,12 @@ def main(name, drive):
     return 0
 
 
-if __name__ == "__main__":
-    code = main(*sys.argv[1:3])
-    sys.stdout.flush()
+def run(name, drive):
+    code = main(name, drive)
+    if sys.stdout:
+        sys.stdout.flush()
     os._exit(code)  # the reader thread may still hold standard input
+
+
+if __name__ == "__main__":
+    run(*sys.argv[1:3])
