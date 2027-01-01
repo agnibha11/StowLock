@@ -200,3 +200,8 @@ License 2.0. See [NOTICE](NOTICE).
 
 StowLock is an independent project and is not affiliated with or endorsed by Seagate.
 Seagate and Toolkit are trademarks of their respective owners.
+
+## Credits
+
+Created by [Agnibha Sarkar](https://github.com/agnibha11), and built with the help of
+[Claude](https://claude.com/claude-code) by Anthropic.

@@ -244,6 +244,15 @@ def test_locking_out_a_second_run(pc):
         jobs.run("Mirror")
 
 
+def test_computer_without_systemd(pc, monkeypatch, capsys):
+    home, _ = pc
+    monkeypatch.setenv("PATH", str(home))
+    assert cli.main(["backup", "B", str(home / "home/Documents"), "--drive", "stick", "--every", "connect"]) == 0
+    assert "stowlock service on" in capsys.readouterr().out
+    assert cli.main(["service"]) == 0
+    assert cli.main(["service", "on"]) == 1
+
+
 def test_names_are_safe_on_any_drive(pc):
     _, plugged = pc
     job = jobs.add_sync('a/b: "c"?. ', "~/x", plugged[0])

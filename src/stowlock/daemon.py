@@ -164,8 +164,11 @@ def main():
 
 
 def service_command(*args):
-    return subprocess.run(["systemctl", "--user", *args, "stowlock.service"],
-                          capture_output=True, text=True)
+    command = ["systemctl", "--user", *args, "stowlock.service"]
+    try:
+        return subprocess.run(command, capture_output=True, text=True)
+    except OSError as error:  # no systemd, for example in a container
+        return subprocess.CompletedProcess(command, 1, "", f"systemctl: {error.strerror}")
 
 
 def service_state():
