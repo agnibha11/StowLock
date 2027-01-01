@@ -23,8 +23,8 @@ older versions, keeps folders in sync, and protects self-encrypting drives with 
 available in a desktop window and in the terminal, with no account and no cloud.
 
 > [!IMPORTANT]
-> StowLock is in early development. Drive password features have been tested only on a
-> simulated drive, not on real hardware. Copy your files somewhere else before you set a password.
+> StowLock is in early development. Drive password features have been tested only on
+> simulated drives, not on real hardware. Copy your files somewhere else before you set a password.
 
 ## Features
 
@@ -57,6 +57,16 @@ Backup and sync work with drives of any brand, in any format Ubuntu can write to
 including exFAT, NTFS, FAT32 and ext4.
 
 ## Installation
+
+Download `stowlock_0.6.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
+then install it from your Downloads folder:
+
+```bash
+cd ~/Downloads
+sudo apt install ./stowlock_0.6.0_all.deb
+```
+
+Or build it from source:
 
 ```bash
 git clone https://github.com/agnibha11/StowLock.git
