@@ -493,6 +493,11 @@ def _holds_less(folder):
     return _kind(folder) in ("vfat", "msdos")
 
 
+def room_for(file, folder):
+    """The bytes that a copy of this file takes on the drive of that folder. 0 if it cannot go there."""
+    return 0 if file.size >= 4 << 30 and _holds_less(folder) else file.size
+
+
 def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
     """Copy source next to its destination. Returns (temp path, source Entry).
 
@@ -501,7 +506,7 @@ def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
     before = _reading(entry, source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
-    if before.size >= 4 << 30 and _holds_less(folder):
+    if room_for(before, folder) < before.size:
         raise FileProblem("a drive with FAT32 cannot hold files of 4 GB or more; exFAT can")
     temp, kept = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}"), None
     try:

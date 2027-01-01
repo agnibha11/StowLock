@@ -9,6 +9,7 @@ import random
 import shutil
 import subprocess
 import time
+import types
 from datetime import datetime, timezone
 
 import pytest
@@ -1968,6 +1969,29 @@ def test_a_file_too_large_for_fat32_is_not_even_begun(tmp_path, monkeypatch):
     _, result = store.run([str(src)])
     (name, why), = result.problems
     assert name.endswith("a large film") and "4 GB" in why and result.copied == 1
+
+
+@pytest.mark.parametrize("room, fits", [(3 << 30, True), (50, False)])
+def test_a_file_too_large_for_fat32_needs_no_room(tmp_path, monkeypatch, room, fits):
+    """It is left out, so it must not stop the other files of a drive that has less free than its size."""
+    monkeypatch.setattr(fsops, "_holds_less", lambda folder: True)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: types.SimpleNamespace(free=room))
+    src, seen = tmp_path / "s", []
+    put_in(src, {"a large film": "", "b": "x" * 100})
+    os.truncate(src / "a large film", 4 << 30)
+    store, other = BackupSet(str(tmp_path / "d")), tmp_path / "other"
+    sync.mark(str(tmp_path), str(other), "abcd1234")
+    syncer = sync.Syncer("abcd1234", str(src), str(other), str(tmp_path / "Archive"), str(tmp_path / "base.json"))
+    for run in (lambda: store.run([str(src)], meter=seen.append)[1], syncer.run):
+        if not fits:
+            with pytest.raises(OSError, match="not enough space"):
+                run()
+            continue
+        result = run()
+        (name, why), = result.problems
+        assert name.endswith("a large film") and "4 GB" in why and result.copied == 1
+    seen = [state for state in seen if state["phase"] == "copy"]
+    assert all(state["done"] <= state["total"] == 100 for state in seen) and bool(seen) == fits
 
 
 @on_windows

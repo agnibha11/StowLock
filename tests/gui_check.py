@@ -201,7 +201,10 @@ def script():
     bar = ProgressWindow("x" * 120, "y" * 120, transient_for=window)
     bar.present()
     bar.update({"phase": "done", "ok": False, "text": "z" * 600})
-    yield 400
+    for _ in range(20):  # a busy computer with an older GTK takes longer
+        yield 400
+        if bar.get_width():
+            break
     shoot("4-message-progress")
     assert 300 < bar.get_width() < 600 > bar.get_height(), (bar.get_width(), bar.get_height())
     bar.close()

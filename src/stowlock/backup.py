@@ -189,7 +189,7 @@ class BackupSet:
                 state[rel][3:] = [item.mtime_ns, item.mode]
             else:
                 todo.append((rel, path, old))
-        needed = sum(wanted[rel][1].size for rel, _, _ in todo)
+        needed = sum(fsops.room_for(wanted[rel][1], self.current) for rel, _, _ in todo)
         free = shutil.disk_usage(self.current).free
         if needed > free:
             raise OSError(f"not enough space on the drive: {needed - free:,} more bytes needed")
@@ -211,7 +211,7 @@ class BackupSet:
         def start(file):
             nonlocal started
             at.update(done=started, number=at["number"] + 1, name=file.rel)
-            started += file.item.size
+            started += fsops.room_for(file.item, self.current)
             if progress:
                 progress(at["number"], len(todo), file.rel)
             moved(0)

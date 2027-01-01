@@ -189,8 +189,9 @@ class Syncer:
                 if emptied or (count > 10 and count > len(base) / 2):
                     raise TooManyDeletions(count, self.SIDES[side])
         for side in (0, 1):
-            needed = sum(now_[source].size for _, source, now_ in copies if source != side)
-            needed += sum(now_[1 - side].size for _, now_ in clashes)
+            arriving = [now_[source] for _, source, now_ in copies if source != side]
+            arriving += [now_[1 - side] for _, now_ in clashes]
+            needed = sum(fsops.room_for(file, self.roots[side]) for file in arriving)
             if needed > shutil.disk_usage(self.roots[side]).free:
                 raise OSError(f"not enough space on the {self.SIDES[side]}")
 
