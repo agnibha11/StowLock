@@ -16,9 +16,10 @@ if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--in
 
 from stowlock import config, daemon, drives, jobs, popup, security  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
+from stowlock.gui.widgets import ACCENTS  # noqa: E402
 from stowlock.gui.progress import ProgressWindow  # noqa: E402
 from stowlock.opal import recovery  # noqa: E402
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
 
 shots = next((a for a in sys.argv[1:] if not a.startswith("-")), None)
 docs, usb = home + "/Documents", home + "/usb"
@@ -64,6 +65,18 @@ def press(label, root=None):
             widget.emit("clicked")
             return
     raise AssertionError(f"no button {label!r}")
+
+
+def painted(widget):
+    """The colour really drawn near the left edge of a widget."""
+    width, height = widget.get_width(), widget.get_height()
+    snapshot = Gtk.Snapshot()
+    Gtk.WidgetPaintable.new(widget).snapshot(snapshot, width, height)
+    texture = widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
+    texture.save_to_png(home + "/widget.png")
+    image = GdkPixbuf.Pixbuf.new_from_file(home + "/widget.png")
+    at = image.get_height() // 2 * image.get_rowstride() + 5 * image.get_n_channels()
+    return "#" + bytes(image.get_pixels()[at:at + 3]).hex()
 
 
 def dialog():
@@ -123,6 +136,11 @@ def script():
         yield 400
         shoot("4-" + kind.__name__)
         if kind is gui.SecurityPage:
+            unlock = next(w for w in walk(window.pages[-1]) if isinstance(w, Gtk.Button) and w.get_label() == "Unlock")
+            for theme in ("dark", "light"):
+                window.switch_theme(theme)
+                yield 500
+                assert painted(unlock) == ACCENTS[theme == "dark"][0], (theme, painted(unlock))
             press("Unlock")
             yield 300
             box = dialog()

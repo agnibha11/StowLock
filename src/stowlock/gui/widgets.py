@@ -13,8 +13,30 @@ THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
           "dark": ("Dark", Adw.ColorScheme.FORCE_DARK)}
 
 
+# StowLock's green instead of the desktop's accent: (background, text) for light and dark.
+ACCENTS = {False: ("#1b6b43", "#17603b"), True: ("#25855a", "#7bd3a0")}
+_css = Gtk.CssProvider()
+
+
+def _paint(style, *_):
+    background, text = ACCENTS[style.get_dark()]
+    colors = {"accent-bg-color": background, "accent-fg-color": "#ffffff", "accent-color": text}
+    css = "".join(f"@define-color {name.replace('-', '_')} {value};\n" for name, value in colors.items())
+    if Gtk.get_minor_version() >= 16:  # newer releases read variables instead
+        css += ":root {" + "".join(f"--{name}: {value};" for name, value in colors.items()) + "}"
+    _css.load_from_data(css.encode())
+
+
 def apply_theme(name):
-    Adw.StyleManager.get_default().set_color_scheme(THEMES.get(name, THEMES["system"])[1])
+    style = Adw.StyleManager.get_default()
+    if not getattr(apply_theme, "ready", False):
+        apply_theme.ready = True
+        # Above the user's level, where Ubuntu puts its own accent colour.
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), _css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+        style.connect("notify::dark", _paint)
+    style.set_color_scheme(THEMES.get(name, THEMES["system"])[1])
+    _paint(style)
 
 
 def logo(size):

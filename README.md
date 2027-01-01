@@ -63,7 +63,7 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.3.0_all.deb
+sudo apt install ./dist/stowlock_0.3.1_all.deb
 ```
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
