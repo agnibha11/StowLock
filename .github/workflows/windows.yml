@@ -118,11 +118,15 @@ jobs:
       - name: Remove it
         shell: pwsh
         run: |
+          # Also with a window open, such as the one that says "Backup complete" until someone closes it
+          Start-Process "$env:ProgramFiles\StowLock\StowLock.exe"; Start-Sleep 6
+          "before: $(Get-Process StowLock | ForEach-Object { "$($_.Id) '$($_.MainWindowTitle)'" })"
           Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait
-          Start-Sleep 3
-          if (Test-Path "$env:ProgramFiles\StowLock\StowLock.exe") { exit 1 }
-          if (Get-Process StowLock -ErrorAction SilentlyContinue) { exit 1 }
-          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).StowLock) { exit 1 }
+          Start-Sleep 3; $bad = 0
+          if (Test-Path "$env:ProgramFiles\StowLock\StowLock.exe") { "its files are still there"; $bad = 1 }
+          if (Get-Process StowLock -ErrorAction SilentlyContinue) { "it is still running"; $bad = 1 }
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).StowLock) { "it still starts with Windows"; $bad = 1 }
+          exit $bad
       - uses: actions/upload-artifact@v4
         if: always()
         with:

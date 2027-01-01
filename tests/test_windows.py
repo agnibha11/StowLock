@@ -119,6 +119,22 @@ def test_drive_names_are_checked_before_formatting():
 
 # ---------- on Windows itself ----------
 
+def test_only_the_drive_that_was_erased_is_formatted(monkeypatch):
+    """Windows gives the number of a drive that is pulled out to the next one that is plugged in."""
+    erased, ran = {"number": 1, "vendor": "Seagate", "model": "One Touch w/PW", "serial": "NABC1234"}, []
+    monkeypatch.setattr(prepare, "WINDOWS", True)
+    monkeypatch.setattr(prepare.time, "sleep", lambda _: None)
+    monkeypatch.setattr(volumes, "format_disk", lambda *given: ran.append(given))
+    for there in (None, {**erased, "serial": "NXYZ9876"}, {**erased, "model": "Expansion"}):
+        monkeypatch.setattr(volumes, "details", lambda _: there)
+        with pytest.raises(drives.DriveError, match="not ready for files yet"):
+            prepare.make_ready("\\\\.\\PhysicalDrive1", erased, "One", tries=2)
+        assert not ran, there
+    monkeypatch.setattr(volumes, "details", lambda _: dict(erased))
+    prepare.make_ready("\\\\.\\PhysicalDrive1", erased, "One")
+    assert len(ran) == 1
+
+
 def diskpart(tmp_path, *lines):
     script = tmp_path / "disk.txt"
     script.write_text("\n".join(lines))
@@ -567,6 +583,9 @@ def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch
     from stowlock.windows import service
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, service.RUN) as key, contextlib.suppress(FileNotFoundError):
+        if winreg.QueryValueEx(key, "StowLock") and not os.environ.get("CI"):
+            pytest.skip("StowLock is in use on this computer, and this would switch it off")
     assert service.state() == "inactive"
     service.switch(True)
     try:
@@ -584,6 +603,40 @@ def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch
     log = tmp_path / "s/stowlock/background.log"
     assert log.read_text() == "", log.read_text()
     assert service.notify("Backup complete", "3 files copied", seconds=1)
+
+
+WINDOW = """
+import ctypes, os, sys
+from ctypes import wintypes as w
+user32, message = ctypes.WinDLL("user32"), w.MSG()
+user32.CreateWindowExW.restype = w.HWND
+window = w.HWND(user32.CreateWindowExW(0, "STATIC", "Backup complete", 0x10C80000, 0, 0, 200, 80, None, None, None, None))
+print(os.getpid(), getattr(sys, "_base_executable", sys.executable), flush=True)
+while user32.IsWindow(window) and user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+    user32.DispatchMessageW(ctypes.byref(message))
+"""
+
+
+@windows
+def test_removing_it_closes_a_window_that_is_still_open(monkeypatch):
+    """The window that says "Backup complete" stays until someone closes it, and keeps StowLock's files in use."""
+    from stowlock.windows import service
+    shown = subprocess.Popen([sys.executable, "-c", WINDOW], stdout=subprocess.PIPE, text=True)
+    try:
+        number, path = shown.stdout.readline().strip().split(" ", 1)
+        everyone = service._others
+
+        def ours(program):  # no one else's Python on this computer
+            found = everyone(program)
+            assert int(number) in found and os.getpid() not in found
+            return {n: handle for n, handle in found.items() if n == int(number)}
+        monkeypatch.setattr(service, "_others", ours)
+        assert service.quit_all(path, 10)
+        assert shown.wait(5) == 0
+        monkeypatch.setattr(service, "_others", everyone)
+        assert int(number) not in service._others(path)
+    finally:
+        shown.kill()
 
 
 @windows

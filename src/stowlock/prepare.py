@@ -41,6 +41,7 @@ def make_ready(path, device, label, tries=10, run=subprocess.run):
         try:
             if WINDOWS:
                 from .windows import volumes
+                volumes.same(device)
                 volumes.format_disk(device["number"], label, run)
             else:
                 _disks(path, "Block", "Format", "sa{sv}", "gpt", 0, run=run)

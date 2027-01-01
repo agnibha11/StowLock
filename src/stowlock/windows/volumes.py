@@ -189,6 +189,15 @@ def check(path):
     return disk
 
 
+def same(disk):
+    """Make sure that a disk's number has not gone to another one, after the disk was pulled out."""
+    now, known = details(disk["number"]), ("vendor", "model", "serial")
+    if not now:
+        raise drives.DriveError("the drive is not connected any more")
+    if "serial" in disk and [now[k] for k in known] != [disk[k] for k in known]:
+        raise drives.DriveError("another drive is connected in its place")
+
+
 @contextlib.contextmanager
 def hold(number, tries=25):
     """Close a drive's volumes and keep other programs off it. Needs administrator rights."""

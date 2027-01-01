@@ -59,7 +59,10 @@ def main(arguments):
         shield()
         from . import service
         if job == "--remove":
-            service.switch(False)
+            try:
+                service.switch(False)
+            finally:
+                service.quit_all(sys.executable)
         else:
             service.stop()
         return 0

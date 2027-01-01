@@ -76,6 +76,42 @@ def stop():
     _wait("inactive")
 
 
+def _others(path):
+    """Other running programs that were started from this file: {number: open handle}."""
+    numbers, size = (w.DWORD * 8192)(), w.DWORD()
+    api.kernel32.K32EnumProcesses(numbers, ctypes.sizeof(numbers), ctypes.byref(size))
+    found, name = {}, ctypes.create_unicode_buffer(32768)
+    for number in set(numbers[:size.value // 4]) - {0, os.getpid()}:
+        handle, room = api.kernel32.OpenProcess(0x101000, False, number), w.DWORD(len(name))  # its name, and its end
+        if handle and api.kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(room)) and \
+                os.path.normcase(name.value) == os.path.normcase(os.path.abspath(path)):
+            found[number] = handle
+        elif handle:
+            api.kernel32.CloseHandle(handle)
+    return found
+
+
+def quit_all(path, seconds=15):
+    """Close StowLock's windows and wait for all of its programs, as they keep its files in use.
+    False when one is still there."""
+    others, user32 = _others(path), ctypes.WinDLL("user32")
+    user32.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+
+    def each(window, _):
+        owner = w.DWORD()
+        user32.GetWindowThreadProcessId(w.HWND(window), ctypes.byref(owner))
+        if owner.value in others and user32.IsWindowVisible(w.HWND(window)):
+            user32.PostMessageW(window, 0x10, 0, 0)  # as if someone clicked on its X
+        return True
+    user32.EnumWindows(ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(each), 0)
+    end, gone = time.monotonic() + seconds, True
+    for handle in others.values():
+        left = max(0, int((end - time.monotonic()) * 1000))
+        gone = api.kernel32.WaitForSingleObject(handle, left) == 0 and gone
+        api.kernel32.CloseHandle(handle)
+    return gone
+
+
 class Stop:
     """Becomes true when the background program should end. Also keeps a second one from running."""
 
