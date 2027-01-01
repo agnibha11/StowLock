@@ -250,9 +250,8 @@ def cmd_jobs(args):
         when = jobs.EVERY_TEXT.get(job["schedule"]["every"], job["schedule"]["every"]) if job["type"] == "backup" else ("live" if job["live"] else "manual")
         when += ", PAUSED" if job.get("paused") else ""
         why = jobs.away(job, volumes)
-        when += f", {why}" if why.startswith("made") else ""
         show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
-             f"last finished {job['last_ok'] or 'never'})")
+             f"last finished {job['last_ok'] or 'never'}{'; ' + why if why.startswith('made') else ''})")
 
 
 def cmd_run(args):
