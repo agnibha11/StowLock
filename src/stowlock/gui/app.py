@@ -17,7 +17,7 @@ from ..opal import recovery  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
-    THEMES, EntryRow, NumberRow, SwitchRow, apply_theme, ask, button, choose_folder, clean, row)
+    THEMES, EntryRow, NumberRow, SwitchRow, apply_theme, ask, button, choose_folder, clean, logo, row)
 
 APP_ID = "io.github.agnibha11.StowLock"
 
@@ -47,6 +47,8 @@ class Page(Gtk.Box):
         header = Adw.HeaderBar(title_widget=Adw.WindowTitle(title=title))
         if window.pages:
             header.pack_start(button(icon="go-previous-symbolic", tip="Back", run=window.pop))
+        else:
+            header.pack_start(logo(24))
         self.append(header)
         self.fill()
 
@@ -527,6 +529,7 @@ class SetupPage(Page):
         super().__init__(window, "Welcome to StowLock")
 
     def build(self):
+        self.group().add(logo(96))
         known = GLib.get_real_name()
         old = config.load()["profile"] or {"name": "" if known == "Unknown" else known, "email": ""}
         group = self.group("About you", "Kept on this computer only. There is no account to sign in to.")

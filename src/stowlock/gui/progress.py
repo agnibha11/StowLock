@@ -8,7 +8,7 @@ import time
 from ..popup import NO_WINDOW
 
 try:
-    from .widgets import Adw, GLib, Gtk, apply_theme, button, clean
+    from .widgets import Adw, GLib, Gtk, apply_theme, button, clean, logo
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(NO_WINDOW)
@@ -43,7 +43,10 @@ class ProgressWindow(Adw.Window):
         self.close_button.set_halign(Gtk.Align.END)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        for item in (self.heading, self.bar, self.amount, self.file, self.close_button):
+        top = Gtk.Box(spacing=12)
+        top.append(logo(40))
+        top.append(self.heading)
+        for item in (top, self.bar, self.amount, self.file, self.close_button):
             box.append(item)
         whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         whole.append(Adw.HeaderBar(css_classes=["flat"]))

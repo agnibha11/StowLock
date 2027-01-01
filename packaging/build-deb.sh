@@ -16,7 +16,9 @@ install -Dm755 packaging/security-helper "$root/usr/libexec/stowlock/security-he
 install -Dm644 data/stowlock.service "$root/usr/lib/systemd/user/stowlock.service"
 install -Dm644 data/io.github.agnibha11.stowlock.policy "$share/polkit-1/actions/io.github.agnibha11.stowlock.policy"
 install -Dm644 data/io.github.agnibha11.StowLock.desktop "$share/applications/io.github.agnibha11.StowLock.desktop"
-install -Dm644 data/stowlock.svg "$share/icons/hicolor/scalable/apps/stowlock.svg"
+for size in 48 64 128 256 512; do
+    install -Dm644 "data/icons/$size.png" "$share/icons/hicolor/${size}x$size/apps/stowlock.png"
+done
 for file in LICENSE NOTICE LICENSES/Apache-2.0-TCGstorageAPI.md README.md; do
     install -Dm644 "$file" "$share/doc/stowlock/$(basename "$file")"
 done

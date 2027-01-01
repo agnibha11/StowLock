@@ -1,4 +1,6 @@
 """Small widgets that exist in newer libadwaita but not in Ubuntu 22.04's."""
+import os
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -13,6 +15,11 @@ THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
 
 def apply_theme(name):
     Adw.StyleManager.get_default().set_color_scheme(THEMES.get(name, THEMES["system"])[1])
+
+
+def logo(size):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+    return Gtk.Image(file=path, pixel_size=size, accessible_role=Gtk.AccessibleRole.PRESENTATION)
 
 
 def clean(text):

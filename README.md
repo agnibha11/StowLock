@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="data/stowlock.svg" width="96" alt="">
+<img src="data/icons/256.png" width="128" alt="StowLock logo">
 
 # StowLock
 
