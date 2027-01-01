@@ -146,6 +146,41 @@ Commands marked *Pending* are built but turned off until they have been tested o
 > StowLock may not be able to unlock a drive whose password was set with Seagate Toolkit,
 > because Toolkit may store the password in a different form. This has not been tested yet.
 
+### Drives with built-in encryption
+
+These drives have AES-256 hardware encryption and are listed by Seagate as working with
+[Seagate Secure](https://www.seagate.com/manuals/lacie/software/toolkit/secure). StowLock's password
+features are expected to work on them, but **none has been tested with StowLock yet**.
+
+| Hard drives | Opal standard |
+|---|---|
+| Seagate One Touch with Password | Expected |
+| Seagate One Touch with Hub | Expected |
+| Seagate Backup Plus Ultra Touch | [Confirmed by Seagate](https://github.com/Seagate/openSeaChest/issues/32) |
+| LaCie Mobile Drive Secure | Expected |
+| LaCie Rugged Secure | Expected |
+| LaCie Rugged USB-C, only if its label shows a SID and PSID | Expected |
+| LaCie Rugged RAID Shuttle | Not known, as it holds two disks |
+
+| SSDs | Opal standard |
+|---|---|
+| LaCie Mobile SSD Secure | Expected |
+| LaCie Rugged SSD | Expected |
+
+Seagate also advertises password protection on the Ultra Touch hard drive, but its manual does not
+list that model. Names alike can differ: a One Touch without "with Password" may have no encryption.
+Run `stowlock security status` to be sure.
+
+> [!WARNING]
+> Password features do **not** work on WD My Passport, WD My Book or Samsung portable SSDs. They
+> use their makers' own password systems. Opal tools have been
+> [reported to ruin some external drives](https://wiki.archlinux.org/title/Self-encrypting_drives),
+> so never force password commands on a drive that is not listed here. Backup, sync and import work
+> on any USB drive that Ubuntu can write to.
+
+Have you tried one of these? Please [share your result](https://github.com/agnibha11/StowLock/issues),
+without any password, recovery code, SID or PSID.
+
 ### If you forget your password
 
 - **With a recovery code:** `stowlock security recover` unlocks the drive and lets you choose
