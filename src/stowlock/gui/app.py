@@ -883,7 +883,7 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="StowLock", default_width=640, default_height=760)
         self.drives, self.problem, self.service, self.running = [], "", "unknown", set()
-        self.pages = []
+        self.pages, self.said = [], []
         self.add_css_class("stowlock")
         self.toasts = Adw.ToastOverlay()
         self.stack = Gtk.Stack(transition_duration=SWITCH)
@@ -970,7 +970,20 @@ class Window(Adw.ApplicationWindow):
         self.refresh()
 
     def toast(self, text):
-        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(clean(text))))
+        """Messages come one after the other. One that lies under the mouse would stay until it is moved."""
+        def over(toast):
+            self.said.remove(toast)
+            if self.said:
+                watch(self.said[0])
+
+        def watch(toast):
+            GLib.timeout_add_seconds(8, lambda: toast in self.said and toast.dismiss() and False)
+        toast = Adw.Toast(title=GLib.markup_escape_text(clean(text)))
+        toast.connect("dismissed", over)
+        self.said.append(toast)
+        self.toasts.add_toast(toast)
+        if len(self.said) == 1:
+            watch(toast)
 
     def tell(self, title, text):
         ask(self, title, text)
