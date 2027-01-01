@@ -69,14 +69,13 @@ def press(label, root=None):
 
 def painted(widget):
     """The colour really drawn near the left edge of a widget."""
+    if Gtk.get_minor_version() < 8:  # Ubuntu 22.04's Python bindings crash on render nodes
+        color = widget.get_style_context().lookup_color("accent_bg_color")[1]
+        return "#" + "".join(f"{round(part * 255):02x}" for part in (color.red, color.green, color.blue))
     width, height = widget.get_width(), widget.get_height()
     snapshot = Gtk.Snapshot()
     Gtk.WidgetPaintable.new(widget).snapshot(snapshot, width, height)
-    try:
-        texture = widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
-    except TypeError:  # Ubuntu 22.04's Python bindings cannot pass render nodes
-        color = widget.get_style_context().lookup_color("accent_bg_color")[1]
-        return "#" + "".join(f"{round(part * 255):02x}" for part in (color.red, color.green, color.blue))
+    texture = widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
     texture.save_to_png(home + "/widget.png")
     image = GdkPixbuf.Pixbuf.new_from_file(home + "/widget.png")
     at = image.get_height() // 2 * image.get_rowstride() + 5 * image.get_n_channels()
