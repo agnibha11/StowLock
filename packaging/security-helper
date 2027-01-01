@@ -1,7 +1,12 @@
-#!/usr/bin/python3 -I
-# Started as root by pkexec. -I ignores the caller's environment and folders.
+#!/usr/bin/python3 -IS
+# Started as root by pkexec. -I ignores the caller's environment and folders. -S and the two lines below leave out
+# /usr/local, which some people make their own, so that programs and modules come only from Ubuntu's packages.
+import os
 import sys
 
-from stowlock.security import helper_main
+sys.path.append("/usr/lib/python3/dist-packages")
+os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+from stowlock.security import helper_main  # noqa: E402
 
 sys.exit(helper_main(sys.stdin, sys.stdout))
