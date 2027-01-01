@@ -34,7 +34,7 @@ Losing a file, or locking someone out of a drive. So:
 | File engine | One Python engine | rsync has no two-way sync and no tolerance for per-file version records |
 | Versions | Plain files plus manifests | Hard-link snapshots do not work on exFAT, the usual format of these drives |
 | Security | Python port of Seagate's TCGstorageAPI | The original needs a specific Boost/Python build and exits the process on errors. sedutil is GPL and hashes passwords its own way |
-| Window | GTK 4 / libadwaita | Native on Ubuntu |
+| Window | GTK 4.6 and libadwaita 1.1 features only | Newer widgets would drop Ubuntu 22.04 |
 
 ## Layout on the drive
     StowLock/<computer>/

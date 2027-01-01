@@ -1,0 +1,12 @@
+[Unit]
+Description=StowLock backups and live sync
+
+[Service]
+ExecStart=/usr/bin/stowlock daemon
+Restart=on-failure
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

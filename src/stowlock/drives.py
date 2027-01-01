@@ -1,4 +1,6 @@
 """Find external drives, and mount or eject them through udisks."""
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -33,8 +35,11 @@ class Drive:
 
 
 def _lsblk(*paths):
-    done = subprocess.run(["lsblk", "--json", "-b", "-o", COLUMNS, *paths],
-                          capture_output=True, text=True, timeout=20)
+    for columns in (COLUMNS, COLUMNS.replace("MOUNTPOINTS", "MOUNTPOINT")):  # Ubuntu 20.04
+        done = subprocess.run(["lsblk", "--json", "-b", "-o", columns, *paths],
+                              capture_output=True, text=True, timeout=20)
+        if not done.returncode:
+            break
     if done.returncode:
         raise DriveError("could not list drives: " + done.stderr.strip())
     return json.loads(done.stdout)["blockdevices"]
@@ -47,7 +52,7 @@ def _walk(device):
 
 
 def _mounts(device):
-    return [m for m in device.get("mountpoints") or () if m]
+    return [m for m in device.get("mountpoints") or [device.get("mountpoint")] if m]
 
 
 def is_system(device):

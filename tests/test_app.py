@@ -156,3 +156,22 @@ def test_names_are_safe_on_any_drive(pc):
     job = jobs.add_sync('a/b: "c"?. ', "~/x", plugged[0])
     assert job["folder"] == "a-b- -c--"
     assert config.safe_name("...") == "Item"
+
+
+def test_restore_picks_the_named_drive(pc):
+    home, plugged = pc
+    (home / "home/Documents/a").write_text("x")
+    for volume in plugged:
+        jobs.add_backup("B" if volume is plugged[0] else "b2", [str(home / "home/Documents")], volume)
+    jobs.run("B")
+    jobs.run("b2")
+    usb, card = (os.path.join(v.mount, "StowLock", config.load()["computer"], "Backups") for v in plugged)
+    os.rename(card + "/b2", card + "/B")
+    assert cli.main(["restore", "B", "--to", str(home / "o")]) == 1
+    assert cli.main(["restore", "B", "--drive", "Card", "--to", str(home / "o")]) == 0
+
+
+def test_old_lsblk_without_mountpoints_column():
+    assert drives._mounts({"mountpoint": "/media/x"}) == ["/media/x"]
+    assert drives._mounts({"mountpoint": None}) == []
+    assert drives.is_system({"mountpoint": None, "children": [{"mountpoint": "/boot/efi"}]})

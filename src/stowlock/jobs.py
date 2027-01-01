@@ -226,7 +226,7 @@ def backup_sets():
                 runs = store.runs()
                 if runs:
                     found.append({"name": name, "computer": computer, "drive": volume.label,
-                                  "runs": runs, "store": store})
+                                  "uuid": volume.uuid, "runs": runs, "store": store})
     return found
 
 
