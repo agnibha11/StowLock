@@ -129,6 +129,9 @@ stowlock restore
 stowlock restore "My files" --to ~/Restored
 ```
 
+Files go back to their original place only if that folder is still part of a backup plan on this computer. After a new
+installation or on another computer, restore to a folder of your choice.
+
 ## Switching from Seagate Toolkit
 
 StowLock can replace Toolkit completely. What you need to do depends on how you used it:
@@ -202,6 +205,9 @@ time it is connected. Seagate and LaCie drives also need the secure code (SID) f
 Your password and recovery code are never sent to the drive as you type them. StowLock first turns
 each one into a key using scrypt, a deliberately slow method that makes guessing hard, and an ID
 built into the drive. The same password therefore gives a different key on every drive.
+
+An unlocked drive stays unlocked until it loses power, even while the computer sleeps, so unplug it when you leave it
+unattended. The [security page](docs/security.md) explains how StowLock protects your drive and your computer.
 
 | Command | What it does |
 |---|---|

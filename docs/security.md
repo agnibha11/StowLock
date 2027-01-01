@@ -1,0 +1,58 @@
+---
+title: StowLock security
+---
+
+# Security
+
+How StowLock protects your drive and your computer, and what no software can protect you from.
+
+## Passwords
+
+- Your password and recovery code never leave your computer and are never stored. The drive gets a key
+  made from them with scrypt, a deliberately slow method that makes guessing hard, and an ID built
+  into the drive. The same password gives a different key on every drive.
+- The drive itself checks the key, encrypts the files and allows only a few guesses before it has to
+  be plugged in again.
+- If a change is interrupted, for example by a pulled cable, the drive still opens with the old or the new
+  password. The tests interrupt it at every single step.
+
+## Administrator rights
+
+- The window, backups and sync run without them. Only one small helper has them, for password commands,
+  a drive's health and preparing a drive after a reset. The system asks for permission each time.
+- The helper checks every request again, works only on external USB drives, and ignores settings and
+  libraries that other programs could have prepared for it.
+- On Windows, the request goes through a private channel that only the helper can open.
+
+## Files on a drive
+
+StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
+restore never follow links that lead out of their own folders. Restoring puts files back only into folders
+that are in your settings, or into one that you choose.
+
+## Known flaws in similar tools
+
+StowLock is checked against published flaws of drive and backup software:
+
+| Flaw | Example | In StowLock |
+|---|---|---|
+| The installer loads libraries that someone put next to it | [CVE-2025-9267](https://www.cve.org/CVERecord?id=CVE-2025-9267), Seagate Toolkit | The installer loads them only from Windows' own folder |
+| A background service with an unquoted path starts another program | [CVE-2025-9043](https://www.cve.org/CVERecord?id=CVE-2025-9043), Seagate Toolkit | There is no such service, and every path is quoted |
+| Passwords are turned into keys too weakly | [CVE-2021-36750](https://www.cve.org/CVERecord?id=CVE-2021-36750), ENC DataVault, sold with USB drives of several brands | scrypt, with a different result on every drive |
+| Links make a restore write to other places | [CVE-2025-8612](https://www.cve.org/CVERecord?id=CVE-2025-8612), AOMEI Backupper | Such links are refused, and restoring runs without administrator rights |
+| OpenSSL reads settings from a folder that anyone can create | [CVE-2020-10138](https://www.cve.org/CVERecord?id=CVE-2020-10138), Acronis Cyber Backup | It looks only in StowLock's own folder |
+| A driver does not check who uses it | [CVE-2026-12780](https://www.cve.org/CVERecord?id=CVE-2026-12780), AOMEI Backupper | StowLock installs no driver |
+
+## What StowLock cannot protect you from
+
+- **An unlocked drive.** It stays unlocked until it loses power, also while the computer sleeps or restarts.
+  Unplug it when you leave it unattended.
+- **Flaws inside the drive.** Its own electronics do the encryption, and
+  [some models have had flaws](https://www.kb.cert.org/vuls/id/395981).
+- **An infected computer.** While the drive is unlocked, other programs can read its files like you can.
+- **Losing both the password and the recovery code.** Nobody can open the drive then.
+
+## Reporting a problem
+
+Please [open an issue](https://github.com/agnibha11/StowLock/issues) without details that could be misused, and ask for
+a private way to send them. Never include a password, recovery code, SID or PSID.
