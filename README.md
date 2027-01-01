@@ -38,7 +38,7 @@ available in a desktop window and in the terminal, with no account and no cloud.
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive health** | Warns when a drive is failing, full or read-only |
-| **Drive security** | Status, unlock and password recovery for TCG Opal 2 self-encrypting USB drives |
+| **Drive security** | Status, unlock and password recovery for self-encrypting USB drives. See [supported drives](#supported-drives) |
 
 ## Compatibility
 
@@ -146,62 +146,46 @@ Commands marked *Pending* are built but turned off until they have been tested o
 > StowLock may not be able to unlock a drive whose password was set with Seagate Toolkit,
 > because Toolkit may store the password in a different form. This has not been tested yet.
 
-### Drives with built-in encryption
+### Supported drives
 
-#### Seagate and LaCie
+**Backup, sync and import** work on any USB drive that Ubuntu can write to.
 
-These drives have AES-256 hardware encryption and are listed by Seagate as working with
-[Seagate Secure](https://www.seagate.com/manuals/lacie/software/toolkit/secure). StowLock's password
-features are expected to work on them, but **none has been tested with StowLock yet**.
+**Password protection** needs a drive with built-in encryption that follows the TCG Opal 2 standard.
+None of these drives has been tested with StowLock yet, so the table shows what to expect.
 
-| Hard drives | Opal standard |
-|---|---|
-| Seagate One Touch with Password | Expected |
-| Seagate One Touch with Hub | Expected |
-| Seagate Backup Plus Ultra Touch | [Confirmed by Seagate](https://github.com/Seagate/openSeaChest/issues/32) |
-| LaCie Mobile Drive Secure | Expected |
-| LaCie Rugged Secure | Expected |
-| LaCie Rugged USB-C, only if its label shows a SID and PSID | Expected |
-| LaCie Rugged RAID Shuttle | Not known, as it holds two disks |
+| Drive | Type | Password protection |
+|---|---|---|
+| Seagate Backup Plus Ultra Touch | Hard drive | Expected, [Opal confirmed by Seagate](https://github.com/Seagate/openSeaChest/issues/32) |
+| Seagate One Touch with Password | Hard drive | Expected |
+| Seagate One Touch with Hub | Hard drive | Expected |
+| LaCie Mobile Drive Secure | Hard drive | Expected |
+| LaCie Rugged Secure | Hard drive | Expected |
+| LaCie Rugged USB-C | Hard drive | Expected if the label shows a SID and PSID |
+| LaCie Mobile SSD Secure | SSD | Expected |
+| LaCie Rugged SSD | SSD | Expected |
+| Toshiba MQ01ABU-W series | Internal hard drive | Possible with a USB adapter that supports Opal, [Opal 2 tested by WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba) |
+| LaCie Rugged RAID Shuttle | Two hard drives | Not known |
+| Seagate Ultra Touch | Hard drive | Not known |
+| WD My Passport, WD My Book | Hard drive | No, uses WD's own system |
+| Toshiba Canvio | Hard drive | No, uses Toshiba's own software |
+| Buffalo MiniStation | Hard drive | No, uses Buffalo's own system |
+| Transcend StoreJet | Hard drive | No, uses Transcend's own software |
+| Samsung portable SSDs | SSD | No, uses Samsung's own system |
+| HGST Travelstar Opal models | Internal hard drive | No, uses the older Opal 1 standard |
 
-| SSDs | Opal standard |
-|---|---|
-| LaCie Mobile SSD Secure | Expected |
-| LaCie Rugged SSD | Expected |
+The Seagate and LaCie drives marked *Expected* are listed by Seagate as supporting
+[Seagate Secure](https://www.seagate.com/manuals/lacie/software/toolkit/secure) with AES-256 hardware encryption.
 
-Seagate also advertises password protection on the Ultra Touch hard drive, but its manual does not
-list that model. Names alike can differ: a One Touch without "with Password" may have no encryption.
-Run `stowlock security status` to be sure.
+**Before you buy or set a password:**
 
-#### Other brands
-
-We have not found a ready-made external hard drive from another brand that uses the Opal 2 standard.
-One internal hard drive series does, and can be used in a USB adapter that passes on Opal commands:
-
-| Internal hard drive | Opal standard |
-|---|---|
-| Toshiba MQ01ABU-W series (2.5-inch, 320 and 500 GB) | [Opal 2, tested by WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba) |
-
-Most USB adapters do not pass on these commands. The Sabrent EC-SS31 has been
-[reported to work on Linux](https://github.com/Drive-Trust-Alliance/sedutil/issues/128). Toshiba's drives
-can also be set to erase themselves when connected to another computer, so check a used one first.
-
-#### Password features do not work on
-
-| Drive | Why |
-|---|---|
-| WD My Passport and My Book | WD's own password system |
-| Toshiba Canvio | Toshiba's own Windows software |
-| Buffalo MiniStation | Buffalo's own password system |
-| Transcend StoreJet | Transcend's own software |
-| Samsung portable SSDs | Samsung's own password system |
-| HGST Travelstar Z7K500 and 7K750 Opal models | The older Opal 1 standard |
-
-Backup, sync and import work on any USB drive that Ubuntu can write to, including these.
+- Check the full name. A One Touch without "with Password" may have no encryption.
+- Run `stowlock security status`. It only reads from the drive and shows whether it is supported.
+- Most USB adapters for internal drives do not pass on Opal commands. The Sabrent EC-SS31 has been
+  [reported to work on Linux](https://github.com/Drive-Trust-Alliance/sedutil/issues/128).
 
 > [!WARNING]
 > Opal tools have been [reported to ruin some external drives](https://wiki.archlinux.org/title/Self-encrypting_drives),
-> such as WD My Book. Never force password commands on a drive that is not listed as expected to work.
+> such as WD My Book. Never force password commands on a drive that is not marked *Expected*.
 
 Have you tried StowLock's password features? Please [share your result](https://github.com/agnibha11/StowLock/issues),
 without any password, recovery code, SID or PSID.
