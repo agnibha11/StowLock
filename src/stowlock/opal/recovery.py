@@ -21,7 +21,7 @@ def pretty(code):
 
 
 def parse(text):
-    """The code as the drive knows it. Mistakes are found without using up a try."""
+    """The code without spaces and dashes. Mistakes are found without using up a try."""
     code = "".join(c for c in str(text).upper() if not c.isspace() and c != "-")
     if len(code) != LENGTH or any(c not in LETTERS for c in code) or _check(code[:-1]) != code[-1]:
         raise ValueError("this is not a complete recovery code. Check it for typing mistakes")

@@ -9,7 +9,7 @@ from stowlock import drives, health, security
 from stowlock import cli
 from stowlock.opal import protocol as p
 from stowlock.opal import recovery
-from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword
+from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword, drive_key
 from stowlock.opal.transport import TransportError, command
 
 
@@ -55,7 +55,7 @@ def test_whole_life_of_a_password():
     drive = OpalDrive(fake)
     assert drive.info["supported"] and not drive.info["locking_enabled"]
     drive.enable("correct horse")
-    assert fake.readable and fake.pins[p.SID] == b"correct horse"
+    assert fake.readable and fake.pins[p.SID] == key(fake, "correct horse")
     fake.power_cycle()
     assert not fake.readable and drive.refresh()["locked"]
     with pytest.raises(WrongPassword):
@@ -95,48 +95,63 @@ def test_password_can_be_removed_and_set_again():
     assert fake.tries == 0 and fake.data == "files"  # a locked drive is not even asked
 
 
-def set_up_elsewhere():
-    """A drive that other software set up with a plain owner password, then turned off."""
+def key(fake, secret):
+    return drive_key(secret.encode(), fake.msid)
+
+
+def test_passwords_and_codes_never_reach_the_drive_as_typed():
+    fake, code, newer = FakeOpal(sid=b"aB3dE6g8"), recovery.new(), recovery.new()
+    wire, send = [], fake._send
+    fake._send = lambda com, data: (wire.append(data), send(com, data))
+    drive = OpalDrive(fake)
+    drive.enable("first password", "aB3dE6g8")
+    drive.add_recovery("first password", code)
+    drive.lock("first password")
+    drive.unlock("first password")
+    drive.change_password("first password", "second password")
+    drive.recover(code, "third password")
+    drive.add_recovery("third password", newer)
+    drive.disable("third password")
+    sent = b"".join(wire)
+    for text in ("first password", "second password", "third password", recovery.parse(code), recovery.parse(newer)):
+        assert text.encode() not in sent
+        assert key(fake, text) in sent  # the test does look in the right place
+
+
+def test_drive_key(monkeypatch):
+    monkeypatch.undo()  # the real cost
+    # From: openssl kdf -keylen 24 -kdfopt pass:"correct horse" -kdfopt salt:"StowLock 1:FACTORYMSID"
+    #       -kdfopt n:131072 -kdfopt r:8 -kdfopt p:1 -kdfopt maxmem_bytes:268435456 -binary SCRYPT | base64
+    assert drive_key(b"correct horse", b"FACTORYMSID") == b"CGz2TTwKxGWt9qVS02LPUQap2UtQ33/I"
+    assert drive_key(b"correct horse", b"ANOTHERMSID") != drive_key(b"correct horse", b"FACTORYMSID")
+
+
+def test_same_password_typed_in_two_ways_and_long_ones():
     fake = FakeOpal()
-    fake.active, fake.pins[p.SID], fake.pins[p.ADMIN1] = True, b"Old Toolkit 1", b"Old Toolkit 1"
-    return fake
+    OpalDrive(fake).enable("caf\u00e9 " + "long " * 30)
+    fake.power_cycle()
+    OpalDrive(fake).unlock("cafe\u0301 " + "long " * 30)  # as some keyboards send it
+    assert fake.readable and len(fake.pins[p.ADMIN1]) == 32
 
 
-def test_a_drive_set_up_elsewhere_needs_its_owner_password():
-    fake = set_up_elsewhere()
-    for sid, words in (("", "take it over"), ("aB3dE6g8", "take it over"), ("old toolkit 1", "take it over")):
-        before = dict(fake.pins)
-        with pytest.raises(SecurityError, match=words):
+def test_no_key_without_the_id_of_the_drive():
+    fake = FakeOpal()
+    OpalDrive(fake).enable("pw")
+    fake.power_cycle()
+    fake.msid, fake.log = b"", []
+    with pytest.raises(SecurityError, match="ID"):
+        OpalDrive(fake).unlock("pw")
+    assert not any(method == p.AUTHENTICATE for _, method in fake.log)  # no try was used up
+
+
+def test_a_drive_set_up_by_other_software_is_left_alone():
+    fake = FakeOpal()
+    fake.active, fake.pins[p.SID], fake.pins[p.ADMIN1] = True, b"elsewhere", b"elsewhere"
+    before = dict(fake.pins)
+    for sid in ("", "aB3dE6g8"):
+        with pytest.raises(SecurityError, match="take it over"):
             OpalDrive(fake).enable("new", sid)
         assert fake.pins == before and not fake.range[5]
-        fake.power_cycle()
-    OpalDrive(fake).enable("new", "Old Toolkit 1")
-    assert fake.pins[p.SID] == fake.pins[p.ADMIN1] == b"new" and fake.readable
-    fake.power_cycle()
-    assert not fake.readable
-    OpalDrive(fake).unlock("new")
-    assert fake.readable and fake.data == "files"
-
-
-def test_owner_password_from_elsewhere_with_the_cable_pulled():
-    for after in (False, True):
-        for at in range(1, 60):
-            fake = set_up_elsewhere()
-            fake.cable_out(at, after)
-            try:
-                OpalDrive(fake).enable("new", "Old Toolkit 1")
-            except (SecurityError, p.ProtocolError, TransportError):
-                pass
-            done = not fake.unplugged
-            fake.power_cycle()
-            if fake.readable:
-                OpalDrive(fake).enable("new", "Old Toolkit 1")
-                fake.power_cycle()
-            OpalDrive(fake).unlock("new")
-            assert fake.readable
-            if done:
-                break
-        assert done
 
 
 CODE, NEWER = recovery.new(), recovery.new()
@@ -233,7 +248,7 @@ def test_failed_change_keeps_the_old_password():
     fake.fail_on = (p.PIN_SID, p.SET)
     with pytest.raises(SecurityError, match="old one still works"):
         drive.change_password("old", "new")
-    assert fake.pins[p.SID] == fake.pins[p.ADMIN1] == b"old"
+    assert fake.pins[p.SID] == fake.pins[p.ADMIN1] == key(fake, "old")
 
 
 def test_owned_drive_and_bad_passwords_are_refused():
@@ -241,7 +256,7 @@ def test_owned_drive_and_bad_passwords_are_refused():
     fake.pins[p.SID] = b"someone else"
     with pytest.raises(SecurityError, match="another"):
         OpalDrive(fake).enable("pw")
-    for bad in ("", "x" * 33, "é" * 17):
+    for bad in ("", "x" * 1025, "é" * 513):
         with pytest.raises(SecurityError):
             OpalDrive(FakeOpal()).enable(bad)
 
@@ -353,7 +368,7 @@ def test_wrong_password_changes_nothing():
                    lambda: drive.add_recovery("bad", recovery.new())):
         with pytest.raises(WrongPassword):
             action()
-    assert fake.pins[p.ADMIN1] == fake.pins[p.SID] == b"pw" and p.ADMIN2 not in fake.enabled
+    assert fake.pins[p.ADMIN1] == fake.pins[p.SID] == key(fake, "pw") and p.ADMIN2 not in fake.enabled
 
 
 def test_recovery_that_half_fails_still_unlocks():

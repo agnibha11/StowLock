@@ -133,6 +133,10 @@ stowlock security enable
 You choose a password and get a recovery code. From then on, the drive asks for the password each
 time it is connected. Seagate and LaCie drives also need the secure code (SID) from their label.
 
+Your password and recovery code are never sent to the drive as you type them. StowLock first turns
+each one into a key using scrypt, a deliberately slow method that makes guessing hard, and an ID
+built into the drive. The same password therefore gives a different key on every drive.
+
 | Command | What it does |
 |---|---|
 | `security status` | Show whether a password is set |
@@ -143,11 +147,9 @@ time it is connected. Seagate and LaCie drives also need the secure code (SID) f
 | `security erase` | Factory reset using the PSID on the drive's label. Erases everything |
 
 > [!NOTE]
-> StowLock is not a copy of Seagate Toolkit and does not share its passwords. StowLock cannot unlock
-> a drive locked with Toolkit, and Toolkit cannot unlock one locked with StowLock. StowLock also
-> cannot take over a drive that Toolkit has set up, even after the password is turned off in Toolkit.
-> To switch, the drive must be factory reset with its PSID, which erases everything. Choose one of the
-> two for each drive.
+> Passwords set with StowLock work only in StowLock. Other software, including Seagate Toolkit, cannot
+> unlock the drive, and StowLock cannot unlock a drive locked with other software. If you have used
+> Toolkit, see [Can I use StowLock on a drive I used with Seagate Toolkit?](#faq)
 
 ### Supported drives
 
@@ -207,6 +209,16 @@ notification still tells you when the backup is complete. To turn the window off
 It opens for drives with a password that you have unlocked or set up with StowLock, so you can
 get started right away. The background service must be on. To turn this off, use the switch on
 the home page or `stowlock service --auto-open off`.
+
+**Can I use StowLock on a drive I used with Seagate Toolkit?**
+Yes. Unlock the drive in Toolkit first if it is locked. What works depends on how you used it:
+
+- **You never set a password in Toolkit:** everything works, and nothing needs to be erased.
+- **You turned the password off in Toolkit:** backup, sync and import work, and your files stay.
+  StowLock cannot set its own password, because the drive still remembers the one from Toolkit.
+- **You want to move the password to StowLock:** copy your files somewhere else, reset the drive
+  with its PSID, then set a password in StowLock. The reset erases everything. Formatting the drive is
+  not enough.
 
 **Can I read my backups without StowLock?**
 Yes. They are ordinary files in the `StowLock` folder on your drive.

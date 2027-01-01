@@ -14,7 +14,7 @@ from .. import config, daemon, drives, google, health, jobs, security, sync  # n
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
-from ..opal.drive import SecurityError, password_bytes  # noqa: E402
+from ..opal.drive import SecurityError, password_bytes, sid_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -616,13 +616,13 @@ class SecurityPage(Page):
     def same(new, again):
         if not new or new != again:
             raise ValueError("the two new passwords are empty or different")
-        password_bytes(new)  # refuses one that is too long for a drive
+        password_bytes(new)  # refuses one that is too long
 
     def set_password(self, drive):
         def go(sid, new, again):
             self.same(new, again)
             if sid:
-                password_bytes(sid)
+                sid_bytes(sid)
             score, tip = security.strength(new)
             if score < 2:
                 raise ValueError("this password is too easy to guess. " + tip)
