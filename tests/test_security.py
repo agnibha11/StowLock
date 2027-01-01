@@ -146,7 +146,7 @@ def test_helper_refuses_other_devices(path):
 def lsblk(**extra):
     return dict(path="/dev/sda", type="disk", tran="usb", rm=False, hotplug=True, vendor="Seagate ",
                 model="One Touch HDD", serial="x", size=10, fstype=None, label=None, uuid=None,
-                mountpoints=[None], fsavail=None) | extra
+                mountpoints=[None], fsavail=None) if not extra else {**lsblk(), **extra}
 
 
 def test_drive_listing_hides_system_and_internal_disks():
@@ -157,4 +157,4 @@ def test_drive_listing_hides_system_and_internal_disks():
     assert (found[0].volumes[0].label, found[0].volumes[0].free) == ("Photos", 5)
     assert drives.parse([lsblk(tran="nvme", hotplug=False)]) == []
     for mount in ("/", "/boot/efi", "[SWAP]"):
-        assert drives.parse([lsblk(children=[part | {"mountpoints": [mount]}])]) == []
+        assert drives.parse([lsblk(children=[{**part, "mountpoints": [mount]}])]) == []

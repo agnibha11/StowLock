@@ -15,3 +15,8 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends python3-pytest util-linux
       - run: useradd -m tester && chown -R tester . && su tester -c "python3 -m pytest -q"
       - run: sh packaging/build-deb.sh && apt-get install -y --no-install-recommends ./dist/*.deb && stowlock --version
+      - name: Window check
+        if: matrix.ubuntu != '20.04'
+        run: |
+          apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb xauth dbus-x11 adwaita-icon-theme
+          su tester -c 'xvfb-run -a -s "-screen 0 700x1000x24" dbus-run-session -- python3 tests/gui_check.py --installed'
