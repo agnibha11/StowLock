@@ -95,6 +95,50 @@ def test_password_can_be_removed_and_set_again():
     assert fake.tries == 0 and fake.data == "files"  # a locked drive is not even asked
 
 
+def toolkit_off():
+    """A drive whose password was set and then turned off with Seagate Toolkit."""
+    fake = FakeOpal()
+    fake.active, fake.pins[p.SID], fake.pins[p.ADMIN1] = True, b"Old Toolkit 1", b"Old Toolkit 1"
+    return fake
+
+
+def test_old_toolkit_password_is_needed_again():
+    fake = toolkit_off()
+    for sid, words in (("", "Toolkit"), ("aB3dE6g8", "old password"), ("old toolkit 1", "old password")):
+        before = dict(fake.pins)
+        with pytest.raises(SecurityError, match=words):
+            OpalDrive(fake).enable("new", sid)
+        assert fake.pins == before and not fake.range[5]
+        fake.power_cycle()
+    OpalDrive(fake).enable("new", "Old Toolkit 1")
+    assert fake.pins[p.SID] == fake.pins[p.ADMIN1] == b"new" and fake.readable
+    fake.power_cycle()
+    assert not fake.readable
+    OpalDrive(fake).unlock("new")
+    assert fake.readable and fake.data == "files"
+
+
+def test_old_toolkit_password_with_the_cable_pulled():
+    for after in (False, True):
+        for at in range(1, 60):
+            fake = toolkit_off()
+            fake.cable_out(at, after)
+            try:
+                OpalDrive(fake).enable("new", "Old Toolkit 1")
+            except (SecurityError, p.ProtocolError, TransportError):
+                pass
+            done = not fake.unplugged
+            fake.power_cycle()
+            if fake.readable:
+                OpalDrive(fake).enable("new", "Old Toolkit 1")
+                fake.power_cycle()
+            OpalDrive(fake).unlock("new")
+            assert fake.readable
+            if done:
+                break
+        assert done
+
+
 CODE, NEWER = recovery.new(), recovery.new()
 STEPS = {  # what is set up first, then the step during which the cable is pulled
     "enable": ((), lambda d: d.enable("new", "aB3dE6g8")),
@@ -346,7 +390,7 @@ def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
     sent, typed = [], iter(["I HAVE A COPY", "", "WRONG", "I HAVE A COPY", "aB3dE6g8", "TAIL"])
     monkeypatch.setattr(recovery, "new", lambda: "AAAAA-AAAAA-AAAAA-AAAAA-ATAIL")
     monkeypatch.setattr(cli, "ask", lambda *_: next(typed).replace("TAIL", "atail"))
-    monkeypatch.setattr(cli, "read_password", lambda *_: "pw")
+    monkeypatch.setattr(cli, "read_password", lambda text="": next(typed) if "SID" in text else "pw")
     monkeypatch.setattr(security, "request", lambda *a, **k: sent.append(k) or dict(
         supported=True, locking_enabled=True, locked=False, tested=False))
     monkeypatch.setattr(security, "check_device", lambda _: lsblk())

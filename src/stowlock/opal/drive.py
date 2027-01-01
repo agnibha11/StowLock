@@ -196,22 +196,32 @@ class OpalDrive:
 
         Some drives leave the factory with the public MSID as owner password, others
         with a secret one on the label. An interrupted try can be repeated with the
-        same password, so that one is accepted as well.
+        same password, so that one is accepted as well. On a drive whose password was
+        removed with Seagate Toolkit, sid is that old password, which stays valid.
         """
         secret = password_bytes(password)
         if self.info["locked"]:
             raise SecurityError("password security is already turned on for this drive")
         known = [secret]
         if self.info["locking_enabled"]:
-            known.append(self._msid())  # left behind by disable()
+            known = ([password_bytes(sid)] if sid else []) + [secret, self._msid()]  # the last is from disable()
         else:
             self._activate(secret, sid_bytes(sid) if sid else self._msid(), bool(sid))
         with self._session(p.LOCKING_SP) as session:
             found = session.authenticate_any(p.ADMIN1, known)
             if found is None:
-                raise SecurityError("password security is already turned on for this drive")
+                raise SecurityError(
+                    "the drive did not accept this old password. Check capital and small letters, unplug the "
+                    "drive and try again" if sid else "password security is already turned on for this drive. "
+                    "If you removed the password with Seagate Toolkit, enter that old password in place of the SID")
             if found != secret:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
+        if sid and found != self._msid():
+            with self._session(p.ADMIN_SP) as session:  # the owner password, which cannot open the files
+                if session.authenticate_any(p.SID, [found, secret]) == found != secret:
+                    session.set(p.PIN_SID, {PIN_COLUMN: secret})
+        with self._session(p.LOCKING_SP) as session:
+            session.authenticate(p.ADMIN1, secret)
             session.set(self.range, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,
                                          WRITE_LOCKED: 0, LOCK_ON_RESET: [0]})
         return self.refresh()

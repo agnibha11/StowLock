@@ -397,8 +397,9 @@ def cmd_security(args):
         extra["password"] = read_password()
     elif args.action == "enable":
         print("Seagate and LaCie drives have a secure code (SID) on their label: 8 characters, the\n"
-              "same as the start of the PSID. Capital and small letters matter.")
-        extra["sid"] = ask("Secure code (SID), or nothing if the label has none")
+              "same as the start of the PSID. Capital and small letters matter. If you removed a\n"
+              "password with Seagate Toolkit before, enter that old password instead.")
+        extra["sid"] = read_password("Secure code (SID) or old password, or nothing if there is none: ")
         extra["password"] = new_password()
         extra["recovery_code"] = new_recovery_code()
     elif args.action == "recovery-code":

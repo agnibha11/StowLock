@@ -196,7 +196,7 @@ def script():
             new = "correct horse battery staple"
             for name, texts, ticked, action, sent in (
                     ("Set", ("aB3dE6g8", new, new), False, "Next", None),
-                    ("Set", ("short", new, new), True, "Next", None),
+                    ("Set", ("x" * 33, new, new), True, "Next", None),
                     ("Set", ("aB3dE6g8", "abc", "abc"), True, "Next", None),
                     ("Set", ("aB3dE6g8", new, new), True, "Next", ("enable", dict(sid="aB3dE6g8", password=new))),
                     ("Change", ("old", new, new), True, "Change", ("change", dict(password="old", new_password=new))),

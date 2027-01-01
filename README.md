@@ -132,6 +132,8 @@ stowlock security enable
 
 You choose a password and get a recovery code. From then on, the drive asks for the password each
 time it is connected. Seagate and LaCie drives also need the secure code (SID) from their label.
+If you once set a password with Seagate Toolkit and then turned it off, enter that old password
+instead of the SID.
 
 | Command | What it does |
 |---|---|

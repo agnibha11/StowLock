@@ -14,7 +14,7 @@ from .. import config, daemon, drives, google, health, jobs, security, sync  # n
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
-from ..opal.drive import SecurityError, password_bytes, sid_bytes  # noqa: E402
+from ..opal.drive import SecurityError, password_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -622,15 +622,16 @@ class SecurityPage(Page):
         def go(sid, new, again):
             self.same(new, again)
             if sid:
-                sid_bytes(sid)
+                password_bytes(sid)
             score, tip = security.strength(new)
             if score < 2:
                 raise ValueError("this password is too easy to guess. " + tip)
             self.show_code(drive, lambda code: self.change("enable", drive, sid=sid, password=new,
                                                            recovery_code=code))
         self.form(f"Set a password for {drive.name}", security.UNTESTED + "\n\nSeagate and LaCie drives have a secure "
-                  "code (SID) on the label: 8 characters, the same as the start of the PSID.", "Next",
-                  ("Secure code (SID), if the label has one", "New password", "Repeat the new password"), go, copy=True)
+                  "code (SID) on the label: 8 characters, the same as the start of the PSID. If you removed a "
+                  "password with Seagate Toolkit before, enter that old password instead.", "Next",
+                  ("Secure code (SID) or old password", "New password", "Repeat the new password"), go, copy=True)
 
     def change_password(self, drive):
         def go(old, new, again):
