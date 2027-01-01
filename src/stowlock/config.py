@@ -34,12 +34,23 @@ def _path():
     return os.path.join(config_dir(), "config.json")
 
 
+def _read():
+    """The settings, or their second copy when a failing disk or a power cut has damaged them."""
+    for path in (_path(), _path() + ".copy"):
+        try:
+            with system.patient(lambda: open(path, encoding="utf-8")) as file:
+                data = json.load(file)
+            if isinstance(data, dict):
+                return data
+        except FileNotFoundError:
+            break  # StowLock is new here
+        except ValueError:
+            pass
+    return {}
+
+
 def load():
-    try:
-        with system.patient(lambda: open(_path(), encoding="utf-8")) as file:
-            data = json.load(file)
-    except FileNotFoundError:
-        data = {}
+    data = _read()
     data.setdefault("profile", None)
     # Windows and Ubuntu on one computer often share its name, but never their backups.
     data.setdefault("computer", f"{safe_name(socket.gethostname(), 'Computer')} "
@@ -63,11 +74,12 @@ def edit():
         data = load()
         yield data
         temp = _path() + ".new"
-        with open(temp, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as file:
-            json.dump(data, file, indent=2, ensure_ascii=False)
-            file.flush()
-            os.fsync(file.fileno())
-        system.patient(os.replace, temp, _path())
+        for path in (_path(), _path() + ".copy"):
+            with open(temp, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as file:
+                json.dump(data, file, indent=2, ensure_ascii=False)
+                file.flush()
+                os.fsync(file.fileno())
+            system.patient(os.replace, temp, path)
 
 
 def set_profile(name, email=""):

@@ -41,6 +41,7 @@ class Service:
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
         self.seen = set()
         self.told = {}
+        self.problem = None
 
     def _run(self, key, name, action):
         try:
@@ -190,8 +191,11 @@ def _files():
 def _serve(service):
     try:
         service.step()
+        service.problem = None
     except Exception as error:  # keep serving other jobs; the journal has the reason
-        print(f"problem: {error}", flush=True)
+        if str(error) != service.problem:
+            service.problem = str(error)
+            print(f"problem: {error}", flush=True)
 
 
 def main():

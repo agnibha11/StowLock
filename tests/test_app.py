@@ -621,6 +621,64 @@ def test_the_owner_card_is_not_written_through_a_link(pc):
     assert not os.listdir(home / "private")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the test above does more")
+def test_the_owner_card_is_not_written_through_a_junction(pc):
+    home, plugged = pc
+    config.set_profile("Ada")
+    (home / "private").mkdir()
+    (home / "private/profile.json").write_text("precious")
+    lead_away(home / "usb/StowLock", home / "private")
+    with pytest.raises(OSError, match="is a link"):
+        config.leave_card(plugged[0].mount)
+    (home / "usb/StowLock").rmdir()
+    (home / "usb/StowLock").mkdir()
+    for name in ("profile.json", "profile.json.new"):
+        lead_away(home / "usb/StowLock" / name, home / "private")
+    assert config.read_card(plugged[0].mount) is None
+    try:
+        config.leave_card(plugged[0].mount)
+    except OSError:
+        pass  # a folder with that name is in the way
+    assert os.listdir(home / "private") == ["profile.json"]
+    assert (home / "private/profile.json").read_text() == "precious"
+
+
+@pytest.mark.parametrize("damage", (b"", b"\0" * 300, b'{"jobs": [', b"null"), ids=("empty", "zeros", "cut off", "nothing"))
+def test_damaged_settings_come_back(pc, damage):
+    """A failing disk can leave these. Without its settings, StowLock would not even open its window."""
+    home, plugged = pc
+    config.set_profile("Ada")
+    (home / "Docs").mkdir(exist_ok=True)
+    jobs.add_backup("B", [str(home / "Docs")], plugged[0])
+    before = config.load()
+    path = home / "config/stowlock/config.json"
+    path.write_bytes(damage)
+    assert config.load() == before
+    with config.edit() as data:
+        data["theme"] = "dark"
+    assert config.load() == {**before, "theme": "dark"}
+    for file in path.parent.glob("config.json*"):
+        file.write_bytes(damage)
+    assert config.load()["jobs"] == []  # as after a new installation; the backups on the drive are still there
+    config.set_profile("Ada")
+    assert config.load()["profile"]["name"] == "Ada"
+
+
+def test_the_background_program_notes_a_problem_once(capsys):
+    """It looks every two seconds, and its notes would grow by thousands of lines a day."""
+    class Failing(daemon.Service):
+        problems = iter(["one", "one", "two", "two", None, "two"])
+
+        def step(self, now=None):
+            problem = next(self.problems)
+            if problem:
+                raise OSError(problem)
+    service = Failing()
+    for _ in range(6):
+        daemon._serve(service)
+    assert capsys.readouterr().out.split("\n") == ["problem: one", "problem: two", "problem: two", ""]
+
+
 def test_names_cannot_control_the_terminal(capsys):
     cli.show("a\x1b[2J\x9b1m\u202etxt\x07 b\tc\nü")
     assert capsys.readouterr().out == "a?[2J?1m?txt? b\tc\nü\n"
