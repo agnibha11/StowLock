@@ -8,7 +8,7 @@ import zlib
 from datetime import datetime, timedelta, timezone
 
 from . import fsops, system
-from .fsops import Entry, FileProblem, Result
+from .fsops import FileProblem, Result
 
 STAMP = "%Y-%m-%dT%H%M%SZ"
 STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d{6}Z")
@@ -166,31 +166,33 @@ class BackupSet:
             except (OSError, FileProblem) as error:
                 fsops.stop_if_fatal(error, self.current)
                 result.problems.append([rel, fsops.explain(error)])
-        finished = 0
-        for number, (rel, path, old) in enumerate(todo, 1):
-            if progress:
-                progress(number, len(todo), rel)
-            copied = [0]
+        at = {"phase": "copy", "done": 0, "total": needed, "number": 0, "count": len(todo), "name": ""}
+        started = 0  # bytes of the files before the next one
 
-            def moved(amount):
-                copied[0] += amount
-                if meter:
-                    meter({"phase": "copy", "done": finished + copied[0], "total": needed,
-                           "number": number, "count": len(todo), "name": rel})
+        def start(file):
+            nonlocal started
+            at.update(done=started, number=at["number"] + 1, name=file.rel)
+            started += file.item.size
+            if progress:
+                progress(at["number"], len(todo), file.rel)
             moved(0)
-            try:
-                source, copy = fsops.put(path, self.current, rel, archive, expect=old,
-                                          moved=moved if meter else None)
-                state[rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
+
+        def moved(amount):
+            at["done"] += amount
+            if meter:
+                meter(dict(at))
+        for file, source, copy, error in fsops.put_all(
+                [fsops.Copy(rel, path, wanted[rel][1], old) for rel, path, old in todo],
+                self.current, archive, moved if meter else None, start):
+            if error is None:
+                state[file.rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
                 result.copied += 1
                 result.bytes += source.size
-            except (OSError, FileProblem) as error:
-                fsops.stop_if_fatal(error, self.current)
-                # put() may have archived the old copy before failing.
-                if fsops.entry(fsops.at(self.current, rel)) is None:
-                    state.pop(rel, None)
-                result.problems.append([path, fsops.explain(error)])
-            finished += wanted[rel][1].size
+                continue
+            # put() may have archived the old copy before failing.
+            if fsops.entry(fsops.at(self.current, file.rel)) is None:
+                state.pop(file.rel, None)
+            result.problems.append([file.source, fsops.explain(error)])
 
         names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
         names = {k: v for k, v in names.items() if k in state}

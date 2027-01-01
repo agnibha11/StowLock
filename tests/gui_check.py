@@ -131,6 +131,10 @@ def script():
     page.mirror.switch.set_active(True)
     press("Finish")
     yield 1500
+    for _ in range(100):  # a busy disk needs longer
+        if len(config.history()) == 2 and not window.running:
+            break
+        yield 300
     assert [j["name"] for j in config.load()["jobs"]] == ["My backup", "Mirror"]
     assert not window.running and len(config.history()) == 2, config.history()
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
@@ -319,6 +323,10 @@ def script():
         f.write("second version")
     window.run_job(jobs.get("My backup"))
     yield 1500
+    for _ in range(100):
+        if not window.running:
+            break
+        yield 300
     for bar in progress():
         bar.close()
     window.open(gui.RestorePage)

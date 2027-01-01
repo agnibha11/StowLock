@@ -21,24 +21,38 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
     root = os.path.join(destination, day)
     above, own = os.path.split(destination)
     fsops.make_parent(above, f"{own}/{day}/-")
-    for number, (rel, item) in enumerate(sorted(found.files.items()), 1):
+    todo, names, number = [], {}, 0
+    spelled = str.casefold if fsops.traits(root).case_blind else str
+
+    def start(rel):
+        nonlocal number
+        number += 1
         if progress:
             progress(number, len(found.files), rel)
+    for rel, item in sorted(found.files.items()):
         path = fsops.at(source, rel)
         try:
             if any(fsops.same_content(path, old) for old in known.get((rel, item.size), ())):
+                start(rel)
                 continue
-            place = rel
-            stem, ext = os.path.splitext(rel)
-            count = 2
-            while os.path.lexists(fsops.at(root, place)):
-                place, count = f"{stem} ({count}){ext}", count + 1
-            fsops.put(path, root, place)
-            result.copied += 1
-            result.bytes += item.size
         except (OSError, FileProblem) as error:
             fsops.stop_if_fatal(error, destination)
+            start(rel)
             result.problems.append([rel, fsops.explain(error)])
+            continue
+        place = rel
+        stem, ext = os.path.splitext(rel)
+        count = 2
+        while spelled(place) in names or os.path.lexists(fsops.at(root, place)):
+            place, count = f"{stem} ({count}){ext}", count + 1
+        names[spelled(place)] = rel
+        todo.append(fsops.Copy(place, path, item, None))
+    for file, copied, _, error in fsops.put_all(todo, root, start=lambda file: start(names[spelled(file.rel)])):
+        if error is None:
+            result.copied += 1
+            result.bytes += copied.size
+        else:
+            result.problems.append([names[spelled(file.rel)], fsops.explain(error)])
     if not result.copied:
         try:
             os.rmdir(root)

@@ -5,13 +5,16 @@ moved to an archive path first, and new content appears by atomic rename.
 """
 from __future__ import annotations
 
+import ctypes
 import errno
 import fnmatch
 import os
 import re
 import secrets
 import stat
+import time
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from .system import WINDOWS, patient, reading, set_date
 
@@ -26,6 +29,7 @@ DEFAULT_EXCLUDES = (
 DRIVE_TROUBLE = (19, 21, 39, 112, 433, 483, 1006, 1117, 1167)
 IN_USE = (32, 33)
 UNPLUGGED = "the drive was unplugged"
+SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
@@ -241,6 +245,55 @@ def _sync_folder(path):
         os.close(fd)
 
 
+def _linux(call, number, *args):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if getattr(libc, call)(number, *args):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _unsaved():
+    """Bytes that programs have written but that are on no drive yet."""
+    with open("/proc/meminfo") as file:
+        found = dict(line.split(":", 1) for line in file)
+    return sum(int(found[name].split()[0]) for name in ("Dirty", "Writeback")) * 1024
+
+
+def _activity(number):
+    """Sectors written so far to the drive of this open file, and the requests it is working on."""
+    device = os.fstat(number).st_dev
+    with open(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}/stat") as file:
+        found = file.read().split()
+    return int(found[6]), int(found[8])
+
+
+def _shared(number):
+    """Whether another program is writing much to the drive of this open file, such as a film that is copied."""
+    if _unsaved() <= QUIET:
+        return False
+    try:
+        before = _activity(number)[0]
+        time.sleep(0.1)
+        after, working = _activity(number)
+    except OSError:
+        return True  # not a drive of its own, so it is not known
+    return working > 0 or after - before > 2048
+
+
+def _settle(numbers):
+    """Have these new files on the drive, if possible with one wait for all of them."""
+    whole = ctypes.c_int64(0), ctypes.c_int64(0)
+    for how in (2, 7):  # start them all, so that the drive can order them, then wait for each and hear of its errors
+        for number in numbers:
+            _linux("sync_file_range", number, *whole, how)
+    # One wait for the drive includes what other programs write to it, and that can take minutes.
+    if not _shared(numbers[-1]):
+        _linux("syncfs", numbers[-1])
+        numbers = numbers[-1:]
+    for number in numbers:
+        os.fsync(number)
+
+
 def _unlink(path):
     try:
         os.unlink(path)
@@ -265,8 +318,11 @@ def _free_name(path):
     raise FileProblem("too many archived copies of this file")
 
 
-def _write_temp(source, folder, mode=None, moved=None):
-    """Copy source next to its destination. Returns (temp path, source Entry)."""
+def _write_temp(source, folder, mode=None, moved=None, later=None):
+    """Copy source next to its destination. Returns (temp path, source Entry).
+
+    later is a list that gets the open file, for a caller that has it on the drive with _settle().
+    """
     before = entry(source)
     if before is None:
         raise FileProblem("the file disappeared or is not a regular file")
@@ -297,7 +353,10 @@ def _write_temp(source, folder, mode=None, moved=None):
                     os.fchmod(writer.fileno(), (before.mode if mode is None else mode) | 0o600)
             except OSError:
                 pass  # exFAT and NTFS have no Unix permissions
-            os.fsync(writer.fileno())
+            if later is None:
+                os.fsync(writer.fileno())
+            else:
+                later.append(os.dup(writer.fileno()))
         set_date(temp, before.mtime_ns)
         if entry(source) != before:
             raise FileProblem("the file was changing while it was copied; it will be retried")
@@ -377,6 +436,91 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     if placed is None:
         raise OSError(errno.ENODEV, UNPLUGGED)
     return copied, placed
+
+
+class Copy(NamedTuple):
+    """One file for put_all()."""
+    rel: str
+    source: str
+    item: Entry          # the source
+    expect: Entry | None  # the destination
+    mode: int | None = None
+
+
+def put_all(files, root, archive=None, moved=None, start=None):
+    """Copy files as put() does. Yields (Copy, source Entry, destination Entry, error) for each.
+
+    A hard drive needs a tenth of a second for every wait, so small files that are new on it wait together.
+    Each still gets its name only after its content is on the drive. The first groups are small, so that a drive
+    with a loose cable also gets on. start is called before each copy.
+    """
+    def light(file):
+        return not WINDOWS and file.expect is None and file.item.link is None and file.item.size <= SMALL
+    group, size, part = [], 0, 32
+    for file in filter(light, files):
+        group.append(file)
+        size += file.item.size
+        if len(group) >= GROUP // part or size >= GROUP_BYTES // part:
+            yield from _put_group(group, root, moved, start)
+            group, size, part = [], 0, max(1, part // 2)
+    if group:
+        yield from _put_group(group, root, moved, start)
+    for file in files:
+        if light(file):
+            continue
+        if start:
+            start(file)
+        try:
+            done = *put(file.source, root, file.rel, archive, file.expect, file.mode, moved), None
+        except (OSError, FileProblem) as error:
+            stop_if_fatal(error, root)
+            done = None, None, error
+        yield file, *done
+
+
+def _put_group(group, root, moved, start):
+    temps, numbers, found, stopped = {}, [], [], None
+    try:
+        for file in group:
+            try:
+                if start:
+                    start(file)
+                make_parent(root, file.rel)
+                temps[file] = _write_temp(file.source, os.path.dirname(at(root, file.rel)), file.mode, moved, numbers)
+            except (OSError, FileProblem) as error:
+                stop_if_fatal(error, root)
+                found.append((file, None, None, error))
+            except Exception as error:  # the caller wants to stop, but what is copied stays
+                stopped = error
+                break
+        if numbers:
+            _settle(numbers)
+        for file, (temp, copied) in list(temps.items()):
+            target = at(root, file.rel)
+            try:
+                if os.path.lexists(target):
+                    raise FileProblem("the destination changed meanwhile; it will be retried")
+                patient(os.rename, temp, target)
+                del temps[file]
+                found.append((file, copied, entry(target), None))
+            except (OSError, FileProblem) as error:
+                stop_if_fatal(error, root)
+                found.append((file, None, None, error))
+        for folder in {os.path.dirname(at(root, file.rel)) for file, _, _, error in found if error is None}:
+            _sync_folder(folder)
+        if any(error is None and placed is None for _, _, placed, error in found):
+            raise OSError(errno.ENODEV, UNPLUGGED)
+    finally:
+        for number in numbers:
+            os.close(number)
+        for temp, _ in temps.values():
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+    yield from found
+    if stopped:
+        raise stopped
 
 
 @dataclass(frozen=True)

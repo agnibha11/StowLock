@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import errno
 import gzip
 import os
@@ -8,7 +9,7 @@ import subprocess
 
 import pytest
 
-from stowlock import fsops, importer, sync
+from stowlock import fsops, importer, sync, system
 from stowlock.backup import BackupSet
 
 ubuntu = pytest.mark.skipif(os.name == "nt", reason="Windows has no such names and permissions")
@@ -441,6 +442,131 @@ def test_probe_leaves_nothing_behind(tmp_path):
     assert os.listdir(tmp_path) == []
 
 
+@ubuntu
+def test_many_small_files_wait_for_the_drive_together(tmp_path, monkeypatch):
+    """A hard drive takes a tenth of a second for every wait. No file may get its name before its content is safe."""
+    src, usb, safe, waits, shared = tmp_path / "s", tmp_path / "usb", set(), [], [False]
+    usb.mkdir()
+    for n in range(450):
+        write(src, f"{n % 7}/{n}", f"photo {n}")
+    real, rename, fsync = fsops._settle, os.rename, os.fsync
+
+    def settle(files):
+        before = len(waits)
+        real(files)
+        assert len(waits) - before == (len(files) if shared[0] else 1)
+        safe.update(os.fstat(number).st_ino for number in files)
+
+    def careful(source, target):
+        if os.path.basename(source).startswith(fsops.PREFIX + "tmp-"):
+            assert os.lstat(source).st_ino in safe, "renamed before it was on the drive"
+        rename(source, target)
+    monkeypatch.setattr(fsops, "_shared", lambda number: shared[0])
+    monkeypatch.setattr(os, "fsync", lambda number: (waits.append(1), fsync(number)))
+    monkeypatch.setattr(fsops, "_settle", settle)
+    monkeypatch.setattr(os, "rename", careful)
+    (usb / "set").mkdir()
+    store = BackupSet(str(usb / "set"))
+    meters = []
+    _, result = store.run([str(src)], meter=meters.append)
+    assert result.copied == 450 and not result.problems
+    assert len(waits) <= 90  # 10 groups, 7 folders
+    assert tree(usb / "set" / "current") == {f"s/{k}": v for k, v in tree(src).items()}
+    copies = [m for m in meters if m["phase"] == "copy"]
+    assert [m["done"] for m in copies] == sorted(m["done"] for m in copies) and copies[-1]["number"] == 450
+    assert copies[-1]["done"] == copies[-1]["total"] == result.bytes
+    waits.clear()
+    (usb / "Sync").mkdir()
+    sync.mark(str(usb), str(usb / "Sync"), "job")
+    job = sync.Syncer("job", str(src), str(usb / "Sync"), str(usb / "Archive"), str(tmp_path / "base"))
+    assert job.run().copied == 450 and len(waits) <= 90 and not job.run().changed
+    shared[0] = True  # another program is copying to the drive, so every file waits for itself
+    assert importer.run(str(src), str(usb / "Imports"), today="day").copied == 450
+    assert tree(usb / "Imports" / "day") == tree(src)
+
+
+@ubuntu
+@pytest.mark.parametrize("blind", (False, True))
+def test_import_keeps_names_apart_only_where_it_must(tmp_path, monkeypatch, blind):
+    for name in ("A.txt", "a.txt", "a (2).txt"):
+        write(tmp_path / "card", name, name)
+    (tmp_path / "usb").mkdir()
+    real = fsops.traits
+    monkeypatch.setattr(fsops, "traits", lambda root: dataclasses.replace(real(root), case_blind=blind))
+    result = importer.run(str(tmp_path / "card"), str(tmp_path / "usb" / "Imports"), today="day")
+    found = tree(tmp_path / "usb" / "Imports" / "day")
+    assert result.copied == 3 and sorted(found.values()) == ["A.txt", "a (2).txt", "a.txt"]
+    assert len({n.casefold() for n in found}) == (3 if blind else 2)
+
+
+@ubuntu
+def test_notices_another_program_writing_to_the_same_drive(tmp_path, monkeypatch):
+    with open(tmp_path / "f", "wb") as file:
+        number = file.fileno()
+        assert fsops._unsaved() >= 0 and fsops._shared(number) in (True, False)
+        for unsaved, seen, shared in ((1 << 20, None, False),                       # hardly anything is waiting
+                                      (1 << 30, [(500, 0), (500, 0)], False),       # but for another drive
+                                      (1 << 30, [(500, 0), (900, 0)], False),       # a few notes of the system
+                                      (1 << 30, [(500, 0), (20_000, 0)], True),
+                                      (1 << 30, [(500, 3), (500, 3)], True),
+                                      (1 << 30, [], True)):                         # unknown
+            def activity(_):
+                if not seen:
+                    raise FileNotFoundError(errno.ENOENT, "no such drive")
+                return seen.pop(0)
+            monkeypatch.setattr(fsops, "_unsaved", lambda: unsaved)
+            monkeypatch.setattr(fsops, "_activity", activity)
+            assert fsops._shared(number) is shared
+
+
+def test_a_loose_cable_still_gets_on(tmp_path, monkeypatch):
+    """The drive goes away after every 20 files that are written to it."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for n in range(300):
+        write(src, f"{n}", f"photo {n}")
+    real, left = fsops._write_temp, [0]
+
+    def write_temp(*args, **more):
+        left[0] -= 1
+        if left[0] < 0:
+            raise OSError(errno.EIO, "I/O error")
+        return real(*args, **more)
+    monkeypatch.setattr(fsops, "_write_temp", write_temp)
+    there = 0
+    while there < 300:
+        left[0] = 20
+        try:
+            assert not store.run([str(src)])[1].problems
+        except OSError:
+            pass
+        before, there = there, len(tree(tmp_path / "d" / "current"))
+        assert there >= min(300, before + 8)
+    assert tree(tmp_path / "d" / "current") == {f"s/{k}": v for k, v in tree(src).items()}
+
+
+@ubuntu
+def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for n in range(9):
+        write(src, f"{n}", f"text {n}")
+    real = system.reading
+
+    def reading(path):
+        if path.endswith("/4"):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path)
+    monkeypatch.setattr(fsops, "reading", reading)
+    _, result = store.run([str(src)])
+    assert result.copied == 8 and [os.path.basename(p) for p, _ in result.problems] == ["4"]
+    assert "s/4" not in tree(tmp_path / "d" / "current")
+    monkeypatch.setattr(fsops, "reading", real)
+    monkeypatch.setattr(fsops, "_settle", lambda files: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")))
+    write(src, "late", "x")
+    with pytest.raises(OSError, match="full"):
+        store.run([str(src)])
+    assert not [n for _, _, names in os.walk(tmp_path / "d") for n in names if "tmp-" in n]
+
+
 # ---------- the cable pulled at every single step ----------
 
 class Cable:
@@ -509,7 +635,8 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
             write(src, name, f"{seed} {turn} {rng.random()}")
         truth[store.run([str(src)], keep=3)[0]] = {f"s/{k}": v for k, v in tree(src).items()}
     write(src, "a", "newest")
-    write(src, "new/one", "1")
+    for number in range(4):  # these are copied as a group
+        write(src, f"new/{number % 2}/{number}", f"{number}")
     (src / rng.choice(["b", "d/c", "d/e/f", "x", "ü", "a"])).unlink(missing_ok=True)
     wanted = {f"s/{k}": v for k, v in tree(src).items()}
     shutil.copytree(drive, ready, symlinks=True)
@@ -533,7 +660,7 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
         assert len(store.runs()) <= 3 and tree(src) == {k[2:]: v for k, v in wanted.items()}
         for run in store.runs():
             assert restored(run) == truth.get(run, wanted), (at, run)
-    assert steps > 60
+    assert steps > 50
     print(steps, "pulls")
 
 
@@ -558,7 +685,8 @@ def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
             write(pc, name, f"pc {name}", 2_000_000_000)
             if change == "edit both":
                 write(usb / "Sync", name, f"usb {name} longer", 2_000_000_100)
-    write(pc, "from pc", "1")
+    for number in range(4):
+        write(pc, f"from pc/{number}", f"{number}")
     write(usb / "Sync", "from usb", "2")
     old = [tmp_path / "old-pc", tmp_path / "old-usb"]
     shutil.copytree(pc, old[0])

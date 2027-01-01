@@ -410,6 +410,7 @@ def backup():
     docs, rng = os.path.join(home, "Documents"), random.Random(7)
     wanted = {f"folder {n % 9}/file {n}.bin": rng.randbytes(rng.randrange(0, 400_000)) for n in range(150)}
     wanted.update(NAMES)
+    whole = set(wanted.values())
     write(docs, wanted)
     ask("enable", sid=SID, password=PASSWORD)
     config.set_profile("Asha", "")
@@ -434,6 +435,10 @@ def backup():
             connect()
             ask("unlock", password=PASSWORD)
             volume()
+            current = os.path.join(jobs.folder(jobs.get("My backup"), volume().mount), "current")
+            there = {k: v for k, v in read(current).items() if not k.rsplit("/", 1)[-1].startswith(".stowlock-")}
+            half = [(k, len(v)) for k, v in there.items() if v not in whole]
+            check(f"all {len(there)} files that have their name are whole", not half, half[:3])
         check("no folders of the drive appeared on this computer", leftovers() == [], leftovers())
     check("the cable was pulled while it wrote", pulled >= 2, pulled)
     result = jobs.run("My backup")

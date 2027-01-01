@@ -173,7 +173,24 @@ class Syncer:
         existing = os.listdir(self.archive) if os.path.isdir(self.archive) else []
         aside = self.base, f"{self.place}/{next_stamp(existing, now)}"
         total, number = len(deletes) + len(copies) + len(clashes), 0
+        new = [fsops.Copy(rel, self._path(0, rel), now_[0], None, self._mode(0, None))
+               for rel, source, now_ in copies if source == 0 and now_[1] is None]
+        fresh = {file.rel for file in new}
+        copies = [item for item in copies if item[0] not in fresh]
+
+        def start(file):
+            nonlocal number
+            number += 1
+            if progress:
+                progress(number, total, file.rel)
         try:
+            for file, copied, placed, error in fsops.put_all(new, drive, aside, start=start):
+                if error is None:
+                    base[file.rel] = copied, placed
+                    result.copied += 1
+                    result.bytes += copied.size
+                else:
+                    result.problems.append([file.rel, fsops.explain(error)])
             for work, items in ((self._delete, deletes), (self._copy, copies),
                                 (self._conflict, clashes)):
                 for item in items:
