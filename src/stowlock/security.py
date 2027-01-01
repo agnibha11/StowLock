@@ -73,13 +73,16 @@ def refuse_other_brands(device):
                             "damage drives it was not made for. See the list of supported drives in the README")
 
 
-def _hold(action, device):
+def _hold(action, device, look):
     """Nothing may use a drive's files while its lock changes."""
     if action not in NEEDS_UNMOUNT:
         return contextlib.nullcontext()
     if "number" in device:
         return volumes.hold(device["number"])
-    if any(drives._mounts(part) for part in drives._walk(device)):
+    for part in reversed(list(drives._walk(device))):
+        for folder in drives._mounts(part):
+            drives.unmount(part["path"], folder)
+    if any(drives._mounts(part) for part in drives._walk(look())):
         raise SecurityError("unmount the drive first")
     return contextlib.nullcontext()
 
@@ -118,7 +121,7 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
             raise SecurityError("erasing was not confirmed")
         if request.get("label"):
             prepare.check(request["label"])  # before anything is lost
-    with _hold(action, device):
+    with _hold(action, device, lambda: check(path)):
         info = _carry_out(action, request, path, model, open_transport)
     if action == "erase" and request.get("label"):
         prepare.make_ready(path, device, request["label"])
@@ -193,26 +196,34 @@ def remember(action, device):
 
 
 def request(action, device, **extra):
-    """Run a security action, unmounting the drive meanwhile when that is needed."""
-    # On Windows the helper does this, as it needs administrator rights there.
-    found = [d for d in drives.external() if d.path == device] if action in NEEDS_UNMOUNT and not WINDOWS else []
-    mounted = [v for d in found for v in d.volumes if v.mount]
+    """Run a security action, and open the drive's files again where they can be read afterwards.
+
+    Only the helper closes the files, once it has the permission and every check has passed.
+    """
+    again = not WINDOWS and not _is_root()
+    before = _mounted(device) if again and action in NEEDS_UNMOUNT else {}
     done = False
     try:
-        for drive in found:
-            drives.unmount(drive)
         answer = _request(action, device, **extra)
         done = True
-        if action in OPENS and not WINDOWS and not _is_root():
+        if again and action in OPENS:
             _open_files(device)
         return answer
     finally:
         # Also when nothing came of it, such as a wrong PSID: the files must not stay away then.
-        for volume in mounted if not _is_root() and not (done and action in ("lock", "erase")) else ():
-            try:
-                drives.mount(volume)
-            except (drives.DriveError, OSError, subprocess.SubprocessError):
-                pass  # it can be mounted from the Files app
+        if not (done and action in ("lock", "erase")):
+            for path in set(before) - set(_mounted(device) if before else ()):
+                try:
+                    drives.mount(before[path])
+                except (drives.DriveError, OSError, subprocess.SubprocessError):
+                    pass  # it can be mounted from the Files app
+
+
+def _mounted(device):
+    try:
+        return {v.path: v for d in drives.external() if d.path == device for v in d.volumes if v.mount}
+    except (drives.DriveError, OSError, ValueError, subprocess.SubprocessError):
+        return {}
 
 
 def _is_root():

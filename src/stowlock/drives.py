@@ -163,15 +163,14 @@ def mount(volume):
     _udisks("mount", "-b", volume.path)
 
 
-def unmount(drive):
-    for volume in drive.volumes:
-        if volume.mount:
-            try:
-                _udisks("unmount", "-b", volume.path)
-            except DriveError as error:
-                if "busy" not in str(error).lower():
-                    raise
-                raise DriveError(_busy(_programs(volume.mount))) from None
+def unmount(path, folder):
+    """Close one partition that is mounted on folder."""
+    try:
+        _udisks("unmount", "-b", path)
+    except DriveError as error:
+        if "busy" not in str(error).lower():
+            raise
+        raise DriveError(_busy(_programs(folder))) from None
 
 
 def _programs(folder):
@@ -211,6 +210,8 @@ def eject(drive):
         from .windows import volumes as own
         own.eject(drive)
         return
-    unmount(drive)
+    for volume in drive.volumes:
+        if volume.mount:
+            unmount(volume.path, volume.mount)
     if drive.usb:
         _udisks("power-off", "-b", drive.path)
