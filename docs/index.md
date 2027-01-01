@@ -17,9 +17,8 @@ a desktop window, and on Ubuntu also from the terminal.
 
 ## How StowLock uses your Google account
 
-Google recovery is optional and is not turned on in the released version yet. If you choose to
-use it, StowLock saves a locked copy of your drive's recovery code in its own hidden folder in
-your Google Drive. If you forget the drive password, you sign in to Google and enter the PSID
-from the drive's label to choose a new one. StowLock cannot see any other file in your Google Drive.
+Google recovery is optional. If you choose to use it, StowLock saves a locked copy of your drive's
+recovery code in its own hidden folder in your Google Drive. If you forget the drive password, you sign
+in to Google and enter the PSID from the drive's label to choose a new one. StowLock cannot see any other file in your Google Drive.
 
 StowLock is an independent project. It is not made or endorsed by Seagate or Google.

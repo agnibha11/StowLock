@@ -1,7 +1,7 @@
 ---
 title: StowLock privacy policy
 ---
-Last updated: 1 January 2027
+Last updated: 2 January 2027
 
 StowLock runs on your computer. It has no server, no accounts, no advertising and no tracking,
 and its developer receives no data from it.
@@ -36,7 +36,8 @@ including the Limited Use requirements.
 
 ## Deleting your data
 
-Use `stowlock security google-delete` to delete the copy for a drive. Removing StowLock from your
+To delete the copy for a drive, choose the bin next to it under "Google recovery" in the window, or use
+`stowlock security google-delete` in Ubuntu's terminal. Removing StowLock from your
 Google Drive settings deletes its hidden folder. You can withdraw access at any time in your
 [Google Account](https://myaccount.google.com/connections).
 

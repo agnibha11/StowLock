@@ -39,6 +39,7 @@ older versions, keeps folders in sync, and protects self-encrypting drives with 
 | **Drive health** | Warns when a drive is failing, full or read-only |
 | **Two systems, one drive** | Use the same drive and password on Windows and Ubuntu. Each system keeps its own plans and backups |
 | **Password protection** | Set, change or remove the password of a self-encrypting drive, with a recovery code in case you forget it. See [supported drives](#supported-drives) |
+| **Google recovery** | Optional: a locked copy of your recovery code in your own Google account |
 
 ## Compatibility
 
@@ -65,9 +66,6 @@ and on Ubuntu also ext4. Choose exFAT for a drive that you use on both systems.
 
 ### Windows
 
-> [!NOTE]
-> The Windows version comes with release 0.7.0, which is not published yet.
-
 1. Download `StowLock-0.7.0-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
 2. The installer is not signed yet, so Windows may show "Windows protected your PC". Choose **More info**,
    then **Run anyway**.
@@ -77,12 +75,12 @@ To uninstall, open **Settings**, **Apps**, **Installed apps**. Your backups and 
 
 ### Ubuntu
 
-Download `stowlock_0.6.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
+Download `stowlock_0.7.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
 then install it from your Downloads folder:
 
 ```bash
 cd ~/Downloads
-sudo apt install ./stowlock_0.6.0_all.deb
+sudo apt install ./stowlock_0.7.0_all.deb
 ```
 
 Or build it from source:
@@ -142,7 +140,7 @@ you through it:
 1. Copy everything you need off the drive. **The reset erases all files on it.**
 2. Enter the PSID, the 32-character code printed on the drive's label.
 3. StowLock resets the drive and makes it ready for files on both Windows and Ubuntu.
-4. Set your StowLock password and copy your files back.
+4. Set your StowLock password, copy your files back and make a new backup plan. Plans from before the reset no longer run.
 
 Formatting the drive is not enough. After this you no longer need Toolkit, so uninstall it or stop its backup plans.
 
@@ -254,13 +252,28 @@ without any password, recovery code, SID or PSID.
 - **With a recovery code:** choose **Use recovery code** in the window, or run `stowlock security recover`, to
   unlock the drive and choose a new password. Your files stay. The code is created while you still know the password, and
   shown once. Keep it somewhere safe, away from the drive.
+- **With your Google account:** if you saved the code there, choose **Forgot password?** under Google recovery. You sign in
+  to Google and enter the PSID from the drive's label. See [Google recovery](#google-recovery).
 - **Without a recovery code:** nobody can recover the files, including StowLock. Many drives
   have a PSID on the label that can reset them for reuse, which erases everything.
+
+### Google recovery
+
+Paper gets lost. If you like, StowLock also keeps your recovery code in your own Google account:
+
+1. Open **Security** and choose **Save** under "Google recovery", or run `stowlock security google-save`.
+2. Enter the recovery code and the PSID, the 32-character code printed on the drive's label.
+3. Sign in to Google in your browser.
+
+The code is encrypted with the PSID before it leaves your computer, so you need both the Google account and the PSID to use
+it. Write down the PSID and keep it away from the drive. StowLock can see only its own hidden folder in your Google Drive.
+
+The released packages include this. If you build StowLock from source, it is turned off, because Google gives each app its own key.
 
 ### Privacy
 
 - StowLock has no tracking and no server, and sends nothing over the internet. The only exception is
-  the optional Google recovery, which is not part of this version yet. See the [privacy policy](docs/privacy.md).
+  Google recovery, and only if you choose to use it. See the [privacy policy](docs/privacy.md).
 - Drive passwords and recovery codes are never stored or logged.
 - Internal and system disks are always refused by the security commands.
 

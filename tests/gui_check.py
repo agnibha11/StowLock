@@ -412,7 +412,7 @@ def script():
             assert isinstance(page, gui.SecurityPage)
             assert not any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
             kept = []
-            gui.google.available = lambda: True  # this part is turned off in the released version
+            gui.google.available = lambda: True  # a copy built from source has no key for it
             gui.google.save = lambda code, psid, serial: kept.append((code, psid, serial))
             gui.google.fetch = lambda psid, serial: kept[0][0]
             page.fill()
