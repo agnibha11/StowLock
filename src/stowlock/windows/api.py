@@ -64,6 +64,7 @@ if os.name == "nt":
         "ReadFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "WriteFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "FlushFileBuffers": (w.BOOL, HANDLE),
+        "SetFileTime": (w.BOOL, HANDLE, POINTER, POINTER, POINTER),
         "LocalFree": (POINTER, POINTER),
         "GetModuleHandleW": (HANDLE, TEXT),
     })
@@ -79,6 +80,14 @@ if os.name == "nt":
     })
     # Without this, Windows itself shows a message about every empty card reader.
     kernel32.SetErrorMode(0x8001)
+
+
+def set_date(path, changed):
+    """Like os.utime, which would hold up the whole program, and its window, until a slow drive has answered."""
+    ticks = ctypes.c_longlong(changed // 100 + 116444736000000000)  # counted from the year 1601
+    with Device(path, 0x100, share=7) as file:
+        if not kernel32.SetFileTime(file.handle, None, ctypes.byref(ticks), ctypes.byref(ticks)):
+            raise error()
 
 
 def error():

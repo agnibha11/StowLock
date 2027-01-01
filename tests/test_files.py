@@ -1,6 +1,9 @@
+import contextlib
 import errno
+import gzip
 import os
 import random
+import shutil
 import subprocess
 
 import pytest
@@ -117,6 +120,63 @@ def test_interrupted_run_does_not_damage_older_versions(tmp_path, monkeypatch):
     assert set(tree(tmp_path / "latest").values()) == {"new!"}
 
 
+def test_files_from_a_cut_off_run_are_listed_by_the_next(tmp_path, monkeypatch):
+    """The cable is pulled when everything is copied, but the list of files is not saved yet."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for name in ("same", "edited", "gone"):
+        write(src, name, "1")
+    first, _ = store.run([str(src)])
+    for change in (lambda: write(src, "edited", "22"), lambda: write(src, "new", "3"), (src / "gone").unlink):
+        change()
+        with monkeypatch.context() as patch:
+            patch.setattr(BackupSet, "_save_manifest", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "gone")))
+            with pytest.raises(OSError):
+                store.run([str(src)])
+        last, result = store.run([str(src)])
+        assert not result.problems
+        store.restore(last, target=str(tmp_path / last))
+        assert tree(tmp_path / last / "s") == tree(src)
+        assert store.run([str(src)])[0] == last  # nothing changed, so no further version
+    store.restore(first, target=str(tmp_path / "first"))
+    assert tree(tmp_path / "first" / "s") == {"same": "1", "edited": "1", "gone": "1"}
+
+
+@pytest.mark.parametrize("damage", [b"", b"\0" * 300, b"half", b"{}"])
+def test_a_damaged_list_does_not_stop_backups(tmp_path, damage):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "1")
+    first, _ = store.run([str(src)])
+    write(src, "f", "22")
+    second, _ = store.run([str(src)])
+    path = tmp_path / "d" / "manifests" / f"{second}.json.gz"
+    whole = path.read_bytes()
+    path.write_bytes({b"half": whole[:len(whole) // 2], b"{}": gzip.compress(b"{}")}.get(damage, damage))
+    third, result = store.run([str(src)])
+    assert not result.problems and store.runs() == [first, third]
+    for run, text in ((first, "1"), (third, "22")):
+        store.restore(run, target=str(tmp_path / run))
+        assert tree(tmp_path / run / "s") == {"f": text}
+
+
+@pytest.mark.parametrize("name, kept", [("s/../../evil", "s/f"), ("s//evil", "s/f"), ("s/f", "../../../secret"),
+                                        ("s/./evil", "s/f"), *([("s\\..\\..\\evil", "s/f"), ("s/..\\..\\evil", "s/f"),
+                                         ("s/f", "..\\..\\secret")] if os.name == "nt" else [])])
+def test_a_forged_backup_cannot_reach_other_folders(tmp_path, name, kept):
+    """A drive from someone else can hold a list made to write or read outside the chosen folder."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "drive" / "d"))
+    write(src, "f", "x")
+    write(tmp_path, "secret", "x")
+    (tmp_path / "drive").mkdir()
+    run, _ = store.run([str(src)])
+    data = store.manifest(run)
+    data["files"], data["names"] = {kept: data["files"]["s/f"]}, {kept: name}
+    store._save_manifest(run, data)
+    out = tmp_path / "in" / "out"
+    _, result = store.restore(run, target=str(out))
+    assert [why for _, why in result.problems] == ["unsafe path in the backup list"]
+    assert not (out.exists() and tree(out)) and not list(tmp_path.rglob("evil"))
+
+
 def test_restore_keeps_newer_local_file(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f.txt", "backed up")
@@ -137,13 +197,58 @@ def test_restore_one_folder_and_same_named_sources(tmp_path):
     assert tree(tmp_path / "o") == {"Docs (2)/in/f": "two"}
 
 
+def lead_away(folder, elsewhere):
+    """Put a link where a folder is, as someone with the drive in their hands could."""
+    if folder.exists():
+        shutil.rmtree(folder)
+    if os.name == "nt":  # what anyone may create there, without special rights
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(elsewhere)], check=True, capture_output=True)
+    else:
+        folder.symlink_to(elsewhere)
+
+
+def test_small_files_are_never_written_through_a_link(tmp_path):
+    write(tmp_path, "mine", "precious")
+    if os.name != "nt":
+        for name in ("note", "note.new"):
+            (tmp_path / name).symlink_to(tmp_path / "mine")
+    fsops.save(str(tmp_path / "note"), b"new")
+    assert tree(tmp_path) == {"mine": "precious", "note": "new"}
+
+
+def test_a_folder_that_leads_away_is_refused(tmp_path):
+    (tmp_path / "drive" / "a").mkdir(parents=True)
+    write(tmp_path, "home/f", "precious")
+    fsops.no_links(str(tmp_path / "drive"), str(tmp_path / "drive" / "a" / "new"))
+    lead_away(tmp_path / "drive" / "a" / "b", tmp_path / "home")
+    for path in ("a/b", "a/b/c"):
+        with pytest.raises(OSError, match="is a link"):
+            fsops.no_links(str(tmp_path / "drive"), str(tmp_path / "drive" / path))
+    with pytest.raises(fsops.FileProblem):
+        fsops.make_parent(str(tmp_path / "drive"), "a/b/c")
+
+
+def test_original_folders_are_only_those_in_the_settings(tmp_path):
+    """Otherwise a changed list on the drive could put a program where it starts by itself."""
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    run, _ = store.run([str(src)])
+    data = store.manifest(run)
+    data["sources"] = {"s": str(tmp_path / "autostart")}
+    store._save_manifest(run, data)
+    _, result = store.restore(known={os.path.normcase(str(src))})
+    assert "not in StowLock's settings" in result.problems[0][1] and not (tmp_path / "autostart").exists()
+    _, result = store.restore(target=str(tmp_path / "out"), known=set())
+    assert not result.problems and tree(tmp_path / "out") == {"s/f": "x"}
+
+
 # ---------- sync ----------
 
 @pytest.fixture
 def pair(tmp_path):
     a, b = tmp_path / "pc", tmp_path / "drive"
     a.mkdir()
-    sync.mark(str(b), "job")
+    sync.mark(str(tmp_path), str(b), "job")
     s = sync.Syncer("job", str(a), str(b), str(tmp_path / "archive"), str(tmp_path / "base.json"))
     return a, b, s, tmp_path / "archive"
 
@@ -334,3 +439,151 @@ def test_probe_leaves_nothing_behind(tmp_path):
     found = fsops.traits(str(tmp_path))
     assert (found.case_blind, found.plain_names, found.modes) == ((True, True, False) if os.name == "nt" else (False, False, True))
     assert os.listdir(tmp_path) == []
+
+
+# ---------- the cable pulled at every single step ----------
+
+class Cable:
+    """Takes the drive away at the given file operation on it, before or after it is carried out."""
+    STEPS = "rename", "replace", "unlink", "mkdir", "rmdir", "open", "utime", "symlink", "scandir"
+
+    def __init__(self, monkeypatch, drive, at):
+        self.drive, self.left, self.before, self.out = str(drive), at // 2, at % 2, False
+        for name in self.STEPS:
+            monkeypatch.setattr(os, name, self.wrap(getattr(os, name)))
+
+    def wrap(self, real):
+        def step(*args, **more):
+            touches = any(isinstance(a, (str, os.PathLike)) and self.drive in str(a) for a in args)
+            if self.out or not touches:
+                return real(*args, **more)
+            self.left -= 1
+            if self.left >= 0:
+                return real(*args, **more)
+            self.out = True
+            if not self.before:
+                with contextlib.suppress(OSError):
+                    found = real(*args, **more)
+                    if real is REAL["open"]:
+                        REAL["close"](found)
+                    elif real is REAL["scandir"]:
+                        found.close()
+            REAL["rename"](self.drive, self.drive + "-away")
+            raise OSError(errno.EIO, "I/O error")
+        return step
+
+    def put_back(self):
+        assert not os.path.lexists(self.drive), "the drive's folder appeared again on the computer"
+        REAL["rename"](self.drive + "-away", self.drive)
+
+
+REAL = {name: getattr(os, name) for name in (*Cable.STEPS, "close")}
+
+
+def every_step(monkeypatch, drive, start, work):
+    """Call start() and then work() with the cable pulled one step later each time. Yields after each."""
+    for at in range(10_000):
+        start()
+        with monkeypatch.context() as patch:
+            cable = Cable(patch, drive, at)
+            try:
+                work()
+            except (OSError, fsops.FileProblem):
+                assert cable.out
+        if not cable.out:
+            return
+        cable.put_back()
+        yield at
+
+
+@ubuntu
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
+def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
+    rng = random.Random(seed)
+    home, src, drive = tmp_path / "home", tmp_path / "home" / "s", tmp_path / "usb"
+    ready, truth = tmp_path / "ready", {}
+    store = BackupSet(str(drive / "set"))
+    (drive / "set").mkdir(parents=True)
+    for turn in range(3):  # three versions, so that the next run also removes an old one
+        for name in rng.sample(["a", "b", "d/c", "d/e/f", "x", "ü"], 4):
+            write(src, name, f"{seed} {turn} {rng.random()}")
+        truth[store.run([str(src)], keep=3)[0]] = {f"s/{k}": v for k, v in tree(src).items()}
+    write(src, "a", "newest")
+    write(src, "new/one", "1")
+    (src / rng.choice(["b", "d/c", "d/e/f", "x", "ü", "a"])).unlink(missing_ok=True)
+    wanted = {f"s/{k}": v for k, v in tree(src).items()}
+    shutil.copytree(drive, ready, symlinks=True)
+
+    def start():
+        shutil.rmtree(drive)
+        shutil.copytree(ready, drive, symlinks=True)
+
+    def restored(run):
+        out = home / "out"
+        shutil.rmtree(out, ignore_errors=True)
+        assert not store.restore(run, target=str(out))[1].problems
+        return tree(out)
+    steps = 0
+    for at in every_step(monkeypatch, drive, start, lambda: store.run([str(src)], keep=3)):
+        steps += 1
+        for run in store.runs():
+            assert restored(run) == truth.get(run, wanted), (at, run)
+        last, result = store.run([str(src)], keep=3)
+        assert not result.problems and restored(last) == wanted, at
+        assert len(store.runs()) <= 3 and tree(src) == {k[2:]: v for k, v in wanted.items()}
+        for run in store.runs():
+            assert restored(run) == truth.get(run, wanted), (at, run)
+    assert steps > 60
+    print(steps, "pulls")
+
+
+@ubuntu
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
+def test_sync_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed):
+    rng = random.Random(seed)
+    pc, usb, base = tmp_path / "pc", tmp_path / "usb", tmp_path / "base.json"
+    names = ["a", "b", "d/c", "d/e/f", "x", "ü"]
+    pc.mkdir()
+    usb.mkdir()
+    sync.mark(str(usb), str(usb / "Sync"), "job")
+    job = sync.Syncer("job", str(pc), str(usb / "Sync"), str(usb / "Archive"), str(base))
+    for name in names:
+        write(pc, name, f"first {name}")
+    job.run()
+    for name in names:  # every kind of change on both sides
+        side, change = rng.choice([pc, usb / "Sync"]), rng.choice(["edit", "edit both", "delete", "none"])
+        if change == "delete":
+            (side / name).unlink()
+        elif change != "none":
+            write(pc, name, f"pc {name}", 2_000_000_000)
+            if change == "edit both":
+                write(usb / "Sync", name, f"usb {name} longer", 2_000_000_100)
+    write(pc, "from pc", "1")
+    write(usb / "Sync", "from usb", "2")
+    old = [tmp_path / "old-pc", tmp_path / "old-usb"]
+    shutil.copytree(pc, old[0])
+    shutil.copytree(usb, old[1])
+    shutil.copy(base, tmp_path / "old-base")
+    contents = set(tree(pc).values()) | set(tree(usb / "Sync").values())
+
+    def start():
+        for folder, kept in zip((pc, usb), old):
+            shutil.rmtree(folder)
+            shutil.copytree(kept, folder)
+        shutil.copy(tmp_path / "old-base", base)
+
+    def everything():
+        return set(tree(pc).values()) | set(tree(usb).values()) - {"job"}
+    start()
+    job.run(allow_deletes=True)
+    wanted = set(tree(pc).values())
+    steps = 0
+    for at in every_step(monkeypatch, usb, start, lambda: job.run(allow_deletes=True)):
+        steps += 1
+        assert contents <= everything(), at
+        assert not job.run(allow_deletes=True).problems, at
+        assert tree(pc) == {k: v for k, v in tree(usb / "Sync").items() if k != sync.MARKER}, at
+        # A conflict that was cut off may leave one more copy, but never one less.
+        assert contents <= everything() and set(tree(pc).values()) == wanted, at
+    assert steps > 30
+    print(steps, "pulls")

@@ -49,6 +49,15 @@ def reading(path):
     return number
 
 
+def set_date(path, changed):
+    """Set when a file was last changed, in nanoseconds since 1970."""
+    if not WINDOWS:
+        os.utime(path, ns=(changed, changed))
+        return
+    from .windows import api
+    api.set_date(path, changed)
+
+
 def long(path):
     """Windows needs a special spelling for paths of more than 260 letters."""
     if not WINDOWS or path.startswith("\\\\?\\"):

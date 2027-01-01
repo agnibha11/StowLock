@@ -19,7 +19,8 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
         known.setdefault((inner, item.size), []).append(fsops.at(destination, rel))
     day = today or datetime.now().strftime("%Y-%m-%d")
     root = os.path.join(destination, day)
-    os.makedirs(root, exist_ok=True)
+    above, own = os.path.split(destination)
+    fsops.make_parent(above, f"{own}/{day}/-")
     for number, (rel, item) in enumerate(sorted(found.files.items()), 1):
         if progress:
             progress(number, len(found.files), rel)

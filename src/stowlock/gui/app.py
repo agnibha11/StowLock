@@ -90,7 +90,8 @@ class Page(Gtk.Box):
             watch = after.connect("changed", settle)
 
     def group(self, title="", text=""):
-        item = Adw.PreferencesGroup(title=title, description=text)
+        # Both are read as markup, and some hold names from a drive.
+        item = Adw.PreferencesGroup(title=GLib.markup_escape_text(title), description=GLib.markup_escape_text(text))
         self.body.add(item)
         return item
 
@@ -513,7 +514,7 @@ class RestoreVersionPage(Page):
                 return
             self.ticked = set()
             self.names = data or []
-            self.files.set_description(str(error) if error else
+            self.files.set_description(GLib.markup_escape_text(clean(str(error))) if error else
                                        f"{len(self.names)} files. Tick what you need, or nothing "
                                        "to restore everything.")
             self.show_files()

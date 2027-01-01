@@ -3,6 +3,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import sys
 
 from . import __version__, config, daemon, drives, google, health, jobs, security, sync
@@ -36,7 +37,9 @@ def progress(number, total, name):
 
 
 def show(text):
-    print(str(text).encode(errors="backslashreplace").decode())
+    """Print text that may hold names from a drive. Those could carry codes that control the terminal."""
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "?", str(text))
+    print(text.encode(errors="backslashreplace").decode())
 
 
 def report(result, what="Done"):
@@ -162,7 +165,7 @@ def cmd_drives(args):
     if not found:
         print("No external drive is connected.")
     for drive in found:
-        show(f"{drive.name}  {size(drive.size)}  {drive.path}")
+        show(f"{drive.name}  {size(drive.size) if drive.size else 'size unknown'}  {drive.path}")
         for v in drive.volumes:
             state = f"{v.mount}, {size(v.free)} free" if v.mount else "not mounted"
             problem = drives.condition(v)

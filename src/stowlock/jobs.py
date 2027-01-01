@@ -114,7 +114,7 @@ def _add(kind, name, volume, fields):
         base, number = job["folder"], 2
         while os.path.lexists(folder(job, volume.mount)):
             job["folder"], number = f"{base} {number}", number + 1
-        sync.mark(folder(job, volume.mount), job["id"])
+        sync.mark(volume.mount, folder(job, volume.mount), job["id"])
         data["jobs"].append(job)
     with contextlib.suppress(OSError):
         config.leave_card(volume.mount)
@@ -272,12 +272,16 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
         started = datetime.now()
         try:
             place = folder(job, mount)
-            sync.check_mark(place, job["id"])
+            archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
+            fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", "manifests"))
+                           if job["type"] == "backup" else (place,))
+            if sync.claim(mount, place, job["id"], bool(job.get("last_ok"))) and job["type"] == "sync":
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(_baseline(job))  # starts from a merge, which deletes nothing
             if job["type"] == "backup":
                 _, result = BackupSet(place).run(job["sources"], patterns, job["keep"],
                                                  progress=progress, meter=meter)
             else:
-                archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
                 result = sync.Syncer(job["id"], job["path"], place, archive, _baseline(job),
                                      patterns).run(allow_deletes, progress)
         except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
@@ -304,6 +308,7 @@ def run_import(source, volume, progress=None):
                          config.safe_name(source.label, "Card"))
     with _exclusive("import"), awake("Import"):
         try:
+            fsops.make_folder(volume.mount, place)
             result = importer.run(source.mount, place, progress=progress)
         except OSError as error:
             _record("import", f"Import from {source.label}", error=fsops.explain(error))
@@ -350,7 +355,8 @@ def restore(item, run_name=None, only=(), target=None, progress=None):
     target = os.path.abspath(os.path.expanduser(target)) if target else None
     try:
         with awake("Restore"):
-            _, result = item["store"].restore(run_name, only, target, progress)
+            known = {os.path.normcase(s) for j in config.load()["jobs"] for s in j.get("sources", ())}
+            _, result = item["store"].restore(run_name, only, target, progress, known)
     except OSError as error:
         _record("restore", f"Restore {item['name']}", error=fsops.explain(error))
         raise

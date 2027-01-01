@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import zlib
 from datetime import datetime, timedelta, timezone
 
 from . import fsops, system
@@ -61,15 +62,22 @@ class BackupSet:
                        encoding="utf-8", errors="surrogateescape") as file:
             return json.load(file)
 
+    def _newest(self):
+        """The newest readable manifest. One that a power cut damaged is put aside, or no backup could run again."""
+        for run in reversed(self.runs()):
+            try:
+                found = self.manifest(run)
+                if isinstance(found, dict) and {"files", "names", "links", "sources"} <= set(found):
+                    return found
+            except (gzip.BadGzipFile, EOFError, ValueError, zlib.error):
+                pass
+            path = os.path.join(self.manifests, run + ".json.gz")
+            system.patient(os.replace, path, path + ".damaged")
+        return {}
+
     def _save_manifest(self, run, data):
         final = os.path.join(self.manifests, run + ".json.gz")
-        temp = os.path.join(self.manifests, f"{fsops.PREFIX}tmp-{run}")
-        with open(temp, "wb") as raw:
-            with gzip.open(raw, "wt", encoding="utf-8", errors="surrogateescape") as file:
-                json.dump(data, file)
-            raw.flush()
-            os.fsync(raw.fileno())
-        system.patient(os.rename, temp, final)
+        fsops.save(final, gzip.compress(json.dumps(data).encode(errors="surrogateescape")))
 
     def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None, meter=None):
         """Back up source folders. Returns (run name, Result).
@@ -79,15 +87,16 @@ class BackupSet:
         """
         if meter:
             meter({"phase": "look"})
-        for folder in (self.current, self.versions, self.manifests):
-            os.makedirs(folder, exist_ok=True)
+        above, own = os.path.split(self.root)
+        for name in ("current", "versions", "manifests"):
+            fsops.make_parent(above, f"{own}/{name}/-")
         fsops.remove_stale_temps(self.current)
         result = Result()
+        previous = self._newest()
         runs = self.runs()
-        previous = self.manifest(runs[-1]) if runs else {}
         before = previous.get("files", {})
         run = next_stamp(runs + self._stamps(self.versions), now)
-        archive = os.path.join(self.versions, run)
+        archive = self.versions, run
 
         labels = source_labels(sources)
         wanted, keep_prefixes = {}, []
@@ -185,13 +194,15 @@ class BackupSet:
 
         names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
         names = {k: v for k, v in names.items() if k in state}
+        # An earlier run that was cut off may have changed files without saving its list.
+        unlisted = set(state) != set(before) or any(s > runs[-1] for s in self._stamps(self.versions) if runs)
         modes_changed = any(before.get(rel, item)[4] != item[4] for rel, item in state.items())
-        if (result.changed or not runs or modes_changed or links != previous.get("links", {})):
+        if (result.changed or not runs or unlisted or modes_changed or links != previous.get("links", {})):
             self._save_manifest(run, {"sources": {labels[s]: s for s in sources}, "files": state,
                                       "names": names, "links": links})
-            self.prune(keep)
         else:
             run = runs[-1]
+        self.prune(keep)  # also when nothing changed, as the last time may have been cut off
         result.problems = [[system.short(path), why] for path, why in result.problems]
         return run, result
 
@@ -213,7 +224,7 @@ class BackupSet:
     def prune(self, keep):
         """Keep the newest `keep` versions. keep=0 keeps everything."""
         runs = self.runs()
-        if not keep or len(runs) <= keep:
+        if not keep or len(runs) < keep:
             return
         oldest_kept = runs[-keep]
         # Manifests go first: a manifest must never outlive the files it needs.
@@ -258,11 +269,12 @@ class BackupSet:
         os.symlink(link, destination)
         result.copied += 1
 
-    def restore(self, run=None, only=(), target=None, progress=None):
+    def restore(self, run=None, only=(), target=None, progress=None, known=None):
         """Restore files from a run.
 
         With no target, files go back to their original folders. A different
-        file already there is kept, renamed with "(before restore ...)".
+        file already there is kept, renamed with "(before restore ...)". known limits
+        those folders, as the list on a drive could have been changed by someone.
         """
         runs = self.runs()
         if not runs:
@@ -281,13 +293,17 @@ class BackupSet:
             if progress:
                 progress(number, len(chosen), rel)
             label, _, inner = rel.partition("/")
-            if ".." in rel.split("/") or not inner:
+            if not inner or any(part in ("", ".", "..") for path in (rel, kept or "-") for part in
+                                (path.replace("\\", "/") if system.WINDOWS else path).split("/")):
                 result.problems.append([rel, "unsafe path in the backup list"])
                 continue
             root, place = (target, rel) if target else (data["sources"].get(label), inner)
             try:
                 if not root or not os.path.isabs(root):
                     raise FileProblem("its original folder is unknown; restore to another folder")
+                if not target and known is not None and os.path.normcase(root) not in known:
+                    raise FileProblem("its original folder is not in StowLock's settings on this computer; "
+                                      "restore to another folder")
                 root = system.long(root)
                 if system.WINDOWS:  # the backup may come from Ubuntu, which allows more names
                     place = fsops.portable(place)

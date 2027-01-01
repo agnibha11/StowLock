@@ -5,7 +5,9 @@ how a deletion on one side is told apart from a new file on the other.
 """
 import json
 import os
+import re
 import shutil
+import stat
 from datetime import datetime
 
 from . import fsops, system
@@ -22,21 +24,38 @@ class TooManyDeletions(Exception):
                          "If you deleted them on purpose, confirm the deletion")
 
 
-def mark(folder, job_id):
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, MARKER), "w") as file:
-        file.write(job_id)
+def mark(mount, folder, job_id):
+    """Note on the drive whose folder this is. It is saved at once, in case the drive is pulled out."""
+    fsops.make_folder(mount, folder)
+    fsops.save(os.path.join(folder, MARKER), job_id.encode())
 
 
 def check_mark(folder, job_id):
+    """Whether the note is there. A folder of another job is refused."""
     try:
-        with open(os.path.join(folder, MARKER)) as file:
-            if file.read().strip() == job_id:
-                return
-    except OSError:
-        pass
-    raise FileNotFoundError(f"the sync folder {system.short(folder)} is missing or belongs to another job. "
-                            "Nothing was changed")
+        if not stat.S_ISREG(os.lstat(os.path.join(folder, MARKER)).st_mode):
+            return False
+        with open(os.path.join(folder, MARKER), errors="replace") as file:
+            owner = file.read(100).strip()
+    except (FileNotFoundError, NotADirectoryError):
+        owner = ""
+    if owner != job_id and re.fullmatch("[0-9a-f]{8}", owner):  # not what a cut-off write leaves behind
+        raise FileExistsError(f"the folder {system.short(folder)} belongs to another job. Nothing was changed")
+    return owner == job_id
+
+
+def claim(mount, folder, job_id, finished):
+    """Make sure that a job's folder on the drive is its own.
+
+    The drive may have been pulled out before the folder of a new job was saved. Then it is made
+    again, and this returns True. Once a job has finished, a missing folder means something else.
+    """
+    if check_mark(folder, job_id):
+        return False
+    if finished:
+        raise FileNotFoundError(f"the folder {system.short(folder)} is missing. Nothing was changed")
+    mark(mount, folder, job_id)
+    return True
 
 
 def load_baseline(path):
@@ -79,7 +98,9 @@ class Syncer:
                  patterns=fsops.DEFAULT_EXCLUDES):
         self.job_id = job_id
         self.roots = (system.long(computer), system.long(drive))
+        base = os.path.commonpath([os.path.abspath(drive), os.path.abspath(archive)])
         self.archive = system.long(archive)
+        self.base, self.place = system.long(base), os.path.relpath(archive, base).replace(os.sep, "/")
         self.baseline = baseline
         self.patterns = patterns
 
@@ -87,7 +108,8 @@ class Syncer:
         computer, drive = self.roots
         if not os.path.isdir(computer):
             raise FileNotFoundError(f"the folder {system.short(computer)} is missing. Nothing was changed")
-        check_mark(drive, self.job_id)
+        if not check_mark(drive, self.job_id):
+            raise FileNotFoundError(f"the folder {system.short(drive)} is missing. Nothing was changed")
         for root in self.roots:
             fsops.remove_stale_temps(root)
         scans = [fsops.scan(root, self.patterns) for root in self.roots]
@@ -149,7 +171,7 @@ class Syncer:
                 raise OSError(f"not enough space on the {self.SIDES[side]}")
 
         existing = os.listdir(self.archive) if os.path.isdir(self.archive) else []
-        aside = os.path.join(self.archive, next_stamp(existing, now))
+        aside = self.base, f"{self.place}/{next_stamp(existing, now)}"
         total, number = len(deletes) + len(copies) + len(clashes), 0
         try:
             for work, items in ((self._delete, deletes), (self._copy, copies),

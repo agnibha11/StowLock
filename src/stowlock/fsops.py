@@ -13,7 +13,7 @@ import secrets
 import stat
 from dataclasses import dataclass, field
 
-from .system import WINDOWS, patient, reading
+from .system import WINDOWS, patient, reading, set_date
 
 PREFIX = ".stowlock-"
 TOLERANCE_NS = 2_000_000_000  # FAT stores times to two seconds
@@ -174,6 +174,39 @@ def close_times(a, b):
     return abs(a.mtime_ns - b.mtime_ns) <= TOLERANCE_NS
 
 
+def _own(info):
+    """Whether this is a folder itself, not a link or Windows junction to one elsewhere."""
+    return stat.S_ISDIR(info.st_mode) and getattr(info, "st_reparse_tag", 0) != 0xA0000003
+
+
+def no_links(root, *paths):
+    """Refuse a drive on which one of our own folders leads somewhere else.
+
+    Someone could have changed the drive on another computer, so that a backup would
+    read, move or replace files of this one.
+    """
+    for path in paths:
+        part = root
+        for name in os.path.relpath(path, root).split(os.sep):
+            part = os.path.join(part, name)
+            if os.path.lexists(part) and not _own(os.lstat(part)):
+                raise NotADirectoryError(f"{part} is a link or a file, where StowLock keeps a folder. "
+                                         "Nothing was changed")
+
+
+def save(path, data):
+    """Replace a small file in one step, never through a link, and have it on the drive at once."""
+    temp = path + ".new"
+    if os.path.lexists(temp):
+        _unlink(temp)
+    with open(temp, "xb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    patient(os.replace, temp, path)
+    _sync_folder(os.path.dirname(path))
+
+
 def make_parent(root, rel):
     """Create parent folders of root/rel without ever passing through a link."""
     path = root
@@ -182,8 +215,15 @@ def make_parent(root, rel):
         try:
             os.mkdir(path)
         except FileExistsError:
-            if not stat.S_ISDIR(os.lstat(path).st_mode):
+            if not _own(os.lstat(path)):
                 raise FileProblem(f"a file is in the way of the folder {part!r}") from None
+
+
+def make_folder(root, path):
+    """Create a folder below root, which must exist: a drive that was unplugged must not
+    appear again as a folder on the computer."""
+    no_links(root, path)
+    make_parent(root, os.path.relpath(path, root).replace(os.sep, "/") + "/-")
 
 
 def _sync_folder(path):
@@ -258,7 +298,7 @@ def _write_temp(source, folder, mode=None, moved=None):
             except OSError:
                 pass  # exFAT and NTFS have no Unix permissions
             os.fsync(writer.fileno())
-        os.utime(temp, ns=(before.mtime_ns, before.mtime_ns))
+        set_date(temp, before.mtime_ns)
         if entry(source) != before:
             raise FileProblem("the file was changing while it was copied; it will be retried")
         if os.lstat(temp).st_size != before.size:
@@ -272,13 +312,15 @@ def _write_temp(source, folder, mode=None, moved=None):
         raise
 
 
-def move_aside(root, rel, archive_root):
-    """Move root/rel under archive_root, keeping its relative path."""
-    source = at(root, rel)
-    os.lstat(source)  # nothing is created when the drive is gone
-    os.makedirs(archive_root, exist_ok=True)
-    make_parent(archive_root, rel)
-    target = _free_name(at(archive_root, rel))
+def move_aside(root, rel, archive):
+    """Move root/rel into the archive, keeping its relative path.
+
+    archive is an existing folder and the path below it, which is created when needed.
+    """
+    source, (base, place) = at(root, rel), archive
+    os.lstat(source)
+    make_parent(base, f"{place}/{rel}")
+    target = _free_name(at(base, f"{place}/{rel}"))
     try:
         patient(os.rename, source, target)
     except OSError as error:
@@ -302,7 +344,7 @@ def prune_empty_parents(root, rel):
         parent = os.path.dirname(parent)
 
 
-def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None):
+def put(source, root, rel, archive=None, expect=..., mode=None, moved=None):
     """Copy source to root/rel, archiving what was there. root must exist: if it is on a
     drive that was unplugged, it must not appear again on the computer.
 
@@ -320,9 +362,9 @@ def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None)
         if os.path.lexists(target):
             if stat.S_ISDIR(os.lstat(target).st_mode):
                 raise FileProblem("a folder with the same name is in the way")
-            if archive_root is None:
+            if archive is None:
                 raise FileProblem("a file with this name already exists")
-            move_aside(root, rel, archive_root)
+            move_aside(root, rel, archive)
         patient(os.rename, temp, target)
     except BaseException:
         try:
@@ -331,7 +373,10 @@ def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None)
             pass
         raise
     _sync_folder(os.path.dirname(target))
-    return copied, entry(target)
+    placed = entry(target)
+    if placed is None:
+        raise OSError(errno.ENODEV, UNPLUGGED)
+    return copied, placed
 
 
 @dataclass(frozen=True)

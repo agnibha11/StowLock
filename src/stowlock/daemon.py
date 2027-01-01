@@ -1,4 +1,5 @@
 """Background service: runs schedules, live syncs and automatic imports."""
+import html
 import os
 import shutil
 import signal
@@ -27,7 +28,8 @@ def notify(title, text):
         own.notify(title, text)
         return
     if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-a", "StowLock", "-i", "stowlock", title, text],
+        # The desktop reads the text as markup, and names from a drive are part of it.
+        subprocess.run(["notify-send", "-a", "StowLock", "-i", "stowlock", "--", title, html.escape(text, quote=False)],
                        capture_output=True, timeout=10)
 
 
@@ -175,6 +177,14 @@ class Service:
             self._drop(key)
 
 
+def _files():
+    """Changes when an update replaces StowLock's own files."""
+    try:
+        return os.stat(os.path.join(os.path.dirname(__file__), "__init__.py")).st_mtime_ns
+    except OSError:
+        return None  # it was removed
+
+
 def _serve(service):
     try:
         service.step()
@@ -197,14 +207,16 @@ def main():
     stop = []
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stop.append(1))
-    service = Service()
+    service, began = Service(), _files()
     print("StowLock service started", flush=True)
-    while not stop:
+    while not stop and _files() == began:
         _serve(service)
         for _ in range(4):
             if not stop:
                 time.sleep(0.5)
     service.close()
+    # systemd starts it again after a failure, and then the new version runs.
+    return 75 if not stop and _files() else 0
 
 
 def service_command(*args):

@@ -4,8 +4,9 @@ import json
 import os
 import re
 import socket
+import stat
 
-from . import system
+from . import fsops, system
 
 
 def _base(variable, fallback):
@@ -91,15 +92,15 @@ def leave_card(mount):
     found = read_card(mount) or {"computers": []}
     card = {**data["profile"], "computers": sorted({*found["computers"], data["computer"]})}
     if card != found:
-        os.makedirs(os.path.dirname(_card(mount)), exist_ok=True)
-        with open(_card(mount) + ".new", "w", encoding="utf-8") as file:
-            json.dump(card, file, indent=2)
-        system.patient(os.replace, _card(mount) + ".new", _card(mount))
+        fsops.make_folder(mount, os.path.dirname(_card(mount)))
+        fsops.save(_card(mount), json.dumps(card, indent=2).encode())
 
 
 def read_card(mount):
     """{"name", "email", "computers"} from a drive, or None."""
     try:
+        if not stat.S_ISREG(os.lstat(_card(mount)).st_mode):
+            return None
         with open(_card(mount), encoding="utf-8") as file:
             found = json.loads(file.read(20_000))
         return {"name": str(found["name"])[:200], "email": str(found["email"])[:200],

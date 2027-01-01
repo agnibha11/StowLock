@@ -80,7 +80,7 @@ def open_window():
     try:
         # Its own unit: stopping the service must not close it, nor slow its work down.
         return not subprocess.run(
-            ["systemd-run", "--user", "--collect", "--quiet", *passed, sys.executable, "-m", "stowlock", "gui"],
+            ["systemd-run", "--user", "--collect", "--quiet", "--working-directory=/", *passed, sys.executable, "-m", "stowlock", "gui"],
             capture_output=True, timeout=10).returncode
     except (OSError, subprocess.SubprocessError):
         return False

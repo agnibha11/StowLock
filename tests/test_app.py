@@ -1,10 +1,12 @@
 import os
+import shutil
 import sys
 from datetime import datetime, timedelta
 
 import pytest
 
 from stowlock import awake, cli, config, daemon, drives, jobs, popup, security, sync
+from test_files import lead_away
 
 
 @pytest.fixture
@@ -44,6 +46,7 @@ def test_unplugged_drive_waits_and_writes_nothing(pc):
     home, plugged = pc
     (home / "home/Documents/a").write_text("x")
     jobs.add_backup("B", [str(home / "home/Documents")], plugged[0])
+    jobs.run("B")
     usb = plugged.pop(0)
     with pytest.raises(jobs.DriveAway):
         jobs.run("B")
@@ -465,6 +468,104 @@ def test_moving_a_mirror_to_an_empty_folder_deletes_nothing(pc):
     assert set("0123") <= set(os.listdir(new)) & set(os.listdir(jobs.folder(mirror, plugged[0].mount)))
 
 
+@pytest.mark.parametrize("lost", ["the folder", "the note", "half the note", "an empty note"])
+def test_a_folder_that_never_reached_the_drive_is_made_again(pc, lost):
+    """The drive is pulled out right after a job is set up, before its folder is saved."""
+    home, plugged = pc
+    (home / "home/Documents/a").write_text("x")
+    backup = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
+    mirror = jobs.add_mirror(plugged[0])
+    open(f"{mirror['path']}/one", "w").close()
+    jobs.run("Mirror")
+    with config.edit() as data:  # as if it had copied everything, but not come to its end
+        for job in data["jobs"]:
+            job["last_ok"] = None
+    for job in (backup, mirror):
+        place = jobs.folder(job, plugged[0].mount)
+        note = os.path.join(place, sync.MARKER)
+        if lost == "the folder":
+            shutil.rmtree(place)
+        elif lost == "the note":
+            os.unlink(note)
+        else:
+            with open(note, "w") as file:
+                file.write(job["id"][:4] if lost == "half the note" else "")
+    assert jobs.run("Docs").copied
+    jobs.run("Mirror")
+    assert os.listdir(mirror["path"]) == ["one"]  # not taken for a deleted file
+    assert "one" in os.listdir(jobs.folder(mirror, plugged[0].mount))
+
+
+def test_a_folder_of_another_job_is_left_alone(pc):
+    home, plugged = pc
+    job = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
+    place = jobs.folder(job, plugged[0].mount)
+    with open(os.path.join(place, sync.MARKER), "w") as file:
+        file.write("0123abcd")
+    with pytest.raises(OSError, match="belongs to another job"):
+        jobs.run("Docs")
+    assert os.listdir(place) == [sync.MARKER]
+
+
+@pytest.mark.parametrize("where", ["", "Backups", "Backups/Docs", "Backups/Docs/current", "Backups/Docs/versions",
+                                   "Backups/Docs/manifests", "Sync/Mirror", "Archive", "Imports"])
+def test_a_changed_drive_cannot_reach_files_on_the_computer(pc, where):
+    """Someone borrows the drive and makes one of StowLock's folders lead into the user's own."""
+    home, plugged = pc
+    private = home / "home/Private"
+    private.mkdir()
+    (private / "diary").write_text("precious")
+    (home / "home/Documents/a").write_text("x")
+    (home / "card/photo").write_text("x")
+    backup = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
+    mirror = jobs.add_mirror(plugged[0])
+    jobs.run("Docs")
+    jobs.run("Mirror")
+    jobs.run_import(plugged[1], plugged[0])
+    place = home / "usb/StowLock" / config.load()["computer"] / where
+    notes = {}
+    for job in (backup, mirror):  # the note of the job may be copied along
+        folder = jobs.folder(job, plugged[0].mount)
+        if os.path.normpath(folder) == os.path.normpath(place):
+            notes[sync.MARKER] = job["id"]
+    for name, text in notes.items():
+        (private / name).write_text(text)
+    lead_away(place, private)
+    (home / "home/Documents/a").write_text("changed")
+    for run in (lambda: jobs.run("Docs"), lambda: jobs.run("Mirror", allow_deletes=True),
+                lambda: jobs.run_import(plugged[1], plugged[0])):
+        try:
+            run()
+        except OSError as error:
+            assert "is a link" in str(error)
+    assert sorted(os.listdir(private)) == sorted(["diary", *notes])
+    assert (private / "diary").read_text() == "precious"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="only administrators can create such links on Windows")
+def test_the_owner_card_is_not_written_through_a_link(pc):
+    home, plugged = pc
+    config.set_profile("Ada")
+    (home / "mine").write_text("precious")
+    (home / "usb/StowLock").mkdir()
+    for name in ("profile.json", "profile.json.new"):
+        (home / "usb/StowLock" / name).symlink_to(home / "mine")
+    config.leave_card(plugged[0].mount)
+    assert (home / "mine").read_text() == "precious"
+    assert config.read_card(plugged[0].mount)["name"] == "Ada"
+    shutil.rmtree(home / "usb/StowLock")
+    (home / "private").mkdir()
+    (home / "usb/StowLock").symlink_to(home / "private")
+    with pytest.raises(OSError, match="is a link"):
+        config.leave_card(plugged[0].mount)
+    assert not os.listdir(home / "private")
+
+
+def test_names_cannot_control_the_terminal(capsys):
+    cli.show("a\x1b[2J\x9b1m\u202etxt\x07 b\tc\nü")
+    assert capsys.readouterr().out == "a?[2J?1m?txt? b\tc\nü\n"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has its own way, in test_windows.py")
 def test_computer_stays_awake_only_while_copying(pc, monkeypatch, tmp_path):
     started, real = [], awake.subprocess.Popen
@@ -552,6 +653,17 @@ def test_locking_out_a_second_run(pc):
     job = jobs.add_mirror(plugged[0])
     with jobs._exclusive(job["id"]), pytest.raises(jobs.Busy):
         jobs.run("Mirror")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the installer does this on Windows")
+def test_the_service_starts_again_after_an_update(pc, monkeypatch):
+    seen = iter([1, 1, 1, 2, 2, 2])
+    monkeypatch.setattr(daemon, "_files", lambda: next(seen))
+    monkeypatch.setattr(daemon.time, "sleep", lambda _: None)
+    monkeypatch.setattr(daemon.signal, "signal", lambda *_: None)
+    steps = []
+    monkeypatch.setattr(daemon, "_serve", steps.append)
+    assert cli.main(["daemon"]) == 75 and len(steps) == 2
 
 
 def test_computer_without_systemd(pc, monkeypatch, capsys):
