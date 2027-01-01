@@ -59,6 +59,17 @@ sys.excepthook = caught
 app = gui.App()
 
 
+def missing_icons():
+    """A name that the icon theme does not know shows an empty sheet of paper, and nothing else says so."""
+    import re
+    from gi.repository import Gdk
+    theme, used = Gtk.IconTheme.get_for_display(Gdk.Display.get_default()), set()
+    for name in ("app", "progress", "widgets"):
+        with open(os.path.join(os.path.dirname(gui.__file__), name + ".py"), encoding="utf-8") as file:
+            used |= set(re.findall(r'"([a-z-]+-symbolic)"', file.read()))
+    return sorted(name for name in used if not theme.has_icon(name))
+
+
 def walk(widget):
     yield widget
     child = widget.get_first_child()
@@ -118,6 +129,7 @@ def script():
     yield 1100
     assert isinstance(window.pages[-1], gui.SetupPage), "setup opens on first start"
     assert window.stack.get_visible_child() is window.pages[-1], "the logo makes way"
+    assert not missing_icons(), missing_icons()
     shoot("1-setup")
     page = window.pages[-1]
     page.name.entry.set_text("Asha & Co")

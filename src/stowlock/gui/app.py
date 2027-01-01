@@ -212,7 +212,7 @@ class HomePage(Page):
                 ("Backup plan", "Choose folders to back up when the drive is connected", "document-save-symbolic", NewBackupPage),
                 ("Restore", "Get files back from a backup", "document-revert-symbolic", RestorePage),
                 ("Mirror", "One folder kept the same on both sides", "view-dual-symbolic", MirrorPage),
-                ("Sync", "Keep folders of your choice the same", "emblem-synchronizing-symbolic", NewSyncPage),
+                ("Sync", "Keep folders of your choice the same", "view-refresh-symbolic", NewSyncPage),
                 ("Import", "Copy from a card or USB stick", "media-flash-symbolic", ImportPage),
                 ("Security", "Password for self-encrypting drives", "system-lock-screen-symbolic", SecurityPage)):
             item = row(title, text, icon)
@@ -259,7 +259,7 @@ class HomePage(Page):
                 f"{record['copied']} copied, {record['removed']} archived"
                 + (f", {len(record['problems'])} not handled" if record["problems"] else ""))
             item = row(record["name"], f"{record['time'].replace('T', ' ')} · {text}",
-                       "emblem-ok-symbolic" if record["ok"] and not record["problems"]
+                       "object-select-symbolic" if record["ok"] and not record["problems"]
                        else "dialog-warning-symbolic")
             if record.get("problems"):
                 item.add_suffix(button("Details", run=lambda r=record: window.tell(
@@ -748,7 +748,7 @@ class SwitchPage(Page):
         if self.ready:
             group = self.group("3. Set your new password", "The drive is empty and ready for files. It works on both "
                                "Ubuntu and Windows.")
-            item = row(self.drive.name, "You also get a recovery code", "emblem-ok-symbolic")
+            item = row(self.drive.name, "You also get a recovery code", "object-select-symbolic")
             item.add_suffix(button("Set a password", style="suggested-action", run=self.set_password))
             group.add(item)
             group = self.group("4. Copy your files back", "Then make a backup plan on the first page. StowLock looks "
