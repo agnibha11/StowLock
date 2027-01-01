@@ -629,9 +629,8 @@ class SecurityPage(Page):
             self.show_code(drive, lambda code: self.change("enable", drive, sid=sid, password=new,
                                                            recovery_code=code))
         self.form(f"Set a password for {drive.name}", security.UNTESTED + "\n\nSeagate and LaCie drives have a secure "
-                  "code (SID) on the label: 8 characters, the same as the start of the PSID. If you removed a "
-                  "password with Seagate Toolkit before, enter that old password instead.", "Next",
-                  ("Secure code (SID) or old password", "New password", "Repeat the new password"), go, copy=True)
+                  "code (SID) on the label: 8 characters, the same as the start of the PSID.", "Next",
+                  ("Secure code (SID), if the label has one", "New password", "Repeat the new password"), go, copy=True)
 
     def change_password(self, drive):
         def go(old, new, again):

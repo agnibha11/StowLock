@@ -95,16 +95,16 @@ def test_password_can_be_removed_and_set_again():
     assert fake.tries == 0 and fake.data == "files"  # a locked drive is not even asked
 
 
-def toolkit_off():
-    """A drive whose password was set and then turned off with Seagate Toolkit."""
+def set_up_elsewhere():
+    """A drive that other software set up with a plain owner password, then turned off."""
     fake = FakeOpal()
     fake.active, fake.pins[p.SID], fake.pins[p.ADMIN1] = True, b"Old Toolkit 1", b"Old Toolkit 1"
     return fake
 
 
-def test_old_toolkit_password_is_needed_again():
-    fake = toolkit_off()
-    for sid, words in (("", "Toolkit"), ("aB3dE6g8", "old password"), ("old toolkit 1", "old password")):
+def test_a_drive_set_up_elsewhere_needs_its_owner_password():
+    fake = set_up_elsewhere()
+    for sid, words in (("", "take it over"), ("aB3dE6g8", "take it over"), ("old toolkit 1", "take it over")):
         before = dict(fake.pins)
         with pytest.raises(SecurityError, match=words):
             OpalDrive(fake).enable("new", sid)
@@ -118,10 +118,10 @@ def test_old_toolkit_password_is_needed_again():
     assert fake.readable and fake.data == "files"
 
 
-def test_old_toolkit_password_with_the_cable_pulled():
+def test_owner_password_from_elsewhere_with_the_cable_pulled():
     for after in (False, True):
         for at in range(1, 60):
-            fake = toolkit_off()
+            fake = set_up_elsewhere()
             fake.cable_out(at, after)
             try:
                 OpalDrive(fake).enable("new", "Old Toolkit 1")

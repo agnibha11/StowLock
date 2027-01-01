@@ -196,8 +196,8 @@ class OpalDrive:
 
         Some drives leave the factory with the public MSID as owner password, others
         with a secret one on the label. An interrupted try can be repeated with the
-        same password, so that one is accepted as well. On a drive whose password was
-        removed with Seagate Toolkit, sid is that old password, which stays valid.
+        same password, so that one is accepted as well. On a drive that other software
+        set up with a plain owner password, sid may be that password.
         """
         secret = password_bytes(password)
         if self.info["locked"]:
@@ -211,9 +211,12 @@ class OpalDrive:
             found = session.authenticate_any(p.ADMIN1, known)
             if found is None:
                 raise SecurityError(
-                    "the drive did not accept this old password. Check capital and small letters, unplug the "
-                    "drive and try again" if sid else "password security is already turned on for this drive. "
-                    "If you removed the password with Seagate Toolkit, enter that old password in place of the SID")
+                    "the drive did not accept this secure code. If other software, such as Seagate Toolkit, set up "
+                    "a password on this drive, StowLock cannot take it over without a factory reset, which erases "
+                    "everything" if sid else "password security is already turned on for this drive. If other "
+                    "software, such as Seagate Toolkit, set it up, StowLock cannot take it over, even after the "
+                    "password is turned off there. Keep using that software, or factory reset the drive with its "
+                    "PSID, which erases everything")
             if found != secret:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
         if sid and found != self._msid():

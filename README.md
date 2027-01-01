@@ -132,8 +132,6 @@ stowlock security enable
 
 You choose a password and get a recovery code. From then on, the drive asks for the password each
 time it is connected. Seagate and LaCie drives also need the secure code (SID) from their label.
-If you once set a password with Seagate Toolkit and then turned it off, enter that old password
-instead of the SID.
 
 | Command | What it does |
 |---|---|
@@ -145,9 +143,11 @@ instead of the SID.
 | `security erase` | Factory reset using the PSID on the drive's label. Erases everything |
 
 > [!NOTE]
-> StowLock may not be able to unlock a drive whose password was set with Seagate Toolkit,
-> and Toolkit may not be able to unlock one whose password was set with StowLock. This has not been
-> tested yet. If you also use the drive on Windows or a Mac, keep that in mind.
+> StowLock is not a copy of Seagate Toolkit and does not share its passwords. StowLock cannot unlock
+> a drive locked with Toolkit, and Toolkit cannot unlock one locked with StowLock. StowLock also
+> cannot take over a drive that Toolkit has set up, even after the password is turned off in Toolkit.
+> To switch, the drive must be factory reset with its PSID, which erases everything. Choose one of the
+> two for each drive.
 
 ### Supported drives
 
