@@ -17,16 +17,16 @@ def account(monkeypatch):
     fake.close()
 
 
-def test_turned_off_in_this_version(monkeypatch, capsys):
+def test_not_offered_without_a_google_client(monkeypatch, capsys):
     monkeypatch.setattr(google.webbrowser, "open", lambda *_: pytest.fail("the browser must not open"))
     assert not google.CLIENT_ID and not google.available()
     for action in ("google-save", "google-recover", "google-delete"):
         assert cli.main(["security", action, "--device", "/dev/sdx"]) != 0
-        assert "turned off" in capsys.readouterr().err
+        assert "not part of this version" in capsys.readouterr().err
     with pytest.raises(google.GoogleError, match="turned off"):
         google.Account()
     monkeypatch.setattr(google, "CLIENT_ID", "client")
-    assert not google.available()  # a Google client alone is not enough
+    assert google.available()
 
 
 def test_the_client_comes_from_the_package(tmp_path):

@@ -11,7 +11,7 @@ or the terminal.
 - **Backup and restore:** copies the folders you choose when your drive is connected, and keeps older versions.
 - **Mirror and sync:** keeps folders the same on your computer and your drive.
 - **Import:** copies files from a card or USB stick.
-- **Drive security:** unlocks self-encrypting drives and replaces a forgotten password using a recovery code.
+- **Password protection:** sets, changes and removes the password of self-encrypting drives, with a recovery code in case you forget it.
 
 [Download and instructions](https://github.com/agnibha11/StowLock) · [Privacy policy](privacy.html)
 

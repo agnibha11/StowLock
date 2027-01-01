@@ -14,6 +14,7 @@ from .. import config, daemon, drives, google, health, jobs, security, sync  # n
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
+from ..opal.drive import SecurityError, password_bytes, sid_bytes  # noqa: E402
 from ..popup import result_text, throttled  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -551,10 +552,19 @@ class SecurityPage(Page):
                 item.add_suffix(button("Save", run=lambda d=drive: self.google_save(d)))
                 item.add_suffix(button("Forgot password?", run=lambda d=drive: self.google_recover(d)))
                 group.add(item)
-        group = self.group("Setting, changing or removing a password")
-        group.add(row("Turned off in this version",
-                      "It works on a simulated drive but has not been tried on a real one yet. "
-                      "A mistake here could make a drive unusable."))
+        for drive in found:
+            group = self.group(f"Password of {clean(drive.name)}", "Your files stay when you set, change or remove it.")
+            if not security.supported(drive.name):
+                group.add(row("Not available for this drive", "It is not on the list of supported drives"))
+                continue
+            for title, text, label, run in (
+                    ("Set a password", "The drive asks for it each time it is connected", "Set", self.set_password),
+                    ("Change the password", "You need the current one", "Change", self.change_password),
+                    ("New recovery code", "Replaces the code you have now", "Create", self.new_code),
+                    ("Remove the password", "Anyone can then open the drive", "Remove", self.remove_password)):
+                item = row(title, text)
+                item.add_suffix(button(label, run=lambda r=run, d=drive: r(d)))
+                group.add(item)
 
     def password(self, title, drive, action):
         entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
@@ -568,22 +578,29 @@ class SecurityPage(Page):
         ask(self.window, f"{title} {drive.name}", "A drive accepts only a few wrong passwords "
             "before it must be unplugged.", title, go, extra=entry)
 
-    def form(self, title, text, action, names, go):
+    def form(self, title, text, action, names, go, code="", copy=False):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        if code:
+            box.append(Gtk.Label(label=code, selectable=True, css_classes=["heading", "monospace"]))
         fields = []
         for name in names:
             field = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True, placeholder_text=name)
             field.update_property([Gtk.AccessibleProperty.LABEL], [name])
             box.append(field)
             fields.append(field)
+        tick = Gtk.CheckButton(label="I have a copy of my files somewhere else")
+        if copy:
+            box.append(tick)
 
         def send():
             typed = [f.get_text() for f in fields]
             for field in fields:
                 field.set_text("")
             try:
+                if copy and not tick.get_active():
+                    raise ValueError("copy your files somewhere else first, then tick the box. Nothing was changed")
                 go(*typed)
-            except (ValueError, google.GoogleError) as error:
+            except (ValueError, SecurityError, google.GoogleError) as error:
                 self.window.tell("Please check", str(error)[0].upper() + str(error)[1:])
         ask(self.window, title, text, action, send, extra=box)
 
@@ -599,6 +616,53 @@ class SecurityPage(Page):
     def same(new, again):
         if not new or new != again:
             raise ValueError("the two new passwords are empty or different")
+        password_bytes(new)  # refuses one that is too long for a drive
+
+    def set_password(self, drive):
+        def go(sid, new, again):
+            self.same(new, again)
+            if sid:
+                sid_bytes(sid)
+            score, tip = security.strength(new)
+            if score < 2:
+                raise ValueError("this password is too easy to guess. " + tip)
+            self.show_code(drive, lambda code: self.change("enable", drive, sid=sid, password=new,
+                                                           recovery_code=code))
+        self.form(f"Set a password for {drive.name}", security.UNTESTED + "\n\nSeagate and LaCie drives have a secure "
+                  "code (SID) on the label: 8 characters, the same as the start of the PSID.", "Next",
+                  ("Secure code (SID), if the label has one", "New password", "Repeat the new password"), go, copy=True)
+
+    def change_password(self, drive):
+        def go(old, new, again):
+            self.same(new, again)
+            self.change("change", drive, password=old, new_password=new)
+        self.form(f"Change the password of {drive.name}", security.UNTESTED, "Change",
+                  ("Current password", "New password", "Repeat the new password"), go, copy=True)
+
+    def new_code(self, drive):
+        self.form(f"New recovery code for {drive.name}", security.UNTESTED, "Next", ("Current password",),
+                  lambda old: self.show_code(drive, lambda code: self.change(
+                      "recovery-code", drive, password=old, recovery_code=code)), copy=True)
+
+    def remove_password(self, drive):
+        self.form(f"Remove the password of {drive.name}", security.UNTESTED, "Remove", ("Current password",),
+                  lambda old: self.change("disable", drive, password=old), copy=True)
+
+    def show_code(self, drive, go):
+        """Show a code and make sure it was saved, before the drive is touched."""
+        code = recovery.new()
+
+        def check(typed):
+            if typed.strip().upper() != code[-5:]:
+                raise ValueError("that does not match the code. Nothing was changed")
+            go(code)
+        self.form("Save your recovery code", "If you forget the password, this code opens the drive. Write it down and "
+                  "keep it away from the drive. It is shown only now. Without the password or this code, your files "
+                  "are gone for good.", "I saved it", ("Last five characters of the code",), check, code=code)
+
+    def change(self, action, drive, **extra):
+        self.window.toast("Working. Do not unplug the drive")
+        self.ask(action, drive, has_copy=True, **extra)
 
     def google_save(self, drive):
         def go(code, psid, again):

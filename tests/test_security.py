@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 
@@ -9,7 +10,7 @@ from stowlock import cli
 from stowlock.opal import protocol as p
 from stowlock.opal import recovery
 from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword
-from stowlock.opal.transport import command
+from stowlock.opal.transport import TransportError, command
 
 
 def test_known_encodings():
@@ -70,6 +71,85 @@ def test_whole_life_of_a_password():
     drive.disable("battery staple")
     fake.power_cycle()
     assert fake.readable
+
+
+def test_password_can_be_removed_and_set_again():
+    fake, code = FakeOpal(sid=b"aB3dE6g8"), recovery.new()
+    drive = OpalDrive(fake)
+    drive.enable("first", "aB3dE6g8")
+    drive.add_recovery("first", code)
+    assert drive.disable("first")["turned_off"]
+    fake.power_cycle()
+    assert fake.readable and OpalDrive(fake).info["locking_enabled"]  # as the Opal standard defines it
+    with pytest.raises(SecurityError):
+        drive.recover(code, "x")  # the old code went with the password
+    drive.enable("second")
+    fake.power_cycle()
+    assert not fake.readable
+    drive.unlock("second")
+    with pytest.raises(SecurityError, match="already"):
+        drive.enable("third")
+    fake.power_cycle()
+    with pytest.raises(SecurityError, match="already"):
+        OpalDrive(fake).enable("second")
+    assert fake.tries == 0 and fake.data == "files"  # a locked drive is not even asked
+
+
+CODE, NEWER = recovery.new(), recovery.new()
+STEPS = {  # what is set up first, then the step during which the cable is pulled
+    "enable": ((), lambda d: d.enable("new", "aB3dE6g8")),
+    "enable again": (("enable", "disable"), lambda d: d.enable("new", "aB3dE6g8")),
+    "unlock": (("enable", "code", "lock"), lambda d: d.unlock("old")),
+    "lock": (("enable", "code"), lambda d: d.lock("old")),
+    "change": (("enable", "code"), lambda d: d.change_password("old", "new")),
+    "new code": (("enable", "code"), lambda d: d.add_recovery("old", NEWER)),
+    "recover": (("enable", "code", "lock"), lambda d: d.recover(CODE, "new")),
+    "disable": (("enable", "code"), lambda d: d.disable("old")),
+}
+PREPARE = {"enable": lambda d: d.enable("old", "aB3dE6g8"), "code": lambda d: d.add_recovery("old", CODE),
+           "lock": lambda d: d.lock("old"), "disable": lambda d: d.disable("old")}
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("name", STEPS)
+def test_cable_pulled_at_every_moment(name, after):
+    """Whatever the moment, no file is lost, a known password opens the drive and a new try works."""
+    before, step = STEPS[name]
+    for moment in range(1, 100):
+        fake = FakeOpal(sid=b"aB3dE6g8")
+        drive = OpalDrive(fake)
+        for part in before:
+            PREPARE[part](drive)
+        fake.cable_out(moment, after)
+        try:
+            step(drive)
+        except (SecurityError, p.ProtocolError, TransportError):
+            pass
+        finished = not fake.unplugged
+        fake.power_cycle()
+        assert fake.data == "files"
+        works = []
+        for known in ("old", "new"):
+            trial = copy.deepcopy(fake)
+            try:
+                OpalDrive(trial).unlock(known)
+                works.append(known)
+            except (SecurityError, p.ProtocolError):
+                pass
+            if trial.readable and known not in works:
+                works.append("open")
+        assert works, (name, moment, after)
+        if "code" in before and name not in ("new code", "disable") and not fake.readable:
+            OpalDrive(copy.deepcopy(fake)).recover(CODE, "x")
+        if name.startswith("enable") and fake.readable:
+            OpalDrive(fake).enable("new", "aB3dE6g8")
+            fake.power_cycle()
+            assert not fake.readable
+            OpalDrive(fake).unlock("new")
+        if finished:
+            assert moment > 3
+            return
+    raise AssertionError("the step never finished")
 
 
 def test_unlock_tool_disk_is_hidden_after_unlock():
@@ -246,20 +326,18 @@ def test_recovery_that_half_fails_still_unlocks():
 
 def test_erase_with_the_label_code():
     fake = FakeOpal()
-    device = {"model": "One Touch", "mountpoints": [None]}
+    device = {"vendor": "Seagate ", "model": "One Touch w/PW", "mountpoints": [None]}
     OpalDrive(fake).enable("forgotten")
     fake.power_cycle()
 
     def erase(**extra):
         return security.perform({"action": "erase", "device": "/dev/sdx", "psid": "labelpsid123", **extra},
                                 lambda _: fake, lambda _: device)
-    for bad, why in ((dict(confirm="ERASE"), "not been tested"),
-                     (dict(accept_untested=True), "not confirmed"),
-                     (dict(accept_untested=True, confirm="ERASE", psid="WRONG"), "nothing was erased")):
+    for bad, why in ((dict(), "not confirmed"), (dict(confirm="ERASE", psid="WRONG"), "nothing was erased")):
         with pytest.raises(SecurityError, match=why):
             erase(**bad)
         assert fake.data and fake.active
-    info = erase(accept_untested=True, confirm="ERASE")
+    info = erase(confirm="ERASE")
     assert fake.data is None and fake.readable and not info["locking_enabled"]
     OpalDrive(fake).enable("fresh start")
 
@@ -271,22 +349,50 @@ def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
     monkeypatch.setattr(cli, "read_password", lambda *_: "pw")
     monkeypatch.setattr(security, "request", lambda *a, **k: sent.append(k) or dict(
         supported=True, locking_enabled=True, locked=False, tested=False))
-    command = ["security", "enable", "--device", "/dev/sdx", "--untested-hardware"]
+    monkeypatch.setattr(security, "check_device", lambda _: lsblk())
+    command = ["security", "enable", "--device", "/dev/sdx"]
     assert cli.main(command) and not sent
     assert cli.main(command) == 0 and sent[0]["recovery_code"].endswith("ATAIL")
-    assert sent[0]["sid"] == "aB3dE6g8"
+    assert sent[0]["sid"] == "aB3dE6g8" and sent[0]["has_copy"]
+    monkeypatch.setattr(security, "check_device", lambda _: lsblk(vendor="WD", model="My Book"))
+    assert cli.main(command) and len(sent) == 1  # stopped before anything is typed
 
 
-def test_untested_hardware_gate():
+def test_only_supported_drives_after_confirming_a_copy():
     fake = FakeOpal()
-    device = {"model": "One Touch", "mountpoints": [None]}
+    device = {"vendor": "WD", "model": "My Book 25EE", "mountpoints": [None]}
     ask = {"action": "enable", "device": "/dev/sdx", "password": "pw"}
-    with pytest.raises(SecurityError, match="not been tested"):
-        security.perform(ask, lambda _: fake, lambda _: device)
+
+    def perform(**extra):
+        return security.perform({**ask, **extra}, lambda _: fake, lambda _: device)
+    for action in security.CHANGES_SETTINGS:
+        with pytest.raises(SecurityError, match="WD My Book"):
+            perform(action=action, has_copy=True, confirm="ERASE")
+    device.update(vendor="Seagate ", model="One Touch w/PW")
+    with pytest.raises(SecurityError, match="copy"):
+        perform()
     assert fake.log == []
-    security.perform({**ask, "accept_untested": True}, lambda _: fake, lambda _: device)
+    perform(has_copy=True)
     assert fake.active and fake.closed
-    device["mountpoints"] = ["/media/x"]
+    for name in ("LaCie Rugged", "TOSHIBA MQ01ABU050W", "ATA TOSHIBA MQ01ABU032BW", "Seagate BUP Ultra Touch"):
+        assert security.supported(name)
+    for name in ("", "WD My Passport", "Toshiba Canvio", "NotSeagate X", "Samsung PSSD T7", "TOSHIBA MQ01ABD100"):
+        assert not security.supported(name)
+
+
+def test_the_drive_is_unmounted_and_mounted_again(monkeypatch):
+    volume = drives.Volume("/dev/sdx1", "U", "Photos", "exfat", 10, 5, "/media/x")
+    done = []
+    monkeypatch.setattr(drives, "external", lambda: [drives.Drive("/dev/sdx", "Seagate", "s", 10, True, [volume])])
+    monkeypatch.setattr(drives, "_udisks", lambda what, *_: done.append(what))
+    monkeypatch.setattr(security, "_request", lambda action, *_, **__: done.append(action))
+    for action in ("enable", "disable", "lock", "change", "status"):
+        security.request(action, "/dev/sdx")
+    assert done == ["unmount", "enable", "mount", "unmount", "disable", "mount", "unmount", "lock", "change", "status"]
+
+
+def test_mounted_drives_are_refused():
+    fake, device = FakeOpal(), {"vendor": "Seagate", "model": "One Touch w/PW", "mountpoints": ["/media/x"]}
     with pytest.raises(SecurityError, match="unmount"):
         security.perform({"action": "lock", "device": "/dev/sdx", "password": "pw"},
                          lambda _: fake, lambda _: device)

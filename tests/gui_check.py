@@ -167,6 +167,7 @@ def script():
                 window.switch_theme(theme)
                 yield 500
                 assert painted(unlock) == ACCENTS[theme == "dark"][0], (theme, painted(unlock))
+                shoot("4-security-" + theme)
             press("Unlock")
             yield 300
             box = dialog()
@@ -191,6 +192,40 @@ def script():
                 yield 200
             assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "new one"})
             page = window.pages[-1]
+            del asked[2:]
+            new = "correct horse battery staple"
+            for name, texts, ticked, action, sent in (
+                    ("Set", ("aB3dE6g8", new, new), False, "Next", None),
+                    ("Set", ("short", new, new), True, "Next", None),
+                    ("Set", ("aB3dE6g8", "abc", "abc"), True, "Next", None),
+                    ("Set", ("aB3dE6g8", new, new), True, "Next", ("enable", dict(sid="aB3dE6g8", password=new))),
+                    ("Change", ("old", new, new), True, "Change", ("change", dict(password="old", new_password=new))),
+                    ("Create", ("old",), True, "Next", ("recovery-code", dict(password="old"))),
+                    ("Remove", ("old",), True, "Remove", ("disable", dict(password="old")))):
+                press(name, page)
+                yield 300
+                box = dialog()
+                shoot("5-password-" + name)
+                for field, text in zip([w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)], texts):
+                    field.set_text(text)
+                next(w for w in walk(box) if isinstance(w, Gtk.CheckButton)).set_active(ticked)
+                press(action, box)
+                yield 400
+                if sent and action == "Next":
+                    box = dialog()
+                    shoot("5-code")
+                    code = next(w.get_label() for w in walk(box) if isinstance(w, Gtk.Label) and w.get_selectable()
+                                and w.get_label().count("-") == 4)
+                    sent[1]["recovery_code"] = code
+                    next(w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)).set_text(code[-5:].lower())
+                    press("I saved it", box)
+                    yield 400
+                press("OK", dialog())
+                yield 200
+                if sent:
+                    sent[1]["has_copy"] = True
+                assert asked[2:] == ([sent] if sent else []), (name, asked)
+                del asked[2:]
             assert not any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
             kept = []
             gui.google.available = lambda: True  # this part is turned off in the released version

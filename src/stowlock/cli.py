@@ -331,11 +331,14 @@ def cmd_service(args):
 def describe(info):
     if not info["supported"]:
         return ["This drive does not offer password security that StowLock can use."]
-    lines = ["Password security: " + ("on" if info["locking_enabled"] else "off"),
+    if info.get("turned_off"):
+        return ["Password security: off", "The drive no longer asks for a password. Your files stay."]
+    # Once set up, an open drive reports the same whether or not it will ask again.
+    lines = ["Password security: " + ("off" if not info["locking_enabled"] else "on" if info["locked"]
+                                      else "on, unless you have removed the password"),
              "Right now: " + ("locked" if info["locked"] else "unlocked")]
     if not info["tested"]:
-        lines.append("This model has not been tried with StowLock yet, so changing its "
-                     "password settings is turned off.")
+        lines.append("StowLock's password features have not been tested on a real drive of this model yet.")
     if info.get("replug_hint"):
         lines.append("If the files do not appear, run 'stowlock drives' in a few seconds.")
     return lines
@@ -353,8 +356,7 @@ def security_device(name):
 def cmd_google(args, device):
     """Save, use or delete the locked recovery copy in the user's Google account."""
     if not google.available():
-        raise SecurityError("Google recovery is turned off until recovery codes have been tested on "
-                            "real drives. Keep your recovery code on paper")
+        raise SecurityError("Google recovery is not part of this version. Keep your recovery code on paper")
     serial = drives.serial_of(device)
     if args.action == "google-save":
         code = recovery.parse(read_password("Recovery code: "))
@@ -381,12 +383,16 @@ def cmd_security(args):
     device, extra = security_device(args.device), {}
     if args.action in GOOGLE:
         return cmd_google(args, device)
-    if args.action in security.CHANGES_SETTINGS and args.untested_hardware:
-        show(f"This changes the security settings of {device} on a model that has not been tested.\n"
-             "In the worst case the drive becomes unusable and everything on it is lost.")
-        if ask("Type I HAVE A COPY to go on") != "I HAVE A COPY":
-            raise SecurityError("stopped; nothing was changed")
-        extra["accept_untested"] = True
+    if args.action in security.CHANGES_SETTINGS:
+        if args.other_brand:
+            extra["other_brand"] = True
+        else:
+            security.refuse_other_brands(security.check_device(device))
+        if args.action != "erase":
+            show(security.UNTESTED)
+            if ask("Type I HAVE A COPY to go on") != "I HAVE A COPY":
+                raise SecurityError("stopped; nothing was changed")
+            extra["has_copy"] = True
     if args.action in ("unlock", "lock"):
         extra["password"] = read_password()
     elif args.action == "enable":
@@ -419,7 +425,10 @@ def cmd_security(args):
         print(json.dumps(info, indent=2))
     else:
         print("\n".join(describe(info)))
-        if args.action == "recover":
+        if args.action == "enable":
+            print("The drive asks for the password the next time it is connected. Unlock it with StowLock;\n"
+                  "Seagate's own software may not accept a password set here.")
+        elif args.action == "recover":
             print("Your new password is set. The recovery code still works; keep it.")
         elif args.action == "erase":
             print("The drive is empty. Unplug it, plug it in again and format it with the Disks app.")
@@ -516,7 +525,7 @@ def parser():
     s.add_argument("action", choices=(*security.ACTIONS, *GOOGLE))
     s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--untested-hardware", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--other-brand", action="store_true", help=argparse.SUPPRESS)
     add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
     s = add("service", cmd_service, "background service")
     s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")

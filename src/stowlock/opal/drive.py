@@ -8,6 +8,7 @@ import time
 from . import protocol as p
 from . import recovery
 from .protocol import Named, ProtocolError, Uid
+from .transport import TransportError
 
 MAX_PASSWORD = 32
 
@@ -104,6 +105,16 @@ class Session:
         if self.invoke(p.THIS_SP, p.AUTHENTICATE, [Uid(authority), Named(0, secret)]) != [1]:
             raise WrongPassword()
 
+    def authenticate_any(self, authority, secrets):
+        """The first secret that is accepted, or None. Each wrong one uses up a try."""
+        for secret in dict.fromkeys(secrets):
+            try:
+                self.authenticate(authority, secret)
+                return secret
+            except WrongPassword:
+                pass
+        return None
+
     def get(self, target, first, last):
         rows = self.invoke(target, p.GET, [[Named(3, first), Named(4, last)]])
         try:
@@ -144,10 +155,10 @@ class OpalDrive:
         self.info["supported"] = self.info["opal2"] and self.info["locking_supported"]
         return self.info
 
-    def _session(self, sp):
+    def _session(self, sp, timeout=15):
         if not self.info["supported"]:
             raise SecurityError("this drive does not offer password security that StowLock can use")
-        return Session(self.transport, self.info["com_id"], sp)
+        return Session(self.transport, self.info["com_id"], sp, timeout)
 
     def _need_enabled(self):
         if not self.info["locking_enabled"]:
@@ -170,57 +181,79 @@ class OpalDrive:
     def lock(self, password):
         return self._set_lock(password, True)
 
+    def _msid(self):
+        """The public factory password, which every drive tells to anyone who asks."""
+        with self._session(p.ADMIN_SP) as session:
+            msid = session.get(p.PIN_MSID, PIN_COLUMN, PIN_COLUMN).get(PIN_COLUMN)
+        if not isinstance(msid, bytes) or not msid:
+            raise SecurityError("the drive did not give its factory password")
+        return msid
+
     def enable(self, password, sid=""):
         """Set a first password. Data on the drive is kept.
 
         Some drives leave the factory with the public MSID as owner password, others
-        with a secret one on the label. Each try counts, so only one is ever sent.
+        with a secret one on the label. An interrupted try can be repeated with the
+        same password, so that one is accepted as well.
         """
         secret = password_bytes(password)
-        if self.info["locking_enabled"]:
+        if self.info["locked"]:
             raise SecurityError("password security is already turned on for this drive")
-        if sid:
-            factory = sid_bytes(sid)
+        known = [secret]
+        if self.info["locking_enabled"]:
+            known.append(self._msid())  # left behind by disable()
         else:
-            with self._session(p.ADMIN_SP) as session:
-                factory = session.get(p.PIN_MSID, PIN_COLUMN, PIN_COLUMN).get(PIN_COLUMN)
-        if not isinstance(factory, bytes) or not factory:
-            raise SecurityError("the drive did not give its factory password")
-        with self._session(p.ADMIN_SP) as session:
-            try:
-                session.authenticate(p.SID, factory)
-            except WrongPassword:
-                raise SecurityError(
-                    "the drive did not accept this secure code (SID). Check capital and small letters, "
-                    "unplug the drive and try again. If another tool has set a password before, the "
-                    "drive expects that one" if sid else
-                    "this drive needs the secure code (SID) from its label, or already has an owner "
-                    "password set by another tool") from None
-            session.set(p.PIN_SID, {PIN_COLUMN: secret})
-        try:
-            with self._session(p.ADMIN_SP) as session:
-                session.authenticate(p.SID, secret)
-                session.invoke(p.LOCKING_SP, p.ACTIVATE)
-        except Exception:
-            self.refresh()
-            if not self.info["locking_enabled"]:
-                with self._session(p.ADMIN_SP) as session:
-                    session.authenticate(p.SID, secret)
-                    session.set(p.PIN_SID, {PIN_COLUMN: factory})
-            raise
-        self.refresh()
+            self._activate(secret, sid_bytes(sid) if sid else self._msid(), bool(sid))
         with self._session(p.LOCKING_SP) as session:
-            session.authenticate(p.ADMIN1, secret)
+            found = session.authenticate_any(p.ADMIN1, known)
+            if found is None:
+                raise SecurityError("password security is already turned on for this drive")
+            if found != secret:
+                session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
             session.set(p.GLOBAL_RANGE, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,
                                          WRITE_LOCKED: 0, LOCK_ON_RESET: [0]})
         return self.refresh()
 
+    def _activate(self, secret, factory, from_label):
+        """Take ownership and switch on the locking part, which copies the owner password."""
+        with self._session(p.ADMIN_SP) as session:
+            found = session.authenticate_any(p.SID, [factory, secret])
+            if found is None:
+                raise SecurityError(
+                    "the drive did not accept this secure code (SID). Check capital and small letters, "
+                    "unplug the drive and try again. If another tool has set a password before, the "
+                    "drive expects that one" if from_label else
+                    "this drive needs the secure code (SID) from its label, or already has an owner "
+                    "password set by another tool")
+            if found != secret:
+                session.set(p.PIN_SID, {PIN_COLUMN: secret})
+        try:
+            with self._session(p.ADMIN_SP, 60) as session:
+                session.authenticate(p.SID, secret)
+                session.invoke(p.LOCKING_SP, p.ACTIVATE)
+        except Exception as error:
+            try:
+                if not self.refresh()["locking_enabled"] and found == factory:
+                    with self._session(p.ADMIN_SP) as session:
+                        session.authenticate(p.SID, secret)
+                        session.set(p.PIN_SID, {PIN_COLUMN: factory})
+            except (SecurityError, ProtocolError, TransportError):
+                raise SecurityError("the password was not set and your files are unchanged. Unplug the drive, "
+                                    "plug it in and try again with the same password") from error
+            raise
+        self.refresh()
+
     def change_password(self, old, new):
         self._need_enabled()
         before, after = password_bytes(old), password_bytes(new)
+        lost = ("the connection was lost while the password was being changed. Unplug the drive, plug it "
+                "in and try the new password. If it is not accepted, the old one still works")
         with self._session(p.LOCKING_SP) as session:
             session.authenticate(p.ADMIN1, before)
-            session.set(p.PIN_ADMIN1, {PIN_COLUMN: after})
+            try:
+                session.set(p.PIN_ADMIN1, {PIN_COLUMN: after})
+            except (ProtocolError, TransportError) as error:
+                raise SecurityError(lost) from error
         try:
             with self._session(p.ADMIN_SP) as session:
                 session.authenticate(p.SID, before)
@@ -228,9 +261,12 @@ class OpalDrive:
         except WrongPassword:
             pass  # after recover() the owner password differs; it cannot open the files
         except Exception as error:
-            with self._session(p.LOCKING_SP) as session:
-                session.authenticate(p.ADMIN1, after)
-                session.set(p.PIN_ADMIN1, {PIN_COLUMN: before})
+            try:
+                with self._session(p.LOCKING_SP) as session:
+                    session.authenticate(p.ADMIN1, after)
+                    session.set(p.PIN_ADMIN1, {PIN_COLUMN: before})
+            except (SecurityError, ProtocolError, TransportError):
+                raise SecurityError(lost) from error
             raise SecurityError("the password was not changed; the old one still works") from error
         return self.refresh()
 
@@ -243,14 +279,16 @@ class OpalDrive:
         secret = _code_bytes(code)
         with self._session(p.LOCKING_SP) as session:
             session.authenticate(p.ADMIN1, password_bytes(password))
-            session.set(p.PIN_ADMIN2, {PIN_COLUMN: secret})
-            session.set(p.ADMIN2, {AUTHORITY_ENABLED: 1})
         try:
+            with self._session(p.LOCKING_SP) as session:
+                session.authenticate(p.ADMIN1, password_bytes(password))
+                session.set(p.PIN_ADMIN2, {PIN_COLUMN: secret})
+                session.set(p.ADMIN2, {AUTHORITY_ENABLED: 1})
             with self._session(p.LOCKING_SP) as session:
                 session.authenticate(p.ADMIN2, secret)
         except Exception as error:
-            raise SecurityError("the drive did not accept the recovery code, so do not rely on it. "
-                                "Your password still works") from error
+            raise SecurityError("the drive did not accept the recovery code, so do not rely on it "
+                                "or on an older one. Your password still works. Create a new code") from error
         return self.refresh()
 
     def recover(self, code, new):
@@ -269,9 +307,9 @@ class OpalDrive:
                 session.set(p.MBR_CONTROL, {MBR_DONE: 1})
             try:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: after})
-            except (SecurityError, p.ProtocolError) as error:
+            except (SecurityError, ProtocolError, TransportError) as error:
                 raise SecurityError("the drive is unlocked, but the new password was not set. Copy "
-                                    "your files now, and keep the recovery code") from error
+                                    "your files now, keep the recovery code and use it to try again") from error
         return self.refresh()
 
     def erase(self, psid):
@@ -289,13 +327,21 @@ class OpalDrive:
         return self.refresh()
 
     def disable(self, password):
-        """Stop asking for a password. Data and the owner password stay."""
+        """Stop asking for a password. Data and the owner password stay.
+
+        The locking part stays switched on, because switching it off can erase the drive.
+        Its password goes back to the public one, so that enable() can set a new one.
+        """
         self._need_enabled()
         if self.info["mbr_enabled"]:
             raise SecurityError("this drive has an unlock tool installed by other software. "
                                 "Turn security off with that software")
+        secret, msid = password_bytes(password), self._msid()
         with self._session(p.LOCKING_SP) as session:
-            session.authenticate(p.ADMIN1, password_bytes(password))
+            session.authenticate(p.ADMIN1, secret)
             session.set(p.GLOBAL_RANGE, {READ_LOCKED: 0, WRITE_LOCKED: 0,
                                          READ_ENABLED: 0, WRITE_ENABLED: 0, LOCK_ON_RESET: []})
-        return self.refresh()
+            session.set(p.ADMIN2, {AUTHORITY_ENABLED: 0})
+            session.set(p.PIN_ADMIN1, {PIN_COLUMN: msid})
+        self.refresh()["turned_off"] = True  # the drive itself keeps reporting "enabled"
+        return self.info

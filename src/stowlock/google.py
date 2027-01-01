@@ -48,9 +48,8 @@ class GoogleError(Exception):
 
 
 def available():
-    """Off until there is a Google client and recovery codes are proven on a real drive."""
-    from . import security
-    return bool(CLIENT_ID and security.TESTED_MODELS)
+    """Only in a release that was packaged with a Google client."""
+    return bool(CLIENT_ID)
 
 
 # ---------- encryption ----------

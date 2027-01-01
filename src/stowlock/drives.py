@@ -149,10 +149,14 @@ def mount(volume):
     _udisks("mount", "-b", volume.path)
 
 
-def eject(drive):
-    """Unmount every volume, then power the drive off so it is safe to unplug."""
+def unmount(drive):
     for volume in drive.volumes:
         if volume.mount:
             _udisks("unmount", "-b", volume.path)
+
+
+def eject(drive):
+    """Unmount every volume, then power the drive off so it is safe to unplug."""
+    unmount(drive)
     if drive.usb:
         _udisks("power-off", "-b", drive.path)

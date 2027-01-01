@@ -14,17 +14,17 @@
 
 <img src="docs/images/home.png" width="32%" alt="Home screen with drives, activities and jobs">
 <img src="docs/images/restore.png" width="32%" alt="Restoring a file from an earlier version">
-<img src="docs/images/security.png" width="32%" alt="Unlocking a drive or using a recovery code">
+<img src="docs/images/security.png" width="32%" alt="Setting, changing or recovering a drive password">
 
 </div>
 
 StowLock looks after the files on your external drive. It makes scheduled backups with
-older versions, keeps folders in sync, and unlocks self-encrypting drives. Everything is
+older versions, keeps folders in sync, and protects self-encrypting drives with a password. Everything is
 available in a desktop window and in the terminal, with no account and no cloud.
 
 > [!IMPORTANT]
 > StowLock is in early development. Drive password features have been tested only on a
-> simulated drive, not on real hardware. Keep a second copy of anything important.
+> simulated drive, not on real hardware. Copy your files somewhere else before you set a password.
 
 ## Features
 
@@ -38,7 +38,7 @@ available in a desktop window and in the terminal, with no account and no cloud.
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive health** | Warns when a drive is failing, full or read-only |
-| **Drive security** | Status, unlock and password recovery for self-encrypting USB drives. See [supported drives](#supported-drives) |
+| **Password protection** | Set, change or remove the password of a self-encrypting drive, with a recovery code in case you forget it. See [supported drives](#supported-drives) |
 
 ## Compatibility
 
@@ -62,7 +62,7 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.5.1_all.deb
+sudo apt install ./dist/stowlock_0.6.0_all.deb
 ```
 
 StowLock then appears in your app list. Press the Super key and type its name.
@@ -123,69 +123,54 @@ Add `--help` to any command for its options.
 
 ## Drive security
 
-For USB drives that encrypt themselves using the TCG Opal 2 standard. To find out whether
-yours does, run this check, which only reads from the drive:
+StowLock uses the encryption built into the drive, so the whole drive is protected and your files
+stay where they are. Open **Security** in the window, or use the terminal:
 
 ```bash
-stowlock security status
+stowlock security enable
 ```
 
-| Command | What it does | Available |
-|---|---|:---:|
-| `security status` | Show whether a password is set | ✓ |
-| `security unlock`, `lock` | Unlock or lock the drive | ✓ |
-| `security recover` | Set a new password using your recovery code | ✓ |
-| `security recovery-code` | Create a recovery code | Pending |
-| `security enable`, `change`, `disable` | Set, change or remove the password | Pending |
-| `security google-save`, `google-recover`, `google-delete` | Keep a recovery code in your own Google account, locked with the PSID | Pending |
-| `security erase` | Factory reset using the PSID on the drive's label | Pending |
+You choose a password and get a recovery code. From then on, the drive asks for the password each
+time it is connected. Seagate and LaCie drives also need the secure code (SID) from their label.
 
-Commands marked *Pending* are built but turned off until they have been tested on real drives.
+| Command | What it does |
+|---|---|
+| `security status` | Show whether a password is set |
+| `security enable`, `change`, `disable` | Set, change or remove the password. Your files stay |
+| `security unlock`, `lock` | Unlock or lock the drive |
+| `security recovery-code` | Create a new recovery code |
+| `security recover` | Set a new password using your recovery code |
+| `security erase` | Factory reset using the PSID on the drive's label. Erases everything |
 
 > [!NOTE]
 > StowLock may not be able to unlock a drive whose password was set with Seagate Toolkit,
-> because Toolkit may store the password in a different form. This has not been tested yet.
+> and Toolkit may not be able to unlock one whose password was set with StowLock. This has not been
+> tested yet. If you also use the drive on Windows or a Mac, keep that in mind.
 
 ### Supported drives
 
 **Backup, sync and import** work on any USB drive that Ubuntu can write to.
 
-**Password protection** needs a drive with built-in encryption that follows the TCG Opal 2 standard.
-None of these drives has been tested with StowLock yet, so the table shows what to expect.
+**Password protection** works with the encryption built into these hard drives, which follows the
+TCG Opal 2 standard:
 
-| Drive | Type | Password protection |
-|---|---|---|
-| Seagate Backup Plus Ultra Touch | Hard drive | Expected, [Opal confirmed by Seagate](https://github.com/Seagate/openSeaChest/issues/32) |
-| Seagate One Touch with Password | Hard drive | Expected |
-| Seagate One Touch with Hub | Hard drive | Expected |
-| LaCie Mobile Drive Secure | Hard drive | Expected |
-| LaCie Rugged Secure | Hard drive | Expected |
-| LaCie Rugged USB-C | Hard drive | Expected if the label shows a SID and PSID |
-| LaCie Mobile SSD Secure | SSD | Expected |
-| LaCie Rugged SSD | SSD | Expected |
-| Toshiba MQ01ABU-W series | Internal hard drive | Possible with a USB adapter that supports Opal, [Opal 2 tested by WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba) |
-| LaCie Rugged RAID Shuttle | Two hard drives | Not known |
-| Seagate Ultra Touch | Hard drive | Not known |
-| WD My Passport, WD My Book | Hard drive | No, uses WD's own system |
-| Toshiba Canvio | Hard drive | No, uses Toshiba's own software |
-| Buffalo MiniStation | Hard drive | No, uses Buffalo's own system |
-| Transcend StoreJet | Hard drive | No, uses Transcend's own software |
-| Samsung portable SSDs | SSD | No, uses Samsung's own system |
-| HGST Travelstar Opal models | Internal hard drive | No, uses the older Opal 1 standard |
+| Hard drive | Notes |
+|---|---|
+| Seagate One Touch with Password | |
+| Seagate One Touch with Hub | |
+| Seagate Backup Plus Ultra Touch | [Opal confirmed by Seagate](https://github.com/Seagate/openSeaChest/issues/32) |
+| LaCie Mobile Drive Secure | |
+| LaCie Rugged Secure | |
+| LaCie Rugged USB-C | Only if the label shows a SID and PSID |
+| Toshiba MQ01ABU-W series (internal) | Needs a USB adapter that passes on Opal commands, such as the [Sabrent EC-SS31](https://github.com/Drive-Trust-Alliance/sedutil/issues/128) |
 
-The Seagate and LaCie drives marked *Expected* are listed by Seagate as supporting
-[Seagate Secure](https://www.seagate.com/manuals/lacie/software/toolkit/secure) with AES-256 hardware encryption.
+The list is based on information from [Seagate](https://www.seagate.com/manuals/lacie/software/toolkit/secure)
+and [WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba). StowLock has not
+been tested on a real drive of these models yet. To check yours, run `stowlock security status`, which
+only reads from the drive.
 
-**Before you buy or set a password:**
-
-- Check the full name. A One Touch without "with Password" may have no encryption.
-- Run `stowlock security status`. It only reads from the drive and shows whether it is supported.
-- Most USB adapters for internal drives do not pass on Opal commands. The Sabrent EC-SS31 has been
-  [reported to work on Linux](https://github.com/Drive-Trust-Alliance/sedutil/issues/128).
-
-> [!WARNING]
-> Opal tools have been [reported to ruin some external drives](https://wiki.archlinux.org/title/Self-encrypting_drives),
-> such as WD My Book. Never force password commands on a drive that is not marked *Expected*.
+On any other drive, StowLock refuses to set, change or remove a password, because Opal tools have been
+[reported to ruin some of them](https://wiki.archlinux.org/title/Self-encrypting_drives).
 
 Have you tried StowLock's password features? Please [share your result](https://github.com/agnibha11/StowLock/issues),
 without any password, recovery code, SID or PSID.
@@ -201,7 +186,7 @@ without any password, recovery code, SID or PSID.
 ### Privacy
 
 - StowLock has no tracking and no server, and sends nothing over the internet. The only exception is
-  the optional Google recovery, once it is turned on. See the [privacy policy](docs/privacy.md).
+  the optional Google recovery, which is not part of this version yet. See the [privacy policy](docs/privacy.md).
 - Drive passwords and recovery codes are never stored or logged.
 - Internal and system disks are always refused by the security commands.
 

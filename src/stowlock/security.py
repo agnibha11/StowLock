@@ -21,8 +21,15 @@ ACTIONS = ("status", "unlock", "lock", "recover", "recovery-code", "enable", "ch
 CHANGES_SETTINGS = ("enable", "change", "disable", "recovery-code", "erase")
 PROTECTS = ("unlock", "recover", "recovery-code", "enable", "change")
 UNPROTECTS = ("disable", "erase")
+NEEDS_UNMOUNT = ("lock", "disable", "enable", "erase")
+# Opal tools have ruined external drives of some other brands, so only drives that their
+# maker lists as self-encrypting may have their settings changed.
+SUPPORTED = re.compile(r"(seagate|lacie)\b|.*\bMQ01ABU\d{3}B?W\b", re.I)
 # Models on which changing settings has been tried on real hardware.
 TESTED_MODELS = ()
+UNTESTED = ("StowLock's password features have been tested on a simulated drive, but not yet on a real one of "
+            "this model. In the worst case the drive becomes unusable and its files are lost, so go on only "
+            "if you have a copy of them somewhere else.")
 BLKRRPART = 0x125F
 
 
@@ -43,6 +50,18 @@ def check_device(path):
     return device
 
 
+def supported(name):
+    """Whether settings may be changed on a drive, going by its maker and model."""
+    return bool(SUPPORTED.match(name.strip()))
+
+
+def refuse_other_brands(device):
+    name = f"{(device.get('vendor') or '').strip()} {(device.get('model') or '').strip()}".strip()
+    if not supported(name):
+        raise SecurityError(f"StowLock does not change passwords on {name or 'this drive'}, because that can "
+                            "damage drives it was not made for. See the list of supported drives in the README")
+
+
 def perform(request, open_transport=SgTransport, check=check_device):
     """Carry out one request. Needs root."""
     action = request.get("action")
@@ -53,10 +72,12 @@ def perform(request, open_transport=SgTransport, check=check_device):
     if action == "health":
         return health.read(path)
     model = (device.get("model") or "").strip()
-    if action in CHANGES_SETTINGS and model not in TESTED_MODELS and not request.get("accept_untested"):
-        raise SecurityError(f"changing password settings has not been tested on {model or 'this drive'} "
-                            "yet, so it is turned off. Unlocking is available")
-    if action in ("lock", "disable", "enable", "erase") and any(
+    if action in CHANGES_SETTINGS:
+        if not request.get("other_brand"):
+            refuse_other_brands(device)
+        if action != "erase" and model not in TESTED_MODELS and not request.get("has_copy"):
+            raise SecurityError("confirm first that you have a copy of your files")
+    if action in NEEDS_UNMOUNT and any(
             drives._mounts(part) for part in drives._walk(device)):
         raise SecurityError("unmount the drive first")
     if action == "erase" and request.get("confirm") != "ERASE":
@@ -130,7 +151,23 @@ def remember(action, device):
 
 
 def request(action, device, **extra):
-    """Run a security action, asking for administrator rights when needed."""
+    """Run a security action, unmounting the drive meanwhile when that is needed."""
+    found = [d for d in drives.external() if d.path == device] if action in NEEDS_UNMOUNT else []
+    mounted = [v for d in found for v in d.volumes if v.mount]
+    try:
+        for drive in found:
+            drives.unmount(drive)
+        return _request(action, device, **extra)
+    finally:
+        for volume in mounted if action in ("enable", "disable") else ():
+            try:
+                drives.mount(volume)
+            except (drives.DriveError, OSError, subprocess.SubprocessError):
+                pass  # it can be mounted from the Files app
+
+
+def _request(action, device, **extra):
+    """Ask the helper, which needs administrator rights."""
     message = {"action": action, "device": device, **extra}
     if os.geteuid() == 0:
         return perform(message)
