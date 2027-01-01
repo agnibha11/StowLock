@@ -16,8 +16,9 @@ from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
 
 HELPER = "/usr/libexec/stowlock/security-helper"
-ACTIONS = ("status", "unlock", "lock", "enable", "change", "disable")
-CHANGES_SETTINGS = ("enable", "change", "disable")
+# recover stays available: it needs a code that can only exist once settings were changed.
+ACTIONS = ("status", "unlock", "lock", "recover", "recovery-code", "enable", "change", "disable", "erase")
+CHANGES_SETTINGS = ("enable", "change", "disable", "recovery-code", "erase")
 # Models on which changing settings has been tried on real hardware.
 TESTED_MODELS = ()
 BLKRRPART = 0x125F
@@ -51,10 +52,13 @@ def perform(request, open_transport=SgTransport, check=check_device):
     if action in CHANGES_SETTINGS and model not in TESTED_MODELS and not request.get("accept_untested"):
         raise SecurityError(f"changing password settings has not been tested on {model or 'this drive'} "
                             "yet, so it is turned off. Unlocking is available")
-    if action in ("lock", "disable", "enable") and any(
+    if action in ("lock", "disable", "enable", "erase") and any(
             drives._mounts(part) for part in drives._walk(device)):
         raise SecurityError("unmount the drive first")
+    if action == "erase" and request.get("confirm") != "ERASE":
+        raise SecurityError("erasing was not confirmed")
     password = request.get("password") or ""
+    code = request.get("recovery_code") or ""
     user = request.get("user") or "Admin1"
     if user not in USERS:
         raise SecurityError("unknown drive user")
@@ -67,13 +71,25 @@ def perform(request, open_transport=SgTransport, check=check_device):
             drive.lock(password, user)
         elif action == "enable":
             drive.enable(password)
+            if code:
+                try:
+                    drive.add_recovery(password, code)
+                except (SecurityError, ProtocolError, TransportError) as error:
+                    raise SecurityError("the password is on, but there is no working recovery code: "
+                                        f"{error}") from error
+        elif action == "recovery-code":
+            drive.add_recovery(password, code)
+        elif action == "recover":
+            drive.recover(code, request.get("new_password") or "")
+        elif action == "erase":
+            drive.erase(request.get("psid") or "")
         elif action == "change":
             drive.change_password(password, request.get("new_password") or "")
         elif action == "disable":
             drive.disable(password)
         info = {**drive.info, "model": model, "tested": model in TESTED_MODELS,
                 "wrapping": getattr(transport, "mode", None)}
-        if action == "unlock" and hasattr(transport, "fd"):
+        if action in ("unlock", "recover", "erase") and hasattr(transport, "fd"):
             try:
                 fcntl.ioctl(transport.fd, BLKRRPART)  # show the partitions now readable
             except OSError:

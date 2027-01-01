@@ -1,87 +1,187 @@
+<div align="center">
+
+<img src="data/stowlock.svg" width="96" alt="">
+
 # StowLock
 
-Backup, sync and password security for external drives on Ubuntu, from a window
-or the terminal. An independent, open-source alternative for people who miss
-Seagate Toolkit on Linux. Not affiliated with Seagate.
+**Backup, sync and password security for external drives on Ubuntu.**
 
-> **Early version.** Keep another copy of anything important.
-> Unlocking password-protected drives has only been tested on a simulated drive.
+[![Tests](https://github.com/agnibha11/StowLock/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/agnibha11/StowLock/actions/workflows/test.yml)
+[![Ubuntu 20.04 to 26.10](https://img.shields.io/badge/Ubuntu-20.04_to_26.10-E95420?logo=ubuntu&logoColor=white)](#compatibility)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2f7f86)](LICENSE)
+
+[Features](#features) · [Install](#installation) · [Get started](#getting-started) · [Commands](#command-reference) · [Drive security](#drive-security) · [FAQ](#faq)
+
+<img src="docs/images/home.png" width="32%" alt="Home screen with drives, activities and jobs">
+<img src="docs/images/restore.png" width="32%" alt="Restoring a file from an earlier version">
+<img src="docs/images/security.png" width="32%" alt="Unlocking a drive or using a recovery code">
+
+</div>
+
+StowLock looks after the files on your external drive. It makes scheduled backups with
+older versions, keeps folders in sync, and unlocks self-encrypting drives. Everything is
+available in a desktop window and in the terminal, with no account and no cloud.
+
+> [!IMPORTANT]
+> StowLock is in early development. Drive password features have been tested only on a
+> simulated drive, not on real hardware. Keep a second copy of anything important.
 
 ## Features
 
 | | |
 |---|---|
-| **Backup** | Hourly to monthly, with older versions of changed and deleted files |
-| **Restore** | Any version, whole or file by file, also on another computer |
-| **Mirror** | One folder kept the same on the computer and the drive |
-| **Sync** | The same for folders you choose; deleted files go to an archive |
-| **Import** | From cards and USB sticks, skipping what was imported before |
-| **Security** | Check and unlock TCG Opal 2 self-encrypting USB drives |
-| **Setup** | A guided first start and a local profile, with no account or cloud |
+| **Backup** | Hourly, daily, weekly or monthly, keeping older versions of changed and deleted files |
+| **Restore** | Any version, in full or file by file, to the original place or a new folder |
+| **Mirror** | One folder kept identical on your computer and your drive |
+| **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
+| **Import** | Copies from memory cards and USB sticks, skipping files imported before |
+| **Drive security** | Status, unlock and password recovery for TCG Opal 2 self-encrypting USB drives |
+| **Guided setup** | Ready in a few steps, with a profile that stays on your computer |
 
-Setting, changing and removing a drive password is written but turned off until
-it has been tried on real drives. RAID setup and LED colours are not supported.
+## Compatibility
 
-## Ubuntu versions
+| Ubuntu | Terminal | Desktop window |
+|---|:---:|:---:|
+| 26.10 | ✓ | ✓ |
+| 26.04 LTS | ✓ | ✓ |
+| 24.04 LTS | ✓ | ✓ |
+| 22.04 LTS | ✓ | ✓ |
+| 20.04 LTS | ✓ | – |
 
-| Ubuntu | Terminal | Window |
-|---|---|---|
-| 22.04, 24.04, 26.04, 26.10 | yes | yes |
-| 20.04 | yes | no, it has no GTK 4 |
+The window needs GTK 4, which Ubuntu 20.04 does not include. Every change is tested
+automatically on all five releases.
 
-Any drive format Ubuntu can write works, including exFAT, NTFS, FAT and ext4.
+Backup and sync work with drives of any brand, in any format Ubuntu can write to,
+including exFAT, NTFS, FAT32 and ext4.
 
-## Install
+## Installation
 
 ```bash
+git clone https://github.com/agnibha11/StowLock.git
+cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.1.0_all.deb
+sudo apt install ./dist/stowlock_0.2.0_all.deb
 ```
 
-Then open **StowLock** from the app menu, or:
+To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
+
+## Getting started
+
+Connect your drive, open **StowLock** from the app menu and follow the setup.
+
+To do the same in a terminal:
 
 ```bash
 stowlock setup
 ```
 
-## Terminal examples
+To set up a daily backup yourself:
 
 ```bash
 stowlock drives
 stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every daily --at 18:00
-stowlock mirror --drive MYDRIVE
-stowlock run                      # run every job now
-stowlock restore                  # list backups and versions
-stowlock restore "My files" --to ~/Restored
-stowlock security unlock
-stowlock service on               # schedules and live sync in the background
+stowlock service on
 ```
 
-`stowlock COMMAND --help` explains each one.
-
-## Good to know
-
-- Backups are ordinary files under `StowLock/` on the drive, readable without StowLock.
-- Backups keep the newest 30 versions unless you choose otherwise. `--keep 0` keeps all.
-- Files are not encrypted by StowLock. Only a self-encrypting drive's own password protects them.
-- A name that exFAT or NTFS cannot store, such as `what?.txt`, is stored as `what%3F.txt`
-  and restored under its real name. Sync reports such files instead of renaming them.
-- Two names that differ only in upper and lower case cannot both be stored on exFAT,
-  NTFS or FAT. StowLock reports the second one.
-- Empty folders are not backed up or synced.
-- A forgotten drive password cannot be recovered.
-
-## Development
+To get files back:
 
 ```bash
-python3 -m pytest
-PYTHONPATH=src python3 -m stowlock gui
+stowlock restore
+stowlock restore "My files" --to ~/Restored
 ```
 
-How it works and why is in [docs/design.md](docs/design.md).
+## Command reference
 
-## Licence
+| Command | What it does |
+|---|---|
+| `stowlock setup` | First-time setup, step by step |
+| `stowlock drives` | List external drives |
+| `stowlock backup` | Create a backup job |
+| `stowlock restore` | List backups and restore files |
+| `stowlock mirror` | Create a Mirror folder |
+| `stowlock sync` | Keep a folder in sync |
+| `stowlock import` | Import from a card or USB stick |
+| `stowlock jobs` | List your jobs |
+| `stowlock run` | Run one job or all of them now |
+| `stowlock security` | Drive password security |
+| `stowlock service` | Turn background jobs on or off |
+| `stowlock history` | Show what has run |
+| `stowlock eject` | Make a drive safe to unplug |
+| `stowlock gui` | Open the window |
 
-MIT. The drive security code is derived from Seagate's
-[TCGstorageAPI](https://github.com/Seagate/TCGstorageAPI) under the Apache License 2.0;
-see [NOTICE](NOTICE).
+Add `--help` to any command for its options.
+
+## Drive security
+
+For USB drives that encrypt themselves using the TCG Opal 2 standard. To find out whether
+yours does, run this check, which only reads from the drive:
+
+```bash
+stowlock security status
+```
+
+| Command | What it does | Available |
+|---|---|:---:|
+| `security status` | Show whether a password is set | ✓ |
+| `security unlock`, `lock` | Unlock or lock the drive | ✓ |
+| `security recover` | Set a new password using your recovery code | ✓ |
+| `security recovery-code` | Create a recovery code | Pending |
+| `security enable`, `change`, `disable` | Set, change or remove the password | Pending |
+| `security erase` | Factory reset using the PSID on the drive's label | Pending |
+
+Commands marked *Pending* are built but turned off until they have been tested on real drives.
+
+### If you forget your password
+
+- **With a recovery code:** `stowlock security recover` unlocks the drive and lets you choose
+  a new password. Your files stay. The code is created while you still know the password, and
+  shown once. Keep it somewhere safe, away from the drive.
+- **Without a recovery code:** nobody can recover the files, including StowLock. Many drives
+  have a PSID on the label that can reset them for reuse, which erases everything.
+
+### Privacy
+
+- StowLock sends nothing over the internet and has no tracking.
+- Drive passwords and recovery codes are never stored or logged.
+- Internal and system disks are always refused by the security commands.
+
+## FAQ
+
+**Can I read my backups without StowLock?**
+Yes. They are ordinary files in the `StowLock` folder on your drive.
+
+**Are my backups encrypted?**
+Not by StowLock. They are protected only if the drive encrypts itself and has a password.
+
+**How many versions are kept?**
+The newest 30. Change this with `--keep`, or use `--keep 0` to keep them all.
+
+**What happens if a file changes in both places?**
+Sync keeps both copies.
+
+**What is not supported?**
+RAID setup and LED colours. Empty folders are not copied. On exFAT, NTFS and FAT32, two names
+that differ only in upper and lower case cannot both be stored, so StowLock reports the second.
+
+## Contributing
+
+Bug reports and pull requests are welcome in
+[Issues](https://github.com/agnibha11/StowLock/issues). Reports from people with
+self-encrypting drives are especially useful: include the drive model and the output of
+`stowlock security status`. Never post a password, recovery code or PSID.
+
+To run StowLock and its tests from source:
+
+```bash
+PYTHONPATH=src python3 -m stowlock gui
+python3 -m pytest
+```
+
+## License
+
+StowLock is released under the [MIT License](LICENSE). Its drive security code is derived
+from Seagate's [TCGstorageAPI](https://github.com/Seagate/TCGstorageAPI), under the Apache
+License 2.0. See [NOTICE](NOTICE).
+
+StowLock is an independent project and is not affiliated with or endorsed by Seagate.
+Seagate and Toolkit are trademarks of their respective owners.

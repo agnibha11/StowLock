@@ -16,6 +16,7 @@ if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--in
 
 from stowlock import config, daemon, drives, jobs, security  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
+from stowlock.opal import recovery  # noqa: E402
 from gi.repository import GLib, Gtk  # noqa: E402
 
 shots = next((a for a in sys.argv[1:] if not a.startswith("-")), None)
@@ -108,6 +109,20 @@ def script():
             yield 300
             assert asked == [("unlock", {"password": "secret"})], asked
             press("OK", dialog())
+            for typed, sent in (("nonsense", 1), (recovery.new(), 2)):
+                press("Use recovery code")
+                yield 300
+                box = dialog()
+                shoot("5-recover")
+                fields = [w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)]
+                for field, text in zip(fields, (typed, "new one", "new one")):
+                    field.set_text(text)
+                press("Recover", box)
+                yield 300
+                assert len(asked) == sent, asked
+                press("OK", dialog())
+                yield 200
+            assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": "new one"})
         window.pop()
     with open(docs + "/Tom & <b>Jerry</b>/note.txt", "w") as f:
         f.write("second version")

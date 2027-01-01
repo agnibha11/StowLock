@@ -13,6 +13,7 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 from .. import config, daemon, drives, jobs, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
+from ..opal import recovery  # noqa: E402
 from .widgets import (  # noqa: E402
     EntryRow, NumberRow, SwitchRow, ask, button, choose_folder, clean, row)
 
@@ -451,6 +452,13 @@ class SecurityPage(Page):
             item.add_suffix(button("Unlock", style="suggested-action",
                                    run=lambda d=drive: self.password("Unlock", d, "unlock")))
             group.add(item)
+        if found:
+            group = self.group("Forgot the password?", "The recovery code you saved when the password was set opens "
+                               "the drive. Without the password or the code, nobody can get the files back.")
+            for drive in found:
+                item = row(drive.name, "Choose a new password", "dialog-password-symbolic")
+                item.add_suffix(button("Use recovery code", run=lambda d=drive: self.recover(d)))
+                group.add(item)
         group = self.group("Setting, changing or removing a password")
         group.add(row("Turned off in this version",
                       "It works on a simulated drive but has not been tried on a real one yet. "
@@ -467,6 +475,29 @@ class SecurityPage(Page):
                 self.ask(action, drive, password=secret)
         ask(self.window, f"{title} {drive.name}", "A drive accepts only a few wrong passwords "
             "before it must be unplugged.", title, go, extra=entry)
+
+    def recover(self, drive):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        fields = []
+        for name in ("Recovery code", "New password", "Repeat the new password"):
+            field = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True, placeholder_text=name)
+            field.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            box.append(field)
+            fields.append(field)
+
+        def go():
+            code, new, again = (f.get_text() for f in fields)
+            for field in fields:
+                field.set_text("")
+            try:
+                code = recovery.parse(code)
+            except ValueError as error:
+                return self.window.tell("Please check", str(error).capitalize())
+            if not new or new != again:
+                return self.window.tell("Please check", "The two new passwords are empty or different.")
+            self.ask("recover", drive, recovery_code=code, new_password=new)
+        ask(self.window, f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten "
+            "password. Your files stay.", "Recover", go, extra=box)
 
     def ask(self, action, drive, **extra):
         def done(info, error):

@@ -6,6 +6,7 @@ import os
 import sys
 
 from . import __version__, config, daemon, drives, jobs, security, sync
+from .opal import recovery
 from .opal.drive import SecurityError
 from .opal.protocol import ProtocolError
 from .opal.transport import TransportError
@@ -76,6 +77,19 @@ def new_password():
     if read_password("Repeat the password: ") != password:
         raise SecurityError("the two passwords are different")
     return password
+
+
+def new_recovery_code():
+    """Show a code and make sure it was saved, before the drive is touched."""
+    code = recovery.new()
+    print(f"\nRecovery code:\n\n    {code}\n\n"
+          "If you forget the password, this code opens the drive and lets you choose a new one.\n"
+          "Write it down or put it in a password manager, and keep it away from the drive.\n"
+          "It is shown only now. Anyone who has it can open the drive.\n"
+          "If you lose both the password and this code, the files are gone for good.\n")
+    if ask("Type the last five characters of the code you saved").upper() != code[-5:]:
+        raise SecurityError("that does not match the code; nothing was changed")
+    return code
 
 
 # ---------- commands ----------
@@ -282,7 +296,7 @@ def security_device(name):
 
 def cmd_security(args):
     device, extra = security_device(args.device), {}
-    if args.action in ("enable", "change", "disable") and args.untested_hardware:
+    if args.action in security.CHANGES_SETTINGS and args.untested_hardware:
         show(f"This changes the security settings of {device} on a model that has not been tested.\n"
              "In the worst case the drive becomes unusable and everything on it is lost.")
         if ask("Type I HAVE A COPY to go on") != "I HAVE A COPY":
@@ -292,7 +306,21 @@ def cmd_security(args):
         extra.update(password=read_password(), user=args.user)
     elif args.action == "enable":
         extra["password"] = new_password()
-        print("If this password is lost, the files cannot be recovered by anyone.")
+        extra["recovery_code"] = new_recovery_code()
+    elif args.action == "recovery-code":
+        extra["password"] = read_password()
+        extra["recovery_code"] = new_recovery_code()
+    elif args.action == "recover":
+        print("Use the recovery code you saved when the password was set.")
+        extra["recovery_code"] = recovery.parse(read_password("Recovery code: "))
+        extra["new_password"] = new_password()
+    elif args.action == "erase":
+        show(f"This ERASES EVERYTHING on {device} and removes its password. It cannot be undone.\n"
+             "It needs the PSID, a long code printed on the drive's label.")
+        extra["psid"] = ask("PSID")
+        extra["confirm"] = ask("Type ERASE to destroy all files on the drive")
+        if extra["confirm"] != "ERASE":
+            raise SecurityError("stopped; nothing was erased")
     elif args.action == "change":
         extra["password"] = read_password("Current drive password: ")
         extra["new_password"] = new_password()
@@ -303,6 +331,10 @@ def cmd_security(args):
         print(json.dumps(info, indent=2))
     else:
         print("\n".join(describe(info)))
+        if args.action == "recover":
+            print("Your new password is set. The recovery code still works; keep it.")
+        elif args.action == "erase":
+            print("The drive is empty. Unplug it, plug it in again and format it with the Disks app.")
 
 
 def cmd_gui(args):

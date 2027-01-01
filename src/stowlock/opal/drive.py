@@ -5,6 +5,7 @@
 import time
 
 from . import protocol as p
+from . import recovery
 from .protocol import Named, ProtocolError, Uid
 
 MAX_PASSWORD = 32
@@ -29,12 +30,20 @@ def password_bytes(password):
     return raw
 
 
+def _code_bytes(code):
+    try:
+        return recovery.parse(code).encode()
+    except ValueError as error:
+        raise SecurityError(str(error)) from None
+
+
 class Session:
     _next_host = 100
 
     def __init__(self, transport, com_id, sp, timeout=15):
         self.transport, self.com_id, self.timeout = transport, com_id, timeout
         self.tper = self.sequence = 0
+        self.ended = False
         Session._next_host += 1
         self.host = Session._next_host
         # Starting a session is itself sent outside any session.
@@ -100,6 +109,8 @@ class Session:
         return self
 
     def __exit__(self, *_):
+        if self.ended:
+            return
         try:
             self._exchange(bytes([p.END_SESSION]))
         except Exception:
@@ -108,6 +119,7 @@ class Session:
 
 READ_ENABLED, WRITE_ENABLED, READ_LOCKED, WRITE_LOCKED, LOCK_ON_RESET = 5, 6, 7, 8, 9
 PIN_COLUMN = 3
+AUTHORITY_ENABLED = 5
 MBR_DONE = 2
 USERS = {"Admin1": (p.ADMIN1, p.PIN_ADMIN1), "User1": (p.USER1, p.PIN_USER1)}
 
@@ -187,9 +199,6 @@ class OpalDrive:
     def change_password(self, old, new):
         self._need_enabled()
         before, after = password_bytes(old), password_bytes(new)
-        # Prove the old password works in both places before changing either.
-        with self._session(p.ADMIN_SP) as session:
-            session.authenticate(p.SID, before)
         with self._session(p.LOCKING_SP) as session:
             session.authenticate(p.ADMIN1, before)
             session.set(p.PIN_ADMIN1, {PIN_COLUMN: after})
@@ -197,11 +206,67 @@ class OpalDrive:
             with self._session(p.ADMIN_SP) as session:
                 session.authenticate(p.SID, before)
                 session.set(p.PIN_SID, {PIN_COLUMN: after})
+        except WrongPassword:
+            pass  # after recover() the owner password differs; it cannot open the files
         except Exception as error:
             with self._session(p.LOCKING_SP) as session:
                 session.authenticate(p.ADMIN1, after)
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: before})
             raise SecurityError("the password was not changed; the old one still works") from error
+        return self.refresh()
+
+    def add_recovery(self, password, code):
+        """Let a recovery code unlock the drive too. Replaces any earlier code.
+
+        Uses Admin2, which every Opal 2 drive has and which starts switched off.
+        """
+        self._need_enabled()
+        secret = _code_bytes(code)
+        with self._session(p.LOCKING_SP) as session:
+            session.authenticate(p.ADMIN1, password_bytes(password))
+            session.set(p.PIN_ADMIN2, {PIN_COLUMN: secret})
+            session.set(p.ADMIN2, {AUTHORITY_ENABLED: 1})
+        try:
+            with self._session(p.LOCKING_SP) as session:
+                session.authenticate(p.ADMIN2, secret)
+        except Exception as error:
+            raise SecurityError("the drive did not accept the recovery code, so do not rely on it. "
+                                "Your password still works") from error
+        return self.refresh()
+
+    def recover(self, code, new):
+        """Forgotten password: unlock with the recovery code and set a new password."""
+        self._need_enabled()
+        secret, after = _code_bytes(code), password_bytes(new)
+        with self._session(p.LOCKING_SP) as session:
+            try:
+                session.authenticate(p.ADMIN2, secret)
+            except WrongPassword:
+                raise SecurityError("the drive did not accept this recovery code. It may belong to "
+                                    "another drive, or a newer code replaced it") from None
+            # Unlock first, so the files are reachable even if the next step fails.
+            session.set(p.GLOBAL_RANGE, {READ_LOCKED: 0, WRITE_LOCKED: 0})
+            if self.info["mbr_enabled"]:
+                session.set(p.MBR_CONTROL, {MBR_DONE: 1})
+            try:
+                session.set(p.PIN_ADMIN1, {PIN_COLUMN: after})
+            except (SecurityError, p.ProtocolError) as error:
+                raise SecurityError("the drive is unlocked, but the new password was not set. Copy "
+                                    "your files now, and keep the recovery code") from error
+        return self.refresh()
+
+    def erase(self, psid):
+        """Factory reset with the code printed on the drive. Destroys all data."""
+        secret = password_bytes("".join(psid.split()).replace("-", "").upper())
+        with self._session(p.ADMIN_SP) as session:
+            try:
+                session.authenticate(p.PSID, secret)
+            except WrongPassword:
+                raise SecurityError("the drive did not accept this PSID, so nothing was erased. "
+                                    "Check it against the label") from None
+            session.timeout = 120
+            session.invoke(p.ADMIN_SP, p.REVERT)
+            session.ended = True  # the drive closes the session itself
         return self.refresh()
 
     def disable(self, password):

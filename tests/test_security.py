@@ -5,7 +5,9 @@ import pytest
 
 from fake_opal import FakeOpal
 from stowlock import drives, security
+from stowlock import cli
 from stowlock.opal import protocol as p
+from stowlock.opal import recovery
 from stowlock.opal.drive import OpalDrive, SecurityError, WrongPassword
 from stowlock.opal.transport import command
 
@@ -118,6 +120,105 @@ def test_owned_drive_and_bad_passwords_are_refused():
     for bad in ("", "x" * 33, "é" * 17):
         with pytest.raises(SecurityError):
             OpalDrive(FakeOpal()).enable(bad)
+
+
+def test_recovery_codes_catch_typing_mistakes():
+    code = recovery.new()
+    raw = recovery.parse(code)
+    assert recovery.parse(code.lower().replace("-", " ")) == raw and len(raw) == 25
+    assert recovery.new() != code
+    for at in range(25):
+        for other in recovery.LETTERS:
+            if other != raw[at]:
+                with pytest.raises(ValueError):
+                    recovery.parse(raw[:at] + other + raw[at + 1:])
+        swapped = raw[:at] + raw[at:at + 2][::-1] + raw[at + 2:]
+        if swapped != raw:
+            with pytest.raises(ValueError):
+                recovery.parse(swapped)
+
+
+@pytest.mark.parametrize("mbr", [False, True])
+def test_forgotten_password(mbr):
+    fake = FakeOpal(mbr=mbr)
+    drive, code = OpalDrive(fake), recovery.new()
+    drive.enable("forgotten")
+    drive.add_recovery("forgotten", code)
+    fake.power_cycle()
+    with pytest.raises(SecurityError, match="recovery code"):
+        drive.recover(recovery.new(), "new")
+    with pytest.raises(SecurityError, match="typing"):
+        drive.recover("ABC", "new")
+    assert fake.tries == 1 and not fake.readable
+    drive.recover(code, "new")
+    assert fake.readable and fake.data == "files"
+    fake.power_cycle()
+    with pytest.raises(WrongPassword):
+        drive.unlock("forgotten")
+    drive.unlock("new")
+    drive.change_password("new", "newer")  # also after a recovery
+    fake.power_cycle()
+    drive.recover(code, "newest")  # the code outlives password changes
+    newer = recovery.new()
+    drive.add_recovery("newest", newer)
+    with pytest.raises(SecurityError):
+        drive.recover(code, "x")
+    drive.recover(newer, "x")
+
+
+def test_wrong_password_changes_nothing():
+    fake = FakeOpal()
+    drive = OpalDrive(fake)
+    drive.enable("pw")
+    for action in (lambda: drive.change_password("bad", "new"),
+                   lambda: drive.add_recovery("bad", recovery.new())):
+        with pytest.raises(WrongPassword):
+            action()
+    assert fake.pins[p.ADMIN1] == fake.pins[p.SID] == b"pw" and p.ADMIN2 not in fake.enabled
+
+
+def test_recovery_that_half_fails_still_unlocks():
+    fake, code = FakeOpal(), recovery.new()
+    drive = OpalDrive(fake)
+    drive.enable("old")
+    drive.add_recovery("old", code)
+    fake.power_cycle()
+    fake.fail_on = (p.PIN_ADMIN1, p.SET)
+    with pytest.raises(SecurityError, match="is unlocked"):
+        drive.recover(code, "new")
+    assert fake.readable
+
+
+def test_erase_with_the_label_code():
+    fake = FakeOpal()
+    device = {"model": "One Touch", "mountpoints": [None]}
+    OpalDrive(fake).enable("forgotten")
+    fake.power_cycle()
+
+    def erase(**extra):
+        return security.perform({"action": "erase", "device": "/dev/sdx", "psid": "labelpsid123", **extra},
+                                lambda _: fake, lambda _: device)
+    for bad, why in ((dict(confirm="ERASE"), "not been tested"),
+                     (dict(accept_untested=True), "not confirmed"),
+                     (dict(accept_untested=True, confirm="ERASE", psid="WRONG"), "nothing was erased")):
+        with pytest.raises(SecurityError, match=why):
+            erase(**bad)
+        assert fake.data and fake.active
+    info = erase(accept_untested=True, confirm="ERASE")
+    assert fake.data is None and fake.readable and not info["locking_enabled"]
+    OpalDrive(fake).enable("fresh start")
+
+
+def test_setting_a_password_needs_a_saved_recovery_code(monkeypatch):
+    sent, typed = [], iter(["I HAVE A COPY", "WRONG", "I HAVE A COPY", "TAIL"])
+    monkeypatch.setattr(recovery, "new", lambda: "AAAAA-AAAAA-AAAAA-AAAAA-ATAIL")
+    monkeypatch.setattr(cli, "ask", lambda *_: next(typed).replace("TAIL", "atail"))
+    monkeypatch.setattr(cli, "read_password", lambda *_: "pw")
+    monkeypatch.setattr(security, "request", lambda *a, **k: sent.append(k) or dict(
+        supported=True, locking_enabled=True, locked=False, tested=False))
+    command = ["security", "enable", "--device", "/dev/sdx", "--untested-hardware"]
+    assert cli.main(command) and not sent
+    assert cli.main(command) == 0 and sent[0]["recovery_code"].endswith("ATAIL")
 
 
 def test_untested_hardware_gate():

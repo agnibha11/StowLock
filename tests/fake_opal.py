@@ -10,7 +10,10 @@ class FakeOpal:
 
     def __init__(self, mbr=False, fail_on=None, delay=0):
         self.msid = b"FACTORYMSID"
-        self.pins = {p.SID: self.msid, p.ADMIN1: b"", p.USER1: b""}
+        self.pins = {p.SID: self.msid, p.ADMIN1: b"", p.ADMIN2: b"", p.USER1: b"",
+                     p.PSID: b"LABELPSID123"}
+        self.enabled = {p.SID, p.PSID, p.ADMIN1}
+        self.data = "files"
         self.tries = 0
         self.active = False
         self.range = {5: 0, 6: 0, 7: 0, 8: 0, 9: []}
@@ -87,7 +90,8 @@ class FakeOpal:
             who, given = int.from_bytes(args[0], "big"), args[1][1]
             if self.tries >= 5:
                 return [], 0x12
-            right = self.pins[who] == given and (sp == p.ADMIN_SP) == (who == p.SID)
+            right = self.pins[who] == given and who in self.enabled \
+                and (sp == p.ADMIN_SP) == (who in (p.SID, p.PSID))
             self.tries = 0 if right else self.tries + 1
             if right:
                 auth.add(who)
@@ -98,15 +102,22 @@ class FakeOpal:
             self.active = True
             self.pins[p.ADMIN1] = self.pins[p.SID]
             return [], 0
+        if method == p.REVERT and target == p.ADMIN_SP and p.PSID in auth:
+            log, psid = self.log, self.pins[p.PSID]
+            self.__init__()
+            self.log, self.pins[p.PSID], self.data = log, psid, None
+            return [], 0
         if method == p.SET:
             values = {k: v for k, v in args[0][1]}
             if target == p.PIN_SID and p.SID in auth:
                 self.pins[p.SID] = values[3]
-            elif target == p.PIN_ADMIN1 and p.ADMIN1 in auth:
-                self.pins[p.ADMIN1] = values[3]
+            elif target in (p.PIN_ADMIN1, p.PIN_ADMIN2) and auth & {p.ADMIN1, p.ADMIN2}:
+                self.pins[p.ADMIN1 if target == p.PIN_ADMIN1 else p.ADMIN2] = values[3]
+            elif target == p.ADMIN2 and auth & {p.ADMIN1, p.ADMIN2}:
+                (self.enabled.add if values[5] else self.enabled.discard)(p.ADMIN2)
             elif target == p.GLOBAL_RANGE and sp == p.LOCKING_SP and auth:
                 self.range.update(values)
-            elif target == p.MBR_CONTROL and p.ADMIN1 in auth:
+            elif target == p.MBR_CONTROL and auth & {p.ADMIN1, p.ADMIN2}:
                 self.mbr_done = bool(values[2])
             else:
                 return [], 1

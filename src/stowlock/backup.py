@@ -1,4 +1,4 @@
-"""Versioned one-way backup and restore. Layout is described in docs/design.md."""
+"""Versioned one-way backup and restore.."""
 import gzip
 import json
 import os
