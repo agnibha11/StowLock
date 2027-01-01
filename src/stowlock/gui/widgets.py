@@ -6,6 +6,15 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 
+THEMES = {"system": ("Follow system", Adw.ColorScheme.DEFAULT),
+          "light": ("Light", Adw.ColorScheme.FORCE_LIGHT),
+          "dark": ("Dark", Adw.ColorScheme.FORCE_DARK)}
+
+
+def apply_theme(name):
+    Adw.StyleManager.get_default().set_color_scheme(THEMES.get(name, THEMES["system"])[1])
+
+
 def clean(text):
     """File names can hold bytes that are not text; GTK only accepts valid text."""
     return str(text).encode(errors="replace").decode().replace("\0", "")

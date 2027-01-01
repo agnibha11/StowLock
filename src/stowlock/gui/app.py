@@ -14,8 +14,10 @@ from .. import config, daemon, drives, jobs, security, sync  # noqa: E402
 from ..backup import STAMP  # noqa: E402
 from ..cli import describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
+from ..popup import result_text, throttled  # noqa: E402
+from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
-    EntryRow, NumberRow, SwitchRow, ask, button, choose_folder, clean, row)
+    THEMES, EntryRow, NumberRow, SwitchRow, apply_theme, ask, button, choose_folder, clean, row)
 
 APP_ID = "io.github.agnibha11.StowLock"
 
@@ -108,9 +110,9 @@ class ScheduleRows:
     """Shared by the setup guide and the new-backup page."""
 
     def __init__(self, group):
-        self.every = Adw.ComboRow(title="How often", model=Gtk.StringList.new(
-            [e.capitalize() for e in jobs.EVERY]))
-        self.every.set_selected(jobs.EVERY.index("daily"))
+        self.every = Adw.ComboRow(title="When", model=Gtk.StringList.new(
+            [jobs.EVERY_TEXT.get(e, e).capitalize() for e in jobs.EVERY]))
+        self.every.set_selected(jobs.EVERY.index("connect"))
         self.at = EntryRow(title="Time (24-hour, such as 18:00)", text="18:00")
         self.day = Adw.ComboRow(title="Day", model=Gtk.StringList.new(
             [d.capitalize() for d in jobs.DAYS]))
@@ -166,7 +168,7 @@ class HomePage(Page):
 
         group = self.group("Activities")
         for title, text, icon, page in (
-                ("Backup", "Scheduled copies with older versions", "document-save-symbolic", NewBackupPage),
+                ("Backup plan", "Choose folders to back up when the drive is connected", "document-save-symbolic", NewBackupPage),
                 ("Restore", "Get files back from a backup", "document-revert-symbolic", RestorePage),
                 ("Mirror", "One folder kept the same on both sides", "view-dual-symbolic", MirrorPage),
                 ("Sync", "Keep folders of your choice the same", "emblem-synchronizing-symbolic", NewSyncPage),
@@ -190,10 +192,18 @@ class HomePage(Page):
         item.add_suffix(button("Set up", run=window.setup))
         group.add(item)
         switch = SwitchRow(title="Run jobs in the background",
-                               subtitle="Needed for schedules and live syncing",
+                               subtitle="Needed for backup plans and live syncing",
                                active=window.service == "active")
         switch.on_change(window.switch_service)
         group.add(switch)
+        bar = SwitchRow(title="Show backup progress", subtitle="A small window during background backups",
+                        active=data["progress"])
+        bar.on_change(window.switch_progress)
+        group.add(bar)
+        theme = Adw.ComboRow(title="Theme", model=Gtk.StringList.new([t[0] for t in THEMES.values()]))
+        theme.set_selected(list(THEMES).index(data["theme"]) if data["theme"] in THEMES else 0)
+        theme.connect("notify::selected", lambda r, _: window.switch_theme(list(THEMES)[r.get_selected()]))
+        group.add(theme)
         for record in config.history(5):
             text = record["error"] if not record["ok"] else (
                 f"{record['copied']} copied, {record['removed']} archived"
@@ -208,7 +218,8 @@ class HomePage(Page):
 
     def job_row(self, job):
         window = self.window
-        kind = (f"Backup, {job['schedule']['every']}" if job["type"] == "backup"
+        every = job["schedule"]["every"] if job["type"] == "backup" else ""
+        kind = (f"Backup, {jobs.EVERY_TEXT.get(every, every)}" if job["type"] == "backup"
                 else "Live sync" if job["live"] else "Manual sync")
         text = f"{kind} · {job['drive_label']}"
         if job["id"] in window.running:
@@ -254,7 +265,7 @@ class FormPage(Page):
 
 
 class NewBackupPage(FormPage):
-    heading, action = "New backup", "Create and run"
+    heading, action = "New backup plan", "Create and start"
 
     def form(self):
         group = self.group(text="Older versions of changed and deleted files are kept on the drive.")
@@ -271,6 +282,8 @@ class NewBackupPage(FormPage):
         job = jobs.add_backup(self.name.get_text(), self.folders.paths, self.drive.volume,
                               self.times.plan(), int(self.keep.get_value()))
         self.window.run_job(job)
+        if job["schedule"]["every"] != "manual":
+            self.window.switch_service(True)  # plans cannot start by themselves without it
         return f"{job['name']} created"
 
 
@@ -659,7 +672,27 @@ class Window(Adw.ApplicationWindow):
         background(action, done)
 
     def run_job(self, job, allow_deletes=False):
+        window = []
+
+        def show(state):
+            if not window:
+                window.append(ProgressWindow(job["name"], job["drive_label"], transient_for=self))
+                window[0].present()
+            window[0].update(state)
+
+        def work():
+            result = jobs.run(job["id"], allow_deletes,
+                              meter=throttled(lambda s: GLib.idle_add(lambda: show(s) and False)))
+            if job["type"] == "backup":
+                GLib.idle_add(lambda: show({"phase": "done", "ok": True, "text": result_text(result)}))
+            return result
+
         def failed(error):
+            if window:
+                window[0].close()
+            if isinstance(error, jobs.Busy):
+                self.toast(f"{job['name']} is already running")
+                return True
             if isinstance(error, sync.TooManyDeletions):
                 self.confirm("Delete these files on the other side too?",
                              f"{error.count} files are missing from the {error.side}. If you go on, "
@@ -667,13 +700,22 @@ class Window(Adw.ApplicationWindow):
                              "Delete", lambda: self.run_job(job, True))
                 return True
             return False
-        self.work(job["id"], job["name"], lambda: jobs.run(job["id"], allow_deletes), failed)
+        self.work(job["id"], job["name"], work, failed)
 
     def remove_job(self, job):
         def go():
             jobs.remove(job["id"])
             self.refresh()
         self.confirm(f"Remove {job['name']}?", "The job stops. No files are deleted.", "Remove", go)
+
+    def switch_theme(self, name):
+        apply_theme(name)
+        with config.edit() as data:
+            data["theme"] = name
+
+    def switch_progress(self, on):
+        with config.edit() as data:
+            data["progress"] = on
 
     def switch_service(self, on):
         if on == (self.service == "active"):
@@ -706,6 +748,7 @@ class App(Adw.Application):
         super().__init__(application_id=APP_ID)
 
     def do_activate(self):
+        apply_theme(config.load()["theme"])
         (self.get_active_window() or Window(self)).present()
 
 

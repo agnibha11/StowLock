@@ -9,7 +9,8 @@ from datetime import datetime, timedelta
 from . import config, drives, fsops, importer, sync
 from .backup import BackupSet
 
-EVERY = ("manual", "hourly", "daily", "weekly", "monthly")
+EVERY = ("connect", "manual", "hourly", "daily", "weekly", "monthly")
+EVERY_TEXT = {"connect": "when connected", "manual": "only by hand"}
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -38,7 +39,7 @@ def schedule(every="daily", at="18:00", day="monday"):
 def last_due(plan, now):
     """The most recent moment this schedule should have run, or None."""
     every = plan["every"]
-    if every == "manual":
+    if every in ("manual", "connect"):  # the service handles connections
         return None
     if every == "hourly":
         return now.replace(minute=0, second=0, microsecond=0)
@@ -157,7 +158,7 @@ def _record(job, name, result=None, error=None, quiet=False):
                 "ok": error is None, "error": error, **(result.as_dict() if result else {})})
 
 
-def run(key, allow_deletes=False, progress=None, quiet=False):
+def run(key, allow_deletes=False, progress=None, quiet=False, meter=None):
     """Run one job now. Returns a fsops.Result."""
     job = get(key)
     mount = drives.mount_of(job["drive"])
@@ -171,7 +172,7 @@ def run(key, allow_deletes=False, progress=None, quiet=False):
             sync.check_mark(place, job["id"])
             if job["type"] == "backup":
                 _, result = BackupSet(place).run(job["sources"], patterns, job["keep"],
-                                                 progress=progress)
+                                                 progress=progress, meter=meter)
             else:
                 archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
                 baseline = os.path.join(config.state_dir(), "sync", job["id"] + ".json")

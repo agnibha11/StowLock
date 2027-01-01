@@ -182,7 +182,7 @@ def _free_name(path):
     raise FileProblem("too many archived copies of this file")
 
 
-def _write_temp(source, folder, mode=None):
+def _write_temp(source, folder, mode=None, moved=None):
     """Copy source next to its destination. Returns (temp path, source Entry)."""
     before = entry(source)
     if before is None:
@@ -198,8 +198,16 @@ def _write_temp(source, folder, mode=None):
         # O_NOFOLLOW: the file must not turn into a link after we looked at it.
         fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as reader, open(temp, "xb", opener=_private) as writer:
+            unsaved = 0
             while chunk := reader.read(1 << 20):
                 writer.write(chunk)
+                if moved:
+                    unsaved += len(chunk)
+                    if unsaved >= 32 << 20:  # so that progress means data on the drive
+                        writer.flush()
+                        os.fdatasync(writer.fileno())
+                        unsaved = 0
+                    moved(len(chunk))
             writer.flush()
             try:
                 os.fchmod(writer.fileno(), (before.mode if mode is None else mode) | 0o600)
@@ -249,17 +257,18 @@ def prune_empty_parents(root, rel):
         parent = os.path.dirname(parent)
 
 
-def put(source, root, rel, archive_root=None, expect=..., mode=None):
+def put(source, root, rel, archive_root=None, expect=..., mode=None, moved=None):
     """Copy source to root/rel, archiving what was there.
 
     expect is the Entry (or None) the caller saw at the destination. If it has
     changed since, nothing is touched. mode overrides the source permissions.
+    moved is called with the size of each piece copied.
     Returns (source Entry, destination Entry).
     """
     os.makedirs(root, exist_ok=True)
     make_parent(root, rel)
     target = os.path.join(root, rel)
-    temp, copied = _write_temp(source, os.path.dirname(target), mode)
+    temp, copied = _write_temp(source, os.path.dirname(target), mode, moved)
     try:
         if expect is not ... and entry(target) != expect:
             raise FileProblem("the destination changed meanwhile; it will be retried")

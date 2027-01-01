@@ -39,6 +39,8 @@ def load():
     data.setdefault("computer", safe_name(socket.gethostname(), "Computer"))
     data.setdefault("jobs", [])
     data.setdefault("imports", [])
+    data.setdefault("progress", True)
+    data.setdefault("theme", "system")
     return data
 
 

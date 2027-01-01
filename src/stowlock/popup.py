@@ -1,0 +1,108 @@
+"""Shows backup progress from the background service in a small window.
+
+The window is a separate process, so the service itself never needs a display.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+NO_WINDOW = 3  # exit code when GTK 4 or a display is missing
+_SESSION = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
+
+
+def files(number):
+    return f"{number:,} file" + ("" if number == 1 else "s")
+
+
+def result_text(result):
+    if not result.changed and not result.problems:
+        return "Everything was already up to date"
+    size = result.bytes
+    for unit in ("B", "kB", "MB", "GB", "TB"):
+        if size < 1000 or unit == "TB":
+            break
+        size /= 1000
+    text = f"{files(result.copied)} copied ({size:.{0 if unit == 'B' else 1}f} {unit})"
+    if result.removed:
+        text += f", {files(result.removed)} deleted here and kept as an older version"
+    if result.problems:
+        text += f". {len(result.problems)} could not be copied; see StowLock for details"
+    return text
+
+
+def throttled(send, every=0.2):
+    """Pass on at most a few reports a second, and always a change of phase."""
+    last = [0.0, None]
+
+    def report(state):
+        now = time.monotonic()
+        if state["phase"] != last[1] or now - last[0] >= every:
+            last[:] = now, state["phase"]
+            send(state)
+    return report
+
+
+def _environment():
+    # The service can start before the desktop, so ask systemd for today's display.
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
+    if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return env
+    try:
+        listing = subprocess.run(["systemctl", "--user", "show-environment"],
+                                 capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        listing = ""
+    for line in listing.splitlines():
+        name, _, value = line.partition("=")
+        if name in _SESSION:
+            env[name] = value
+    return env
+
+
+class Popup:
+    """Opens when first needed. Closing the window never disturbs the backup."""
+
+    def __init__(self, name, drive, eager=True, missing=lambda: None):
+        self.name, self.drive, self.eager, self.missing = name, drive, eager, missing
+        self.process = None
+        self.report = throttled(self._progress)
+
+    def _progress(self, state):
+        if self.process is None and (self.eager or state["phase"] == "copy"):
+            self._open()
+        self._send(state)
+
+    def _open(self):
+        try:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "stowlock.gui.progress", self.name, self.drive],
+                stdin=subprocess.PIPE, env=_environment(), cwd="/")
+            os.set_blocking(self.process.stdin.fileno(), False)
+        except OSError:
+            self.process = None
+            self.eager = False
+
+    def _send(self, state):
+        if self.process is None:
+            return
+        if self.missing and self.process.poll() == NO_WINDOW:
+            self.missing()
+            self.missing = None
+        line = json.dumps({**state, "name": state.get("name", "")[-200:]}).encode() + b"\n"
+        try:
+            os.write(self.process.stdin.fileno(), line)  # below PIPE_BUF, so all or nothing
+        except OSError:
+            pass  # closed by the user, or too slow to keep up
+
+    def finish(self, ok, text):
+        self._send({"phase": "done", "ok": ok, "text": text[:1000]})
+        self.close()
+
+    def close(self):
+        if self.process is not None:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass

@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from . import config, drives, jobs, sync
+from .popup import Popup, files, result_text
 from .watch import Watcher
 
 FULL_CHECK = 15 * 60   # live syncs are also fully checked this often
@@ -21,8 +22,9 @@ def notify(title, text):
 
 
 class Service:
-    def __init__(self, clock=time.monotonic, tell=notify):
-        self.clock, self.tell = clock, tell
+    def __init__(self, clock=time.monotonic, tell=notify, popup=Popup):
+        self.clock, self.tell, self.popup = clock, tell, popup
+        self.arrived, self.served = {}, set()
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
         self.seen = set()
         self.told = {}
@@ -60,6 +62,7 @@ class Service:
         now = now or datetime.now()
         data, listing = config.load(), drives.volumes()
         ready = {v.uuid: v for v in listing if v.mount and os.path.ismount(v.mount)}
+        self._arrivals(ready, data["jobs"], now)
         active = set()
         for job in data["jobs"]:
             if job["drive"] not in ready:
@@ -67,8 +70,8 @@ class Service:
             key = job["id"]
             waiting = self.retry.get(key, 0) > self.clock()
             if job["type"] == "backup":
-                if jobs.is_due(job, now) and not waiting:
-                    self._run(key, job["name"], lambda: jobs.run(key))
+                if not waiting and (self._just_connected(job) or jobs.is_due(job, now)):
+                    self._backup(job, ready[job["drive"]].label, data["progress"])
             elif job["live"]:
                 active.add(key)
                 self._live(job, ready[job["drive"]].mount, waiting)
@@ -80,10 +83,46 @@ class Service:
                 done = self._run("import", f"Import from {card.label}",
                                  lambda: jobs.run_import(card, drive))
                 if done and done.copied:
-                    self.tell("Import finished", f"{done.copied} files copied from {card.label}")
+                    self.tell("Import finished", f"{files(done.copied)} copied from {card.label}")
                 if done is not False:
                     self.seen.add(card.uuid)
         self.seen &= set(ready)
+
+    def _arrivals(self, ready, listed, now):
+        for uuid in set(ready) - set(self.arrived):
+            self.arrived[uuid] = now.replace(microsecond=0)
+            for job in listed:
+                if job["drive"] == uuid:
+                    self.retry.pop(job["id"], None)  # an unplugged run goes on at once
+        for uuid in set(self.arrived) - set(ready):
+            del self.arrived[uuid]
+            self.served -= {job["id"] for job in listed if job["drive"] == uuid}
+
+    def _just_connected(self, job):
+        """Once per connection, unless it was already run by hand since."""
+        if job["schedule"]["every"] != "connect" or job["id"] in self.served:
+            return False
+        done = job.get("last_ok")
+        return not done or datetime.fromisoformat(done) < self.arrived[job["drive"]]
+
+    def _backup(self, job, label, show):
+        key, name = job["id"], job["name"]
+        connected = job["schedule"]["every"] == "connect"
+        # A scheduled run, or a repeat after a failure, only shows up if it copies something.
+        window = self.popup(name, label, connected and key not in self.told, lambda: self.tell(
+            f"Backup started: {name}", f"Backing up to {label}. You will be told when it is complete"))
+        try:
+            result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None))
+            if result is False:
+                if key in self.told:
+                    window.finish(False, self.told[key])
+                return
+            self.served.add(key)
+            window.finish(True, result_text(result))
+            if connected or result.changed or result.problems:
+                self.tell(f"Backup complete: {name}", result_text(result))
+        finally:
+            window.close()
 
     def _live(self, job, mount, waiting):
         key, now = job["id"], self.clock()

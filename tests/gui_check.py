@@ -14,8 +14,9 @@ os.environ.update(HOME=home, XDG_CONFIG_HOME=home + "/c", XDG_STATE_HOME=home + 
 if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--installed" not in sys.argv:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from stowlock import config, daemon, drives, jobs, security  # noqa: E402
+from stowlock import config, daemon, drives, jobs, popup, security  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
+from stowlock.gui.progress import ProgressWindow  # noqa: E402
 from stowlock.opal import recovery  # noqa: E402
 from gi.repository import GLib, Gtk  # noqa: E402
 
@@ -66,7 +67,11 @@ def press(label, root=None):
 
 
 def dialog():
-    return [w for w in Gtk.Window.list_toplevels() if w.get_transient_for() and w.get_visible()][-1]
+    return [w for w in Gtk.Window.list_toplevels() if w.get_modal() and w.get_visible()][-1]
+
+
+def progress():
+    return [w for w in Gtk.Window.list_toplevels() if isinstance(w, ProgressWindow) and w.get_visible()]
 
 
 def shoot(name):
@@ -94,7 +99,25 @@ def script():
     assert [j["name"] for j in config.load()["jobs"]] == ["My backup", "Mirror"]
     assert not window.running and len(config.history()) == 2, config.history()
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
+    assert [j["schedule"]["every"] for j in config.load()["jobs"] if j["type"] == "backup"] == ["connect"]
+    bar, = progress()
+    assert bar.phase == "done" and bar.bar.get_fraction() == 1, bar.phase
+    shoot("3-complete")
+    bar.update({"phase": "copy", "done": 6 * 10**9, "total": 14 * 10**9, "number": 412, "count": 968,
+                "name": "Pictures/Holiday/beach.jpg"})
+    yield 300
+    shoot("3-progress")
+    bar.close()
+    yield 300
     shoot("3-home")
+    style = gui.Adw.StyleManager.get_default()
+    for choice, name in ((2, "dark"), (1, "light"), (2, "dark"), (0, "system")):
+        theme, = (w for w in walk(window.home) if isinstance(w, gui.Adw.ComboRow) and w.get_title() == "Theme")
+        theme.set_selected(choice)
+        yield 500
+        assert config.load()["theme"] == name
+        assert name == "system" or style.get_dark() == (name == "dark"), name
+        shoot("3-" + name)
     for kind in (gui.NewBackupPage, gui.MirrorPage, gui.NewSyncPage, gui.ImportPage, gui.SecurityPage):
         window.open(kind)
         yield 400
@@ -128,6 +151,8 @@ def script():
         f.write("second version")
     window.run_job(jobs.get("My backup"))
     yield 1500
+    for bar in progress():
+        bar.close()
     window.open(gui.RestorePage)
     yield 600
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
@@ -146,6 +171,16 @@ def script():
     with open(home + "/out/Documents/Tom & <b>Jerry</b>/note.txt") as f:
         assert f.read() == "first"
     assert len(window.pages) == 1
+    service = popup.Popup("My files", "My Drive")  # the separate window of the background service
+    service.report({"phase": "look"})
+    yield 2500
+    service.report({"phase": "copy", "done": 1, "total": 2, "number": 1, "count": 2, "name": "a"})
+    assert service.process.poll() is None, "the progress window did not open"
+    service.finish(True, "Done")
+    yield 300
+    assert service.process.poll() is None, "the result must stay until it is closed"
+    service.process.kill()
+    service.process.wait()
     window.remove_job(jobs.get("Mirror"))
     yield 300
     press("Remove", dialog())

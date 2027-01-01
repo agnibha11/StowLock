@@ -30,12 +30,15 @@ available in a desktop window and in the terminal, with no account and no cloud.
 
 | | |
 |---|---|
-| **Backup** | Hourly, daily, weekly or monthly, keeping older versions of changed and deleted files |
+| **Backup plans** | Choose your folders once. Backup starts by itself when the drive is connected, or hourly to monthly |
+| **Live progress** | A progress bar while files are copied, and a message when the backup is complete |
+| **Versions** | Older copies of changed and deleted files are kept on the drive |
 | **Restore** | Any version, in full or file by file, to the original place or a new folder |
 | **Mirror** | One folder kept identical on your computer and your drive |
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive security** | Status, unlock and password recovery for TCG Opal 2 self-encrypting USB drives |
+| **Light and dark themes** | Pick one, or follow your system |
 | **Guided setup** | Ready in a few steps, with a profile that stays on your computer |
 
 ## Compatibility
@@ -60,14 +63,17 @@ including exFAT, NTFS, FAT32 and ext4.
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.2.0_all.deb
+sudo apt install ./dist/stowlock_0.3.0_all.deb
 ```
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
 
 ## Getting started
 
-Connect your drive, open **StowLock** from the app menu and follow the setup.
+Connect your drive, open **StowLock** from the app menu and follow the setup. Choose your
+folders, and from then on the backup starts each time you connect the drive.
+
+<img src="docs/images/progress.png" width="420" alt="Progress window during a backup">
 
 To do the same in a terminal:
 
@@ -75,11 +81,11 @@ To do the same in a terminal:
 stowlock setup
 ```
 
-To set up a daily backup yourself:
+To set up a backup plan yourself:
 
 ```bash
 stowlock drives
-stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every daily --at 18:00
+stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every connect
 stowlock service on
 ```
 
@@ -96,7 +102,7 @@ stowlock restore "My files" --to ~/Restored
 |---|---|
 | `stowlock setup` | First-time setup, step by step |
 | `stowlock drives` | List external drives |
-| `stowlock backup` | Create a backup job |
+| `stowlock backup` | Create a backup plan |
 | `stowlock restore` | List backups and restore files |
 | `stowlock mirror` | Create a Mirror folder |
 | `stowlock sync` | Keep a folder in sync |
@@ -146,6 +152,15 @@ Commands marked *Pending* are built but turned off until they have been tested o
 - Internal and system disks are always refused by the security commands.
 
 ## FAQ
+
+**When does a backup plan start?**
+A few seconds after the drive is connected and unlocked, while you are logged in. Only new and
+changed files are copied. A backup that was interrupted carries on at the next connection.
+
+**Why is progress shown in a window and not in the notification?**
+Ubuntu's notifications cannot show a progress bar. You can hide the window at any time, and a
+notification still tells you when the backup is complete. To turn the window off, use
+`stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
 
 **Can I read my backups without StowLock?**
 Yes. They are ordinary files in the `StowLock` folder on your drive.

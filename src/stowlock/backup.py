@@ -1,4 +1,4 @@
-"""Versioned one-way backup and restore.."""
+"""Versioned one-way backup and restore."""
 import gzip
 import json
 import os
@@ -71,8 +71,14 @@ class BackupSet:
             os.fsync(raw.fileno())
         os.rename(temp, final)
 
-    def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None):
-        """Back up source folders. Returns (run name, Result)."""
+    def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None, meter=None):
+        """Back up source folders. Returns (run name, Result).
+
+        meter is called with the state of the run: {"phase": "look"}, then many
+        {"phase": "copy", "done", "total", "number", "count", "name"} in bytes and files.
+        """
+        if meter:
+            meter({"phase": "look"})
         for folder in (self.current, self.versions, self.manifests):
             os.makedirs(folder, exist_ok=True)
         fsops.remove_stale_temps(self.current)
@@ -151,11 +157,21 @@ class BackupSet:
                 if fsops.is_fatal(error):
                     raise
                 result.problems.append([rel, fsops.explain(error)])
+        finished = 0
         for number, (rel, path, old) in enumerate(todo, 1):
             if progress:
                 progress(number, len(todo), rel)
+            copied = [0]
+
+            def moved(amount):
+                copied[0] += amount
+                if meter:
+                    meter({"phase": "copy", "done": finished + copied[0], "total": needed,
+                           "number": number, "count": len(todo), "name": rel})
+            moved(0)
             try:
-                source, copy = fsops.put(path, self.current, rel, archive, expect=old)
+                source, copy = fsops.put(path, self.current, rel, archive, expect=old,
+                                          moved=moved if meter else None)
                 state[rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
                 result.copied += 1
                 result.bytes += source.size
@@ -166,6 +182,7 @@ class BackupSet:
                 if fsops.entry(os.path.join(self.current, rel)) is None:
                     state.pop(rel, None)
                 result.problems.append([path, fsops.explain(error)])
+            finished += wanted[rel][1].size
 
         names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
         names = {k: v for k, v in names.items() if k in state}

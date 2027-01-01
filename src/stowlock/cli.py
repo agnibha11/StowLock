@@ -117,7 +117,8 @@ def cmd_setup(args):
                  if os.path.isdir(os.path.join(home, f))]
         print("Folders, separated by commas.")
         folders = [f.strip() for f in ask("Folders", ", ".join(usual)).split(",") if f.strip()]
-        every = ask("How often (hourly, daily, weekly, monthly, manual)", "daily")
+        every = ask("When (connect = as soon as the drive is connected, hourly, daily, weekly, monthly, manual)",
+                    "connect")
         at = ask("At what time", "18:00") if every in ("daily", "weekly", "monthly") else "18:00"
         job = jobs.add_backup("My backup", [os.path.join(home, os.path.expanduser(f)) for f in folders],
                               volume, jobs.schedule(every, at))
@@ -173,6 +174,8 @@ def cmd_backup(args):
     plan = jobs.schedule(args.every, args.at, args.day)
     job = jobs.add_backup(args.name, args.folders, drives.find(args.drive), plan, args.keep, args.exclude)
     show(f"Created {job['name']!r}. Run it now with: stowlock run {job['id']}")
+    if args.every != "manual" and daemon.service_state() != "active":
+        print("To run it automatically, turn on the background service: stowlock service on")
 
 
 def cmd_mirror(args):
@@ -193,7 +196,7 @@ def cmd_jobs(args):
     if not found:
         print("No jobs yet. Run 'stowlock setup'.")
     for job in found:
-        when = job["schedule"]["every"] if job["type"] == "backup" else ("live" if job["live"] else "manual")
+        when = jobs.EVERY_TEXT.get(job["schedule"]["every"], job["schedule"]["every"]) if job["type"] == "backup" else ("live" if job["live"] else "manual")
         show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
              f"last finished {job['last_ok'] or 'never'})")
 
@@ -267,6 +270,9 @@ def cmd_history(args):
 
 
 def cmd_service(args):
+    if args.progress:
+        with config.edit() as data:
+            data["progress"] = args.progress == "on"
     if args.state != "status":
         daemon.service_switch(args.state == "on")
     print("Background service: " + daemon.service_state())
@@ -371,7 +377,8 @@ def parser():
     s.add_argument("name")
     s.add_argument("folders", nargs="+")
     s.add_argument("--drive", required=True, help="label, UUID or device")
-    s.add_argument("--every", choices=jobs.EVERY, default="daily")
+    s.add_argument("--every", choices=jobs.EVERY, default="daily",
+                   help="connect runs it each time the drive is connected (default daily)")
     s.add_argument("--at", default="18:00", metavar="HH:MM")
     s.add_argument("--day", choices=jobs.DAYS, default="monday", help="for weekly backups")
     s.add_argument("--keep", type=int, default=30, help="versions to keep; 0 keeps all (default 30)")
@@ -414,7 +421,9 @@ def parser():
     s.add_argument("--json", action="store_true")
     s.add_argument("--untested-hardware", action="store_true", help=argparse.SUPPRESS)
     add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
-    add("service", cmd_service, "background service").add_argument(
+    s = add("service", cmd_service, "background service")
+    s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")
+    s.add_argument(
         "state", choices=("on", "off", "status"), nargs="?", default="status")
     add("daemon", lambda _: daemon.main(), "run the background service in this terminal")
     add("gui", cmd_gui, "open the window")

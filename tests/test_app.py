@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from stowlock import cli, config, daemon, drives, jobs, sync
+from stowlock import cli, config, daemon, drives, jobs, popup, sync
 
 
 @pytest.fixture
@@ -86,10 +86,10 @@ def test_service_runs_due_backup_live_sync_and_import(pc):
     jobs.add_backup("B", [str(home / "home/Documents")], plugged[0])
     mirror = jobs.add_mirror(plugged[0])
     jobs.set_auto_import(plugged[1], plugged[0])
-    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a))
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup)
     service.step()
     assert len(jobs.backup_sets()) == 1
-    assert told == [("Import finished", "1 files copied from Card")]
+    assert told == [("Backup complete: B", "1 file copied (1 B)"), ("Import finished", "1 file copied from Card")]
     new = os.path.join(mirror["path"], "new/deep")
     os.makedirs(new)
     service.step()
@@ -108,6 +108,99 @@ def test_service_runs_due_backup_live_sync_and_import(pc):
     service.step()
     assert service.watchers
     service.close()
+
+
+class FakePopup:
+    made = []
+
+    def __init__(self, name, drive, eager, missing):
+        self.eager, self.states, self.end = eager, [], None
+        self.made.append(self)
+
+    def report(self, state):
+        self.states.append(state)
+
+    def finish(self, ok, text):
+        self.end = (ok, text)
+
+    def close(self):
+        pass
+
+
+def test_plan_runs_once_each_time_the_drive_is_connected(pc):
+    home, plugged = pc
+    clock, told, FakePopup.made = [100.0], [], []
+    doc = home / "home/Documents/a"
+    doc.write_bytes(b"x" * 3_000_000)
+    (home / "home/Documents/b").write_text("yy")
+    job = jobs.add_backup("B", [str(doc.parent)], plugged[0], jobs.schedule("connect"))
+    usb = plugged.pop(0)
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup)
+    service.step()
+    assert not told
+    plugged.insert(0, usb)
+    for _ in range(3):
+        service.step()
+    assert told == [("Backup complete: B", "2 files copied (3.0 MB)")]
+    first, = FakePopup.made
+    assert first.eager and first.states[0] == {"phase": "look"} and first.end[0]
+    done = [s["done"] for s in first.states[1:]]
+    assert done == sorted(done) and done[0] == 0 and done[-1] == first.states[-1]["total"] == 3_000_002
+    for _ in range(2):  # every new connection, even with nothing to copy
+        plugged.pop(0)
+        service.step()
+        plugged.insert(0, usb)
+        service.step(datetime(2099, 1, 1))
+        service.step()
+    assert len(told) == 3 and "up to date" in told[-1][1]
+    # Started by hand after connecting: not repeated.
+    plugged.pop(0)
+    service.step()
+    plugged.insert(0, usb)
+    service._arrivals({usb.uuid: usb}, [job], datetime.now())
+    jobs.run("B")
+    service.step()
+    assert len(told) == 3
+
+
+def test_interrupted_plan_goes_on_at_the_next_connection(pc, monkeypatch):
+    home, plugged = pc
+    told, FakePopup.made = [], []
+    (home / "home/Documents/a").write_text("x")
+    jobs.add_backup("B", [str(home / "home/Documents")], plugged[0], jobs.schedule("connect"))
+    service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
+    real = jobs.run
+
+    def broken(key, meter=None):
+        meter({"phase": "look"})
+        raise OSError("the drive was unplugged")
+    monkeypatch.setattr(jobs, "run", broken)
+    service.step()
+    service.step()
+    assert told == [("B did not finish", "the drive was unplugged")]
+    assert len(FakePopup.made) == 1 and FakePopup.made[0].end == (False, "the drive was unplugged")
+    monkeypatch.setattr(jobs, "run", real)
+    usb = plugged.pop(0)
+    service.step()
+    plugged.insert(0, usb)
+    service.step()
+    assert told[-1][0] == "Backup complete: B"
+
+
+def test_progress_window_can_be_missing_or_closed(monkeypatch):
+    for code in (3, 0):
+        missing = []
+        monkeypatch.setattr(popup.sys, "executable", "/bin/sh")
+        real = popup.subprocess.Popen
+        monkeypatch.setattr(popup.subprocess, "Popen", lambda args, **k: real(["/bin/sh", "-c", f"exit {code}"], **k))
+        window = popup.Popup("B", "Stick", missing=lambda: missing.append(1))
+        window._progress({"phase": "look"})
+        window.process.wait()
+        for number in range(3):
+            window._progress({"phase": "copy", "name": "é" * 500, "number": number})
+        window.finish(True, "ok")
+        assert len(missing) == (code == 3)
+        monkeypatch.undo()
 
 
 def test_service_reports_mass_deletion_once(pc):
