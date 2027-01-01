@@ -125,6 +125,7 @@ def script():
     press("Finish")
     yield 300
     shoot("2-message")
+    assert dialog().get_focus().get_label() == "OK"
     press("OK", dialog())
     page.email.entry.set_text("")
     page.mirror.switch.set_active(True)
@@ -190,6 +191,8 @@ def script():
             yield 300
             box = dialog()
             shoot("5-password")
+            focus = box.get_focus()
+            assert focus and focus.get_ancestor(Gtk.PasswordEntry), f"the password can be typed at once, not {focus}"
             next(w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)).set_text("secret")
             press("Unlock", box)
             yield 300
@@ -224,6 +227,7 @@ def script():
                 yield 300
                 box = dialog()
                 shoot("5-password-" + name)
+                assert box.get_focus() and box.get_focus().get_ancestor(Gtk.PasswordEntry), name
                 for field, text in zip([w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)], texts):
                     field.set_text(text)
                 next(w for w in walk(box) if isinstance(w, Gtk.CheckButton)).set_active(ticked)
@@ -270,6 +274,7 @@ def script():
                 yield 300
                 if word:
                     shoot("5-switch-confirm")
+                    assert dialog().get_focus().get_ancestor(Gtk.Entry)
                     next(w for w in walk(dialog()) if isinstance(w, Gtk.Entry)).set_text(word)
                     press("Erase everything", dialog())
                     yield 500

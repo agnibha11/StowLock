@@ -21,6 +21,7 @@ LOOKS = """
 button.suggested-action {{ background-image: linear-gradient(160deg, {top}, {bottom}); }}
 progressbar > trough > progress {{ background-image: linear-gradient(90deg, {bottom}, {top}); }}
 window.stowlock {{ background-image: linear-gradient(170deg, {above}, {below} 55%); }}
+window.message {{ background-image: linear-gradient(170deg, mix({above}, {top}, {lift}), {above}); }}
 button, row.activatable {{ transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms; }}
 @keyframes rise {{ from {{ opacity: 0; transform: translateY(10px); }} to {{ opacity: 1; transform: none; }} }}
 .rise {{ animation: rise 260ms cubic-bezier(0.2, 0, 0, 1); }}
@@ -35,7 +36,7 @@ def _paint(style, *_):
     css = "".join(f"@define-color {name.replace('-', '_')} {value};\n" for name, value in colors.items())
     if Gtk.get_minor_version() >= 16:  # newer releases read variables instead
         css += ":root {" + "".join(f"--{name}: {value};" for name, value in colors.items()) + "}"
-    css += LOOKS.format(top=top, bottom=bottom, above=above, below=below)
+    css += LOOKS.format(lift=0.3 if style.get_dark() else 0, top=top, bottom=bottom, above=above, below=below)
     _css.load_from_data(css.encode())
 
 
@@ -221,6 +222,7 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     """A message with OK, or a question with Cancel and an action button."""
     dialog = Gtk.Window(transient_for=parent, modal=True, resizable=False, title=clean(title))
     dialog.set_titlebar(Gtk.Box(visible=False))
+    dialog.add_css_class("message")
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24,
                   margin_bottom=24, margin_start=24, margin_end=24, css_classes=["rise"])
     for words, style in ((title, "title-3"), (text, None)):
@@ -248,6 +250,7 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
     keys.connect("key-pressed", lambda _, key, *__: key == Gdk.KEY_Escape and (dialog.close() or True))
     dialog.add_controller(keys)
     dialog.present()
+    (extra or dialog.get_default_widget() or buttons).child_focus(Gtk.DirectionType.TAB_FORWARD)  # ready for typing, or Enter
     return dialog
 
 
@@ -255,6 +258,7 @@ def busy(parent, text):
     """A message that stays until its destroy() is called, with the moving logo."""
     dialog = Gtk.Window(transient_for=parent, modal=True, resizable=False, deletable=False, title="StowLock")
     dialog.set_titlebar(Gtk.Box(visible=False))
+    dialog.add_css_class("message")
     box = loading(text, 88)
     for side in ("top", "bottom", "start", "end"):
         box.set_property(f"margin-{side}", 30)
