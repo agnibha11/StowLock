@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-from . import __version__, config, daemon, drives, fsops, google, health, jobs, security, sync
+from . import __version__, config, daemon, drives, fsops, google, health, jobs, security, status, sync
 from .opal import recovery
 from .opal.drive import SecurityError
 from .opal.protocol import ProtocolError
@@ -129,11 +129,11 @@ def cmd_setup(args):
                  if os.path.isdir(os.path.join(home, f))]
         print("Folders, separated by commas.")
         folders = [f.strip() for f in ask("Folders", ", ".join(usual)).split(",") if f.strip()]
-        every = ask("When (connect = as soon as the drive is connected, hourly, daily, weekly, monthly, manual)",
-                    "connect")
+        every = ask(f"Frequency ({', '.join(jobs.EVERY)})", "daily")
         at = ask("At what time", "18:00") if every in ("daily", "weekly", "monthly") else "18:00"
+        connect = yes("Also back up each time the drive is connected?")
         job = jobs.add_backup("My backup", [os.path.join(home, os.path.expanduser(f)) for f in folders],
-                              volume, jobs.schedule(every, at))
+                              volume, jobs.schedule(every, at, connect=connect))
         show(f"Created {job['name']!r}.")
     if yes("\nCreate a Mirror folder that stays the same on the computer and the drive?", False):
         job = jobs.add_mirror(volume, ask("Mirror folder", "~/Mirror"))
@@ -200,10 +200,9 @@ def cmd_edit(args):
             changes["path"] = args.folders[0]
         else:
             raise jobs.JobError("a sync has one folder on this computer")
-    if args.every or args.at or args.day:
-        old = job.get("schedule") or {}
-        changes["schedule"] = jobs.schedule(*(getattr(args, k) or old.get(k) for k in ("every", "at", "day"))
-                                            ) if old else None
+    given = {k: getattr(args, k) for k in ("every", "at", "day", "connect") if getattr(args, k) is not None}
+    if given:
+        changes["schedule"] = jobs.schedule(**{**job["schedule"], **given}) if job["type"] == "backup" else None
     if not changes:
         raise jobs.JobError("say what to change, for example: --every daily --at 20:00")
     show(f"Saved {jobs.update(job['id'], **changes)['name']!r}.")
@@ -221,10 +220,10 @@ def cmd_eject(args):
 
 
 def cmd_backup(args):
-    plan = jobs.schedule(args.every, args.at, args.day)
+    plan = jobs.schedule(args.every, args.at, args.day, args.connect)
     job = jobs.add_backup(args.name, args.folders, drives.find(args.drive), plan, args.keep, args.exclude)
     show(f"Created {job['name']!r}. Run it now with: stowlock run {job['id']}")
-    if args.every != "manual" and daemon.service_state() != "active":
+    if jobs.automatic(job) and daemon.service_state() != "active":
         print("To run it automatically, turn on the background service: stowlock service on")
 
 
@@ -247,7 +246,7 @@ def cmd_jobs(args):
         print("No jobs yet. Run 'stowlock setup'.")
     volumes = drives.volumes() if found else ()
     for job in found:
-        when = jobs.EVERY_TEXT.get(job["schedule"]["every"], job["schedule"]["every"]) if job["type"] == "backup" else ("live" if job["live"] else "manual")
+        when = jobs.when(job["schedule"]) if job["type"] == "backup" else "live" if job["live"] else "only by hand"
         when += ", PAUSED" if job.get("paused") else ""
         why = jobs.away(job, volumes)
         show(f"{job['id']}  {job['type']:6}  {job['name']}  ({when}, on {job['drive_label']}, "
@@ -342,6 +341,8 @@ def cmd_service(args):
     if args.state != "status":
         daemon.service_switch(args.state == "on")
     print("Background service: " + daemon.service_state())
+    if status.left():
+        print("StowLock was closed. Background jobs start again when the drive is connected, or with: stowlock service on")
 
 
 FINISHED = {  # what to say after each step that worked
@@ -499,11 +500,12 @@ def parser():
     s.add_argument("name")
     s.add_argument("folders", nargs="+")
     s.add_argument("--drive", required=True, help="label, UUID or device")
-    s.add_argument("--every", choices=jobs.EVERY, default="daily",
-                   help="connect runs it each time the drive is connected (default daily)")
+    s.add_argument("--every", choices=(*jobs.EVERY, "connect"), default="daily",
+                   help="how often, while the drive is connected (default daily). connect means only at each connection")
+    s.add_argument("--connect", action="store_true", help="also each time the drive is connected")
     s.add_argument("--at", default="18:00", metavar="HH:MM")
     s.add_argument("--day", choices=jobs.DAYS, default="monday", help="for weekly backups")
-    s.add_argument("--keep", type=int, default=30, help="versions to keep; 0 keeps all (default 30)")
+    s.add_argument("--keep", type=int, default=jobs.KEEP, help="versions to keep; 0 keeps all (default %(default)s)")
     s.add_argument("--exclude", action="append", default=[], metavar="PATTERN")
     s = add("mirror", cmd_mirror, "create a Mirror folder kept the same on both sides")
     s.add_argument("--drive", required=True)
@@ -525,7 +527,10 @@ def parser():
     s.add_argument("job")
     s.add_argument("--name")
     s.add_argument("--folders", nargs="+", metavar="FOLDER", help="replaces the current folders")
-    s.add_argument("--every", choices=jobs.EVERY)
+    s.add_argument("--every", choices=(*jobs.EVERY, "connect"))
+    plugged = s.add_mutually_exclusive_group()
+    plugged.add_argument("--connect", action="store_true", default=None, help="also each time the drive is connected")
+    plugged.add_argument("--no-connect", dest="connect", action="store_false")
     s.add_argument("--at", metavar="HH:MM")
     s.add_argument("--day", choices=jobs.DAYS)
     s.add_argument("--keep", type=int, help="versions to keep; 0 keeps all")

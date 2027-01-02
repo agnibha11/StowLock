@@ -25,6 +25,9 @@ from .widgets import (  # noqa: E402
     SWITCH, THEMES, EntryRow, Glide, Loader, NumberRow, SwitchRow, animate_windows, apply_theme, ask, busy, button,
     choose_folder, clean, later, loading, logo, moving, row)
 
+if WINDOWS:
+    from ..windows import service as own
+
 APP_ID = "io.github.agnibha11.StowLock"
 ACTIONS = ("security", "google", "drive", "service")  # reports that are not about copying files
 
@@ -198,27 +201,28 @@ class ScheduleRows:
     """Shared by the setup guide and the new-backup page."""
 
     def __init__(self, group, plan=None):
-        plan = plan or jobs.schedule("connect")
-        self.every = Adw.ComboRow(title="When", model=Gtk.StringList.new(
-            [jobs.EVERY_TEXT.get(e, e).capitalize() for e in jobs.EVERY]))
-        self.every.set_selected(jobs.EVERY.index(plan["every"]))
+        plan = plan or jobs.schedule(connect=True)
+        self.connect = SwitchRow(title="Back up when connected", active=plan["connect"])
+        self.every = Adw.ComboRow(title="Frequency", model=Gtk.StringList.new(
+            [text.capitalize() for text in jobs.EVERY.values()]))
+        self.every.set_selected(list(jobs.EVERY).index(plan["every"]))
         self.at = EntryRow(title="Time (24-hour)", text=plan["at"])
         self.day = Adw.ComboRow(title="Day", model=Gtk.StringList.new(
             [d.capitalize() for d in jobs.DAYS]))
         self.day.set_selected(jobs.DAYS.index(plan["day"]))
-        for item in (self.every, self.at, self.day):
+        for item in (self.connect, self.every, self.at, self.day):
             group.add(item)
         self.every.connect("notify::selected", lambda *_: self._show())
         self._show()
 
     def _show(self):
-        every = jobs.EVERY[self.every.get_selected()]
+        every = list(jobs.EVERY)[self.every.get_selected()]
         self.at.set_visible(every in ("daily", "weekly", "monthly"))
         self.day.set_visible(every == "weekly")
 
     def plan(self):
-        return jobs.schedule(jobs.EVERY[self.every.get_selected()], self.at.get_text().strip(),
-                             jobs.DAYS[self.day.get_selected()])
+        return jobs.schedule(list(jobs.EVERY)[self.every.get_selected()], self.at.get_text().strip(),
+                             jobs.DAYS[self.day.get_selected()], self.connect.get_active())
 
 
 def usual_folders():
@@ -290,11 +294,11 @@ class HomePage(Page):
         item.add_suffix(button("Set up", run=window.setup))
         group.add(item)
         switch = SwitchRow(title="Run jobs in the background",
-                               subtitle="For backup plans and live sync",
+                               subtitle="Until you close StowLock",
                                active=window.service == "active")
         switch.on_change(window.switch_service)
         group.add(switch)
-        bar = SwitchRow(title="Show backup progress", subtitle="When this window is closed", active=data["progress"])
+        bar = SwitchRow(title="Show backup progress", subtitle="In a small window", active=data["progress"])
         bar.on_change(window.switch_progress)
         group.add(bar)
         awake = SwitchRow(title="Keep the computer awake while copying",
@@ -313,8 +317,7 @@ class HomePage(Page):
 
     def job_row(self, job):
         window, working = self.window, self.window.working(job)
-        every = job["schedule"]["every"] if job["type"] == "backup" else ""
-        kind = (f"Backup, {jobs.EVERY_TEXT.get(every, every)}" if job["type"] == "backup"
+        kind = (f"Backup, {jobs.when(job['schedule'])}" if job["type"] == "backup"
                 else "Live sync" if job["live"] else "Manual sync")
         text = f"{kind} · {job['drive_label']}"
         if working:
@@ -331,7 +334,7 @@ class HomePage(Page):
         else:
             item.add_suffix(button("Run now", run=lambda: window.run_job(job)))
         resume = job.get("paused") and not working
-        if resume or (not job.get("halted") if working else job.get("live") or job["type"] == "backup" and every != "manual"):
+        if resume or (not job.get("halted") if working else jobs.automatic(job)):
             item.add_suffix(button(
                 icon="media-playback-start-symbolic" if resume else "media-playback-pause-symbolic",
                 tip=f"{'Resume' if resume else 'Pause'} {clean(job['name'])}", style="flat",
@@ -375,7 +378,7 @@ class NewBackupPage(FormPage):
     def form(self):
         group = self.group(text="Older versions are kept on the drive.")
         self.name = EntryRow(title="Name", text="My backup")
-        self.keep = NumberRow("Versions to keep", "0 keeps all", 30, 1000)
+        self.keep = NumberRow("Versions to keep", "0 keeps all", jobs.KEEP, 1000)
         group.add(self.name)
         group.add(self.drive)
         self.times = ScheduleRows(group)
@@ -387,7 +390,7 @@ class NewBackupPage(FormPage):
         job = jobs.add_backup(self.name.get_text(), self.folders.paths, self.drive.volume,
                               self.times.plan(), int(self.keep.get_value()))
         self.window.run_job(job)
-        if job["schedule"]["every"] != "manual":
+        if jobs.automatic(job):
             self.window.switch_service(True)  # plans cannot start by themselves without it
         return f"{job['name']} created"
 
@@ -519,27 +522,38 @@ class RestorePage(Page):
 
 
 class RestoreVersionPage(Page):
+    """Everything with one button, or chosen files to where they are wanted."""
+    SHOWN = 100  # more rows at once would be slow
+
     def __init__(self, window, item):
         self.item, self.runs = item, item["runs"][::-1]
         super().__init__(window, clean(item["name"]))
 
     def build(self):
+        self.rows, self.ticks, self.ticked, self.sizes, self.found = [], {}, set(), {}, []
         group = self.group()
         self.version = Adw.ComboRow(title="Version", model=Gtk.StringList.new([when(r) for r in self.runs]))
-        self.search = EntryRow(title="Find a file or folder")
-        group.add(self.version)
-        group.add(self.search)
-        self.files = self.group("Files")
-        self.rows, self.ticked, self.names = [], set(), []
         self.version.connect("notify::selected", lambda *_: self.load())
+        group.add(self.version)
+        self.whole = row("All files", "")
+        self.everything = button("Restore everything", style="suggested-action", run=lambda: self.in_place(()))
+        self.whole.add_suffix(self.everything)
+        group.add(self.whole)
+
+        group = self.group("Choose files")
+        self.all = Gtk.CheckButton(label="Select all")
+        self.all.connect("toggled", self.tick_all)
+        group.set_header_suffix(self.all)
+        self.search = EntryRow(title="Find a file or folder")
         self.search.on_change(self.show_files)
-        group = self.group()
-        box = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
-        box.append(button("Restore to a folder", style="suggested-action", run=self.ask_folder))
-        self.original = button("Restore to original place", run=self.in_place)
-        self.original.set_sensitive(self.item["computer"] == config.load()["computer"])
-        box.append(self.original)
-        group.add(box)
+        group.add(self.search)
+        self.chosen = row("None selected", "")
+        self.original = button("To original folders", run=lambda: self.in_place(self.choice()))
+        self.elsewhere = button("To another folder", run=self.ask_folder)
+        self.chosen.add_suffix(self.original)
+        self.chosen.add_suffix(self.elsewhere)
+        group.add(self.chosen)
+        self.files = self.group()
         self.load()
 
     @property
@@ -551,47 +565,88 @@ class RestoreVersionPage(Page):
         if not self.rows:
             self.rows = [loading("Reading the list of files")]
             self.files.add(self.rows[0])
+        self.ticked, self.sizes, self.why = set(), {}, ""
+        self.count()
 
         def done(data, error):
             if wanted != self.run_name:
                 return
-            self.ticked = set()
-            self.names = data or []
-            self.files.set_description(GLib.markup_escape_text(clean(said(error))) if error else
-                                       f"{files(len(self.names))}. Select none to restore all.")
+            self.sizes, sources = data or ({}, [])
+            self.why = said(error) if error else jobs.no_way_back(self.item, sources)
             self.show_files()
-        background(lambda: self.item["store"].files(wanted), done)
+        background(lambda: self.item["store"].contents(wanted), done)
 
     def show_files(self):
         for old in self.rows:
             self.files.remove(old)
         text = self.search.get_text().casefold()
-        found = [n for n in self.names if text in n.casefold()]
-        found.sort(key=lambda n: n not in self.ticked)
-        self.rows = []
-        for name in found[:100]:
+        self.found = [n for n in self.sizes if text in n.casefold()]
+        self.found.sort(key=lambda n: n not in self.ticked)
+        self.rows, self.ticks = [], {}
+        for name in self.found[:self.SHOWN]:
             line = row(os.path.basename(name), os.path.dirname(name))
-            tick = Gtk.CheckButton(active=name in self.ticked, valign=Gtk.Align.CENTER)
-            tick.connect("toggled", lambda t, n=name: (self.ticked.add if t.get_active()
-                                                       else self.ticked.discard)(n))
+            tick = self.ticks[name] = Gtk.CheckButton(active=name in self.ticked, valign=Gtk.Align.CENTER)
+            tick.connect("toggled", self.tick, name)
             line.add_prefix(tick)
             line.set_activatable_widget(tick)
             self.rows.append(line)
-        if len(found) > 100:
-            self.rows.append(row(f"{len(found) - 100} more", "Search to narrow the list"))
+        if len(self.found) > self.SHOWN:
+            self.rows.append(row(f"{len(self.found) - self.SHOWN:,} more", "Search to narrow the list"))
         for line in self.rows:
             self.files.add(line)
+        self.count()
+
+    def tick(self, button, name):
+        (self.ticked.add if button.get_active() else self.ticked.discard)(name)
+        self.count()
+
+    def tick_all(self, button):
+        """Everything that the search finds, also what the list has no room for."""
+        if self.counting:
+            return
+        (self.ticked.update if button.get_active() else self.ticked.difference_update)(self.found)
+        self.counting = True
+        for name, tick in self.ticks.items():
+            tick.set_active(name in self.ticked)
+        self.counting = False
+        self.count()
+
+    counting = False
+
+    def count(self):
+        """Say how much is chosen, and offer only what is possible."""
+        if self.counting:
+            return
+        self.counting = True
+        some = sum(n in self.ticked for n in self.found)
+        self.all.set_active(bool(some) and some == len(self.found))
+        self.all.set_inconsistent(0 < some < len(self.found))
+        self.all.set_sensitive(bool(self.found))
+        self.counting = False
+        number, possible = len(self.ticked), bool(self.sizes) and not self.why
+        self.whole.set_subtitle(GLib.markup_escape_text(
+            self.why or (f"{files(len(self.sizes))} ({size(sum(self.sizes.values()))}), to the original folders"
+                         if self.sizes else "")))
+        self.everything.set_sensitive(possible)
+        self.chosen.set_title(f"{files(number)} selected" if number else "None selected")
+        self.chosen.set_subtitle(size(sum(self.sizes[n] for n in self.ticked)) if number else "")
+        self.original.set_sensitive(possible and number > 0)
+        self.elsewhere.set_sensitive(number > 0)
+
+    def choice(self):
+        """The ticked files, or nothing for all of them."""
+        return () if len(self.ticked) == len(self.sizes) else sorted(self.ticked)
 
     def ask_folder(self):
-        choose_folder(self.window, "Restore into", self.start)
+        choose_folder(self.window, "Restore into", lambda folder: self.start(self.choice(), folder))
 
-    def in_place(self):
-        self.window.confirm("Restore to the original place?",
-                            "Files there that differ are kept and renamed.", "Restore",
-                            lambda: self.start(None))
+    def in_place(self, only):
+        self.window.confirm(f"Restore {files(len(only) or len(self.sizes))}?",
+                            "Files in the original folders that differ are kept and renamed.", "Restore",
+                            lambda: self.start(only, None))
 
-    def start(self, target):
-        item, run, only = self.item, self.run_name, sorted(self.ticked)
+    def start(self, only, target):
+        item, run = self.item, self.run_name
         self.window.work("restore", "Restore", lambda: jobs.restore(item, run, only, target))
         self.window.back("Restore started")
 
@@ -1028,7 +1083,8 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="StowLock", default_width=640, default_height=760)
         self.drives, self.problem, self.service, self.running = [], "", "unknown", set()
         self.live, self.own, self.problems = {}, set(), 0  # backups of all programs, and which of them run in this one
-        self.pages, self.said = [], []
+        self.pages, self.said, self.tucked = [], [], []
+        status.leave(())
         self.add_css_class("stowlock")
         self.toasts = Adw.ToastOverlay(vexpand=True)
         self.stack, self.strip = Gtk.Stack(transition_duration=SWITCH), Strip()
@@ -1071,22 +1127,59 @@ class Window(Adw.ApplicationWindow):
 
     def _tick(self):
         self.refresh()
+        self._icon()
         return True
 
     def _closing(self, _):
-        if self.running:
-            self.confirm("Stop the work in progress?",
-                         "The rest is copied next time.",
-                         "Close", self.destroy)
-            return True
+        if self.running or self.live:
+            self.confirm("Exit StowLock?", "The restore in progress stops." if "restore" in self.running else
+                         "The copy in progress stops. The rest is copied next time.", "Exit", self.exit)
+        else:
+            self.exit()
+        return True
+
+    def exit(self):
+        """Also ends the background jobs, until the drive is connected again or StowLock is opened."""
+        working = {job["drive"] for job in config.load()["jobs"] if self.working(job)}
+        status.leave(working | {v.uuid for v in self.volumes()})
         for timer in self.timers:
             GLib.source_remove(timer)
-        return False
+        self.tucked = []
+        self._icon()
+        self.destroy()
+
+    def minimized(self):
+        surface = self.get_surface()
+        return bool(surface and surface.get_state() & Gdk.ToplevelState.MINIMIZED)
 
     def _show(self):
         """Backups that start while nobody can see this window show their progress in a small one."""
-        state = self.get_surface().get_state()
-        self.notice.show(not state & (Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)))
+        surface = self.get_surface()
+        if not surface:
+            return  # it is closing
+        hidden = Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)
+        self.notice.show(not surface.get_state() & hidden)
+        if WINDOWS and self.minimized() and not self.tucked:
+            later(250, self._tuck)  # after it has moved down
+        elif self.tucked and not self.minimized():
+            self.tucked = []
+            self._icon()
+
+    def _tuck(self):
+        """Minimizing puts StowLock next to the clock on Windows, and not on the taskbar."""
+        if self.get_mapped() and self.minimized() and not self.tucked:  # its state changes more than once
+            self.tucked = own.tuck_away()
+            self._icon()
+
+    def _icon(self):
+        """The background program shows the icon, if it runs."""
+        if WINDOWS:
+            own.tray.show(bool(self.tucked) and own.state() != "active")
+
+    def come_back(self):
+        if self.tucked:
+            own.bring_back(self.tucked)
+        self.present()
 
     def _follow(self):
         """Show how far all backups are, whichever program runs them."""
@@ -1096,7 +1189,7 @@ class Window(Adw.ApplicationWindow):
         for key in set(before) - set(self.live):
             if key in self.own:
                 self.own.discard(key)  # work() tells about it
-            else:
+            elif not before[key].get("quiet"):
                 background(lambda key=key: config.history(1, key), lambda found, _, key=key: found and self._ended(found[0]))
         if set(before) != set(self.live):
             self.refresh()
@@ -1316,15 +1409,18 @@ class App(Adw.Application):
         animate_windows()
         apply_theme(config.load()["theme"])
         Gtk.Window.set_default_icon_name("stowlock")
-        (self.get_active_window() or Window(self)).present()
+        (self.window() or Window(self)).come_back()
+
+    def window(self):
+        return next((w for w in self.get_windows() if isinstance(w, Window)), None)
 
 
 def main(arrived=False):
     app = App()
     if WINDOWS:
-        from ..windows import service
-        if not service.when_shown(lambda: GLib.idle_add(lambda: app.activate() and False)):
+        if not own.when_shown(lambda: GLib.idle_add(lambda: app.activate() and False)):
             return 0
+        own.listen(own.LEAVE, lambda: GLib.idle_add(lambda: app.window() and app.window().exit() and False))
         if arrived:  # opened by the background program, which may not put it in front by itself
-            GLib.timeout_add(600, lambda: service.lift() and False)
+            GLib.timeout_add(600, lambda: own.lift() and False)
     return app.run(sys.argv[:1])

@@ -56,6 +56,10 @@ def load():
     data.setdefault("computer", f"{safe_name(socket.gethostname(), 'Computer')} "
                                 f"({'Windows' if system.WINDOWS else 'Ubuntu'})")
     data.setdefault("jobs", [])
+    for plan in (job["schedule"] for job in data["jobs"] if "schedule" in job):
+        if plan["every"] == "connect":  # it was one of the frequencies until version 0.7.0
+            plan.update(every="manual", connect=True)
+        plan.setdefault("connect", False)
     data.setdefault("imports", [])
     data.setdefault("progress", True)
     data.setdefault("theme", "system")

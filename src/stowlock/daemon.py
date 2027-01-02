@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta
 
-from . import config, drives, fsops, jobs, security, sync
+from . import config, drives, fsops, jobs, security, status, sync
 from .popup import Popup, files, open_window, result_text
 from .system import WINDOWS, clean
 
@@ -36,8 +36,8 @@ def notify(title, text):
 
 
 class Service:
-    def __init__(self, clock=time.monotonic, tell=notify, popup=Popup, show=open_window):
-        self.clock, self.tell, self.popup, self.show = clock, tell, popup, show
+    def __init__(self, clock=time.monotonic, tell=notify, popup=Popup, show=open_window, icon=lambda on: None):
+        self.clock, self.tell, self.popup, self.show, self.icon = clock, tell, popup, show, icon
         self.attached, self.blank = None, {}
         self.arrived, self.served, self.begun = {}, set(), False
         self.watchers, self.dirty, self.checked, self.retry = {}, {}, {}, {}
@@ -80,15 +80,17 @@ class Service:
         ready = {v.uuid: v for v in listing if v.mount and os.path.ismount(v.mount)}
         self._protected(data)
         self._arrivals(ready, data["jobs"], now)
-        active = set()
+        active, resting = set(), status.left()
+        self.icon(any(j["drive"] in set(ready) - resting for j in data["jobs"]))
         for job in data["jobs"]:
-            if job["drive"] not in ready or job.get("paused"):
+            if job["drive"] not in ready or job["drive"] in resting or job.get("paused"):
                 continue
             key = job["id"]
             waiting = self.retry.get(key, 0) > self.clock()
             if job["type"] == "backup":
-                if not waiting and (self._just_connected(job, now) or jobs.is_due(job, now)):
-                    self._backup(job, ready[job["drive"]].label, data["progress"])
+                connected = self._just_connected(job, now)
+                if not waiting and (connected or jobs.is_due(job, now)):
+                    self._backup(job, ready[job["drive"]].label, data["progress"], connected)
             elif job["live"]:
                 active.add(key)
                 self._live(job, ready[job["drive"]].mount, waiting)
@@ -96,7 +98,7 @@ class Service:
             self._drop(key)
         for rule in data["imports"]:
             card, drive = ready.get(rule["source"]), ready.get(rule["drive"])
-            if card and drive and card.uuid not in self.seen:
+            if card and drive and card.uuid not in self.seen and drive.uuid not in resting:
                 done = self._run("import", f"Import from {card.label}",
                                  lambda: jobs.run_import(card, drive))
                 if done and done.copied:
@@ -130,32 +132,46 @@ class Service:
         for uuid in set(self.arrived) - set(ready):
             del self.arrived[uuid]
             self.served -= {job["id"] for job in listed if job["drive"] == uuid}
+        resting = status.left()
+        if resting - set(ready):
+            status.leave(resting & set(ready))  # StowLock works again at the next connection
 
     def _just_connected(self, job, now):
         """Once per connection, unless it was already run by hand since."""
-        if job["schedule"]["every"] != "connect" or job["id"] in self.served:
+        if not job["schedule"]["connect"] or job["id"] in self.served:
             return False
         return not jobs.done_since(job, self.arrived[job["drive"]], now)
 
-    def _backup(self, job, label, show):
+    def _backup(self, job, label, show, connected):
         key, name = job["id"], job["name"]
-        connected = job["schedule"]["every"] == "connect"
+        often = not connected and job["schedule"]["every"] in jobs.MINUTES  # it only speaks up about problems
+        show = show and not often
         # A scheduled run, or a repeat after a failure, only shows up if it copies something.
         window = self.popup(name, label, connected and key not in self.told, lambda: self.tell(
             f"Backup started: {name}", f"Backing up to {label}. You will be told when it is complete"))
         try:
-            result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None,
-                                                           last=job.get("last_ok")))
+            result = self._run(key, name, lambda: jobs.run(key, quiet=often, meter=window.report if show else None,
+                                                           last=job.get("last_ok"), stop=self._stop(job)))
             if result is False:
                 if key in self.told:
                     window.finish(False, self.told[key])
                 return
             self.served.add(key)
             window.finish(True, result_text(result))
-            if connected or result.changed or result.problems:
+            if not often and (connected or result.changed or result.problems):
                 self.tell(f"Backup complete: {name}", result_text(result))
+            elif often and result.problems:
+                self._tell_once((key, "files"), f"{name} is not complete",
+                                f"{files(len(result.problems))} could not be copied. See Reports in StowLock")
+            if not result.problems:
+                self.told.pop((key, "files"), None)
         finally:
             window.close()
+
+    @staticmethod
+    def _stop(job):
+        """Ends what runs once the user exits StowLock."""
+        return lambda: job["drive"] in status.left()
 
     def _live(self, job, mount, waiting):
         key, now = job["id"], self.clock()
@@ -171,7 +187,7 @@ class Service:
         if (quiet or now - self.checked.get(key, now) >= FULL_CHECK) and not waiting:
             self.dirty.pop(key, None)
             self.checked[key] = now
-            self._run(key, job["name"], lambda: jobs.run(key, quiet=True))
+            self._run(key, job["name"], lambda: jobs.run(key, quiet=True, stop=self._stop(job)))
         self.checked.setdefault(key, now)
 
     def close(self):
@@ -205,15 +221,19 @@ def main():
         if end.second:
             return 0
         own.log_to_file()
-        service = Service()
+        status.leave(())
+        service = Service(icon=lambda working: own.tray.show(working or own.window_open()))
+        own.tray.leave = lambda: status.leave(list(service.arrived))
         while not end.wait(2):
             _serve(service)
         service.close()
+        own.tray.show(False)
         end.close()
         return 0
     stop = []
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stop.append(1))
+    status.leave(())
     service, began = Service(), _files()
     print("StowLock service started", flush=True)
     while not stop and _files() == began:
@@ -241,6 +261,8 @@ def service_state():
 
 
 def service_switch(on):
+    if on:
+        status.leave(())
     if WINDOWS:
         own.switch(on)
         return

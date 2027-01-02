@@ -1,4 +1,4 @@
-"""What StowLock's programs tell each other: how far a backup is, and whether the window is on the screen.
+"""What StowLock's programs tell each other: how far a backup is, whether the window is on the screen, and its end.
 
 Each note is kept by the program that wrote it. After a crash nobody holds it any more, and it counts for nothing.
 """
@@ -70,14 +70,14 @@ def _held(name, looks=1):
 
 
 @contextlib.contextmanager
-def sharing(job):
+def sharing(job, quiet=False, doing="Backing up"):
     """Gives a function that lets every program know how far this job is."""
     note = None
     with contextlib.suppress(OSError):
         note = Note(job["id"])
     try:
-        yield throttled(lambda state: note.write({**state, "title": job["name"], "drive": job["drive_label"]}),
-                        OFTEN) if note else lambda state: None
+        yield throttled(lambda state: note.write({**state, "title": job["name"], "drive": job["drive_label"],
+                                                  "quiet": quiet, "doing": doing}), OFTEN) if note else lambda state: None
     finally:
         if note:
             note.close()
@@ -115,3 +115,27 @@ class Window:
 
 def window_shown():
     return _held("window", 3)
+
+
+def leave(drives):
+    """The user has exited StowLock. Nothing starts by itself on these drives until they are connected again
+    or the main window opens."""
+    path = _place("closed")
+    with contextlib.suppress(OSError):
+        if not drives:
+            with contextlib.suppress(FileNotFoundError):
+                system.patient(os.unlink, path)
+            return
+        os.makedirs(_place(), mode=0o700, exist_ok=True)
+        with open(path + ".new", "w", encoding="utf-8") as file:
+            json.dump(sorted(drives), file)
+        system.patient(os.replace, path + ".new", path)
+
+
+def left():
+    """The drives that were connected when the user exited StowLock."""
+    try:
+        with open(system.reading(_place("closed")), encoding="utf-8") as file:
+            return set(json.load(file))
+    except (OSError, ValueError, TypeError):
+        return set()

@@ -9,10 +9,10 @@ import time
 import winreg
 from ctypes import wintypes as w
 
-from .. import config, system
+from .. import config, status, system
 from . import api
 
-RUNNING, SHOW = "Local\\StowLock-background", "Local\\StowLock-show"
+RUNNING, SHOW, LEAVE = (f"Local\\StowLock-{name}" for name in ("background", "show", "leave"))
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
@@ -28,7 +28,7 @@ def signal(name):
     handle = _event(name, existing=True)
     if not handle:
         return False
-    ctypes.windll.user32.AllowSetForegroundWindow(w.DWORD(-1 & 0xFFFFFFFF))
+    ctypes.windll.user32.AllowSetForegroundWindow(w.DWORD(-1 & 0xFFFFFFFF))  # the other one may come to the front
     api.kernel32.SetEvent(handle)
     api.kernel32.CloseHandle(handle)
     return True
@@ -70,10 +70,14 @@ def switch(on):
     _wait("active" if on else "inactive")
 
 
-def stop():
-    """Only for now: it starts again with the next session."""
+def stop(seconds=10):
+    """Close everything, only for now: the background program starts again with the next session."""
+    signal(LEAVE)
     signal(RUNNING)
     _wait("inactive")
+    end = time.monotonic() + seconds
+    while window_open() and time.monotonic() < end:
+        time.sleep(0.1)
 
 
 def _others(path):
@@ -94,16 +98,10 @@ def _others(path):
 def quit_all(path, seconds=15):
     """Close StowLock's windows and wait for all of its programs, as they keep its files in use.
     False when one is still there."""
-    others, user32 = _others(path), ctypes.WinDLL("user32")
-    user32.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
-
-    def each(window, _):
-        owner = w.DWORD()
-        user32.GetWindowThreadProcessId(w.HWND(window), ctypes.byref(owner))
-        if owner.value in others and user32.IsWindowVisible(w.HWND(window)):
-            user32.PostMessageW(window, 0x10, 0, 0)  # as if someone clicked on its X
-        return True
-    user32.EnumWindows(ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(each), 0)
+    others = _others(path)
+    signal(LEAVE)  # the main window, which would first ask when something is being copied
+    for window in _windows_of(others):
+        user32.PostMessageW(window, CLOSE, 0, 0)  # as if someone clicked on its X
     end, gone = time.monotonic() + seconds, True
     for handle in others.values():
         left = max(0, int((end - time.monotonic()) * 1000))
@@ -133,40 +131,81 @@ def log_to_file():
                                    errors="backslashreplace", buffering=1)
 
 
-def when_shown(run):
-    """Call run() whenever StowLock is started again while its window is open. False if one is open already."""
-    handle, second = _event(SHOW)
+def listen(name, run):
+    """Call run() whenever another StowLock program signals this name. False if one listens already."""
+    handle, second = _event(name)
     if second:
         api.kernel32.CloseHandle(handle)
-        return not signal(SHOW)
+        return False
 
-    def listen():
+    def wait():
         while api.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
             run()
-    threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=wait, daemon=True).start()
     return True
+
+
+def when_shown(run):
+    """Call run() whenever StowLock is started again while its window is open. False if one is open already."""
+    return listen(SHOW, run) or not signal(SHOW)
+
+
+def window_open():
+    """Whether the main window is there, on the screen or next to the clock."""
+    handle = _event(SHOW, existing=True)
+    if handle:
+        api.kernel32.CloseHandle(handle)
+    return bool(handle)
+
+
+def reveal():
+    """Bring the main window back, or open it."""
+    signal(SHOW) or start()
+
+
+def _windows_of(programs):
+    """The windows of these programs that are on the screen or the taskbar."""
+    found = []
+
+    def each(window, _):
+        owner = w.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value in programs and user32.IsWindowVisible(window):
+            found.append(window)
+        return True
+    user32.EnumWindows(_Each(each), 0)
+    return found
 
 
 def lift():
     """Put StowLock's window above the others, without taking the keyboard from anyone."""
-    user32 = ctypes.WinDLL("user32")
-    user32.SetWindowPos.argtypes = (w.HWND, w.HWND, *[ctypes.c_int] * 4, w.UINT)
-
-    def each(window, _):
-        owner = w.DWORD()
-        user32.GetWindowThreadProcessId(w.HWND(window), ctypes.byref(owner))
-        if owner.value == os.getpid() and user32.IsWindowVisible(w.HWND(window)):
-            for place in (-1, -2):  # above everything, then an ordinary window again
-                user32.SetWindowPos(window, w.HWND(place), 0, 0, 0, 0, 0x13)
-        return True
-    user32.EnumWindows(ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(each), 0)
+    for window in _windows_of([os.getpid()]):
+        for place in (-1, -2):  # above everything, then an ordinary window again
+            user32.SetWindowPos(window, place, 0, 0, 0, 0, 0x13)
 
 
-# ---------- messages in the corner of the screen ----------
+def tuck_away():
+    """Take this program's minimized windows off the taskbar. Returns what bring_back() needs."""
+    found = [window for window in _windows_of([os.getpid()]) if user32.IsIconic(window)]
+    for window in found:
+        user32.ShowWindow(window, 0)
+    return found
+
+
+def bring_back(windows):
+    for window in windows:
+        user32.ShowWindow(window, 9)
+        user32.SetForegroundWindow(window)
+    lift()
+
+
+# ---------- next to the clock ----------
 
 _Procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
-CLICKED, GONE = 0x405, (0x403, 0x404)
-CALLBACK = 0x8001
+_Each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+ADD, CHANGE, REMOVE = 0, 1, 2
+CALLBACK, LEFT, RIGHT, CLICKED, GONE = 0x8001, 0x202, 0x205, 0x405, (0x403, 0x404)
+COMMAND, CLOSE, OPEN, EXIT = 0x111, 0x10, 1, 2
 
 
 class _Class(ctypes.Structure):
@@ -182,11 +221,59 @@ class _Notice(ctypes.Structure):
                 ("guid", ctypes.c_ubyte * 16), ("balloon", w.HICON)]
 
 
-def notify(title, text, seconds=12, clicked=None):
-    """Show a message. Clicking it opens StowLock."""
-    shown = threading.Event()
-    threading.Thread(target=_notice, args=(title, text, seconds, clicked or start, shown), daemon=True).start()
-    return shown.wait(3)
+user32 = api._library("user32", {
+    "EnumWindows": (w.BOOL, _Each, w.LPARAM),
+    "GetWindowThreadProcessId": (w.DWORD, w.HWND, ctypes.c_void_p),
+    "IsWindowVisible": (w.BOOL, w.HWND),
+    "IsIconic": (w.BOOL, w.HWND),
+    "ShowWindow": (w.BOOL, w.HWND, ctypes.c_int),
+    "SetForegroundWindow": (w.BOOL, w.HWND),
+    "SetWindowPos": (w.BOOL, w.HWND, w.HWND, *[ctypes.c_int] * 4, w.UINT),
+    "PostMessageW": (w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM),
+    "DefWindowProcW": (ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM),
+    "RegisterClassW": (w.ATOM, ctypes.c_void_p),
+    "UnregisterClassW": (w.BOOL, w.LPCWSTR, w.HINSTANCE),
+    "RegisterWindowMessageW": (w.UINT, w.LPCWSTR),
+    "CreateWindowExW": (w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[ctypes.c_int] * 4, w.HWND, w.HMENU,
+                        w.HINSTANCE, ctypes.c_void_p),
+    "DestroyWindow": (w.BOOL, w.HWND),
+    "LoadIconW": (w.HICON, w.HINSTANCE, ctypes.c_void_p),
+    "GetMessageW": (w.BOOL, ctypes.c_void_p, w.HWND, w.UINT, w.UINT),
+    "PeekMessageW": (w.BOOL, ctypes.c_void_p, w.HWND, w.UINT, w.UINT, w.UINT),
+    "DispatchMessageW": (ctypes.c_ssize_t, ctypes.c_void_p),
+    "PostQuitMessage": (None, ctypes.c_int),
+    "CreatePopupMenu": (w.HMENU,),
+    "AppendMenuW": (w.BOOL, w.HMENU, w.UINT, ctypes.c_size_t, w.LPCWSTR),
+    "SetMenuDefaultItem": (w.BOOL, w.HMENU, w.UINT, w.UINT),
+    "TrackPopupMenu": (w.BOOL, w.HMENU, w.UINT, *[ctypes.c_int] * 3, w.HWND, ctypes.c_void_p),
+    "DestroyMenu": (w.BOOL, w.HMENU),
+    "GetCursorPos": (w.BOOL, ctypes.c_void_p),
+})
+shell32 = api._library("shell32", {
+    "ExtractIconW": (w.HICON, w.HINSTANCE, w.LPCWSTR, w.UINT),
+    "Shell_NotifyIconW": (w.BOOL, w.DWORD, ctypes.c_void_p),
+})
+
+
+@contextlib.contextmanager
+def _unseen(procedure):
+    """A window nobody sees, for the messages about an icon. Gives the window and StowLock's icon."""
+    instance, name = api.kernel32.GetModuleHandleW(None), f"StowLock{time.monotonic_ns()}"
+    made = _Class(procedure=_Procedure(procedure), instance=instance, name=name)
+    user32.RegisterClassW(ctypes.byref(made))
+    window = user32.CreateWindowExW(0, name, "StowLock", 0, 0, 0, 0, 0, None, None, instance, None)
+    icon = shell32.ExtractIconW(instance, sys.executable, 0) or user32.LoadIconW(None, 32512)
+    try:
+        yield window, icon
+    finally:
+        user32.DestroyWindow(window)
+        user32.UnregisterClassW(name, instance)
+
+
+def _icon(action, window, flags, icon=None, title="", text=""):
+    return bool(shell32.Shell_NotifyIconW(action, ctypes.byref(_Notice(
+        ctypes.sizeof(_Notice), window, 1, flags, CALLBACK, icon, "StowLock", 0, 0, _first(text, 255), 0,
+        _first(title, 63), 0))))
 
 
 def _first(text, room):
@@ -194,38 +281,97 @@ def _first(text, room):
     return text.encode("utf-16-le", "surrogatepass")[:room * 2].decode("utf-16-le", "ignore")
 
 
-def _notice(title, text, seconds, clicked, shown):
-    user32, shell32 = ctypes.WinDLL("user32"), ctypes.WinDLL("shell32")
-    user32.DefWindowProcW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
-    user32.DefWindowProcW.restype = ctypes.c_ssize_t
-    user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = w.HWND, (
-        w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[ctypes.c_int] * 4, w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
-    user32.DestroyWindow.argtypes, user32.UnregisterClassW.argtypes = (w.HWND,), (w.LPCWSTR, w.HINSTANCE)
-    user32.LoadIconW.restype, user32.LoadIconW.argtypes = w.HICON, (w.HINSTANCE, ctypes.c_void_p)
-    shell32.ExtractIconW.restype, shell32.ExtractIconW.argtypes = w.HICON, (w.HINSTANCE, w.LPCWSTR, w.UINT)
+class Tray:
+    """StowLock's icon. A click opens the window, and a right click shows a menu with Exit."""
+
+    def __init__(self):
+        self.window, self.thread = None, None
+        self.leave = lambda: None  # what Exit does before the main window goes away
+
+    def show(self, on):
+        if on and not self.thread:
+            ready = threading.Event()
+            self.thread = threading.Thread(target=self._serve, args=(ready,), daemon=True)
+            self.thread.start()
+            ready.wait(5)
+        elif not on and self.thread:
+            user32.PostMessageW(self.window, CLOSE, 0, 0)
+            self.thread.join(5)
+            self.thread = None
+
+    def tell(self, title, text):
+        """Show a message at the icon. False while there is none."""
+        return bool(self.thread and self.window) and _icon(CHANGE, self.window, 0x10, None, title, text)
+
+    def _serve(self, ready):
+        again = user32.RegisterWindowMessageW("TaskbarCreated")  # the taskbar was started again, without our icon
+
+        def procedure(window, message, a, b):
+            if message == CALLBACK and b & 0xFFFF in (LEFT, CLICKED):
+                reveal()
+            elif message == CALLBACK and b & 0xFFFF == RIGHT:
+                self._menu(window)
+            elif message == COMMAND and a & 0xFFFF == OPEN:
+                reveal()
+            elif message == COMMAND and a & 0xFFFF == EXIT:
+                self.leave()
+                signal(LEAVE)
+            elif message == CLOSE:
+                user32.PostQuitMessage(0)
+                return 0
+            elif message == again:
+                _icon(ADD, window, 0x1 | 0x2 | 0x4, icon)
+            return user32.DefWindowProcW(window, message, a, b)
+        with _unseen(procedure) as (self.window, icon):
+            _icon(ADD, self.window, 0x1 | 0x2 | 0x4, icon)
+            ready.set()
+            message = w.MSG()
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                user32.DispatchMessageW(ctypes.byref(message))
+            _icon(REMOVE, self.window, 0)
+            self.window = None
+
+    def _menu(self, window):
+        menu, place = user32.CreatePopupMenu(), w.POINT()
+        user32.AppendMenuW(menu, 0, OPEN, "Open StowLock")
+        user32.AppendMenuW(menu, 0, EXIT, "Stop copying and exit" if status.running() else "Exit")
+        user32.SetMenuDefaultItem(menu, OPEN, 0)
+        user32.GetCursorPos(ctypes.byref(place))
+        user32.SetForegroundWindow(window)  # otherwise the menu would stay when someone clicks next to it
+        user32.TrackPopupMenu(menu, 0x2, place.x, place.y, 0, window, None)
+        user32.PostMessageW(window, 0, 0, 0)
+        user32.DestroyMenu(menu)
+
+
+tray = Tray()
+
+
+def notify(title, text, seconds=12):
+    """Show a message in the corner of the screen. Clicking it opens StowLock."""
+    if tray.tell(title, text):
+        return True
+    shown = threading.Event()
+    threading.Thread(target=_notice, args=(title, text, seconds, shown), daemon=True).start()
+    return shown.wait(3)
+
+
+def _notice(title, text, seconds, shown):
+    """A message needs an icon, so this one only stays as long as its message."""
     over = []
 
     def procedure(window, message, a, b):
         if message == CALLBACK and b & 0xFFFF == CLICKED:
             over.append(1)
-            clicked()
+            reveal()
         elif message == CALLBACK and b & 0xFFFF in GONE:
             over.append(1)
         return user32.DefWindowProcW(window, message, a, b)
-    instance, name = api.kernel32.GetModuleHandleW(None), f"StowLock{time.monotonic_ns()}"
-    made = _Class(procedure=_Procedure(procedure), instance=instance, name=name)
-    user32.RegisterClassW(ctypes.byref(made))
-    window = user32.CreateWindowExW(0, name, "StowLock", 0, 0, 0, 0, 0, None, None, instance, None)
-    icon = shell32.ExtractIconW(instance, sys.executable, 0) or user32.LoadIconW(None, 32512)
-    notice = _Notice(ctypes.sizeof(_Notice), window, 1, 0x1 | 0x2 | 0x4 | 0x10, CALLBACK, icon, "StowLock", 0, 0,
-                     _first(text, 255), 0, _first(title, 63), 0)
-    if shell32.Shell_NotifyIconW(0, ctypes.byref(notice)):
-        shown.set()
-    message, end = w.MSG(), time.monotonic() + seconds
-    while not over and time.monotonic() < end:
-        while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
-            user32.DispatchMessageW(ctypes.byref(message))
-        time.sleep(0.05)
-    shell32.Shell_NotifyIconW(2, ctypes.byref(notice))
-    user32.DestroyWindow(window)
-    user32.UnregisterClassW(name, instance)
+    with _unseen(procedure) as (window, icon):
+        if _icon(ADD, window, 0x1 | 0x2 | 0x4 | 0x10, icon, title, text):
+            shown.set()
+        message, end = w.MSG(), time.monotonic() + seconds
+        while not over and time.monotonic() < end:
+            while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                user32.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.05)
+        _icon(REMOVE, window, 0)

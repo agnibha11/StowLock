@@ -11,8 +11,10 @@ from . import config, drives, fsops, importer, status, sync, system
 from .awake import awake
 from .backup import BackupSet
 
-EVERY = ("connect", "manual", "hourly", "daily", "weekly", "monthly")
-EVERY_TEXT = {"connect": "when connected", "manual": "only by hand"}
+EVERY = {"10min": "every 10 minutes", "30min": "every 30 minutes", "hourly": "every hour", "daily": "every day",
+         "weekly": "every week", "monthly": "every month", "manual": "no schedule"}
+MINUTES = {"10min": 10, "30min": 30, "hourly": 60}  # these count from the last run, and the others go by the clock
+KEEP = 15  # versions of a new backup plan
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -42,27 +44,49 @@ class Removed(Stopped):
         super().__init__("Stopped, as the job was removed")
 
 
+class Left(Stopped):
+    def __init__(self):
+        super().__init__("Stopped, as StowLock was closed")
+
+
 class Changed(Exception):
     """Other folders were chosen while the job ran, so it starts over with them."""
 
 
-def schedule(every="daily", at="18:00", day="monday"):
+def schedule(every="daily", at="18:00", day="monday", connect=False):
+    """connect: also each time the drive is connected. Until version 0.7.0 it was one of the values for every."""
+    if every == "connect":
+        every, connect = "manual", True
     if every not in EVERY:
         raise JobError("choose one of: " + ", ".join(EVERY))
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
         raise JobError("the time must look like 18:30")
     if day not in DAYS:
         raise JobError("the day must be a weekday name such as monday")
-    return {"every": every, "at": at, "day": day}
+    return {"every": every, "at": at, "day": day, "connect": bool(connect)}
+
+
+def when(plan):
+    """A schedule in words."""
+    if plan["every"] == "manual":
+        return "when connected" if plan["connect"] else "only by hand"
+    return EVERY[plan["every"]] + (" and when connected" if plan["connect"] else "")
+
+
+def automatic(job):
+    """Whether a job ever starts by itself."""
+    if job["type"] == "sync":
+        return job["live"]
+    return job["schedule"]["every"] != "manual" or job["schedule"]["connect"]
 
 
 def last_due(plan, now):
-    """The most recent moment this schedule should have run, or None."""
+    """The most recent moment this schedule should have run, or None. The service handles connections."""
     every = plan["every"]
-    if every in ("manual", "connect"):  # the service handles connections
+    if every == "manual":
         return None
-    if every == "hourly":
-        return now.replace(minute=0, second=0, microsecond=0)
+    if every in MINUTES:
+        return now - timedelta(minutes=MINUTES[every])
     hour, minute = map(int, plan["at"].split(":"))
     due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if every == "daily":
@@ -86,6 +110,8 @@ def done_since(job, moment, now):
 
 def is_due(job, now):
     due = last_due(job["schedule"], now) if job["type"] == "backup" else None
+    if due and job["schedule"]["every"] in MINUTES:
+        due -= timedelta(seconds=job.get("took", 0))  # the break begins when a backup ends, however long it takes
     return due is not None and not done_since(job, due, now)
 
 
@@ -150,7 +176,7 @@ def _check_keep(keep):
         raise JobError("the number of versions cannot be negative")
 
 
-def add_backup(name, sources, volume, plan=None, keep=30, excludes=()):
+def add_backup(name, sources, volume, plan=None, keep=KEEP, excludes=()):
     paths = _checked_sources(sources, volume.mount)
     _check_keep(keep)
     return _add("backup", name, volume, {
@@ -258,13 +284,15 @@ def _moved(job, now):
     return any(now.get(part) != job.get(part) for part in ("sources", "path", "excludes"))
 
 
-def _watched(job, *calls):
+def _watched(job, stop, *calls):
     """Wrap progress callbacks, so that the user can also pause, change or remove a job that runs."""
     last = [time.monotonic()]
 
     def report(*args):
         if time.monotonic() - last[0] >= 1:
             last[0] = time.monotonic()
+            if stop and stop():
+                raise Left
             now = _now(job)
             if now is None:
                 raise Removed
@@ -286,10 +314,11 @@ def away(job, volumes):
     return "waiting for the drive"
 
 
-def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=...):
+def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=..., stop=None):
     """Run one job now. Returns a fsops.Result.
 
     last is its last_ok when the caller decided to run it. If it has run since then, that is enough.
+    A quiet run is only reported when there is something new to say. It ends early once stop() is true.
     """
     job = get(key)
     volumes = drives.volumes()
@@ -306,11 +335,11 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=.
             pause(job["id"])  # it goes on now
             job["halted"] = False
         # The report is there before the other programs see that the run has ended.
-        with status.sharing(job) if job["type"] == "backup" else contextlib.nullcontext() as share:
+        with status.sharing(job, quiet) if job["type"] == "backup" else contextlib.nullcontext() as share:
             try:
                 while True:
                     try:
-                        _round(job, mount, whole, allow_deletes, progress, share, meter)
+                        _round(job, mount, whole, allow_deletes, stop, progress, share, meter)
                         break
                     except Changed:
                         job = _now(job)
@@ -322,18 +351,25 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=.
             except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
                 if isinstance(error, OSError) and not os.path.isdir(mount):
                     error = OSError(errno.ENODEV, fsops.UNPLUGGED)
-                config.report(job["id"], job["name"], whole, error)
+                if not quiet or _news(job, whole, fsops.tell(error)):
+                    config.report(job["id"], job["name"], whole, error)
                 raise error
-            if not quiet or whole.changed or whole.problems:
+            if not quiet or _news(job, whole):
                 config.report(job["id"], (_now(job) or job)["name"], whole)
     with contextlib.suppress(OSError):
         config.leave_card(mount)  # also for drives set up with an earlier version
     return whole
 
 
-def _round(job, mount, whole, allow_deletes, progress, *meters):
+def _news(job, whole, error=None):
+    """Whether the newest report of a job says something else, so that the same problem is not reported every 10 minutes."""
+    last = (config.history(1, job["id"]) or [{}])[0]
+    return bool(whole.changed or error != last.get("error") or whole.problems != last.get("problems", []))
+
+
+def _round(job, mount, whole, allow_deletes, stop, progress, *meters):
     """Run a job with the folders it has now, and add what was done to the whole."""
-    started, backup = datetime.now(), job["type"] == "backup"
+    started, began, backup = datetime.now(), time.monotonic(), job["type"] == "backup"
     patterns, place = (*fsops.DEFAULT_EXCLUDES, *job["excludes"]), folder(job, mount)
     archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
     fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", "manifests"))
@@ -346,9 +382,9 @@ def _round(job, mount, whole, allow_deletes, progress, *meters):
     try:
         if backup:
             worker.run(job["sources"], patterns, lambda: (_now(job) or {"keep": 0})["keep"], progress=progress,
-                       meter=_watched(job, *meters))
+                       meter=_watched(job, stop, *meters))
         else:
-            worker.run(allow_deletes, _watched(job, progress), moved=_watched(job))
+            worker.run(allow_deletes, _watched(job, stop, progress), moved=_watched(job, stop))
     finally:
         done = worker.result
         whole.copied, whole.removed = whole.copied + done.copied, whole.removed + done.removed
@@ -360,6 +396,7 @@ def _round(job, mount, whole, allow_deletes, progress, *meters):
                 if _moved(job, saved):
                     raise Changed
                 saved["last_ok"] = started.isoformat(timespec="seconds")
+                saved["took"] = round(time.monotonic() - began)
 
 
 def run_import(source, volume, progress=None):
@@ -411,14 +448,28 @@ def _folders(path):
         return []
 
 
+def _own_folders():
+    return {os.path.normcase(s) for j in config.load()["jobs"] for s in j.get("sources", ())}
+
+
+def no_way_back(item, sources):
+    """Why files cannot go back to these original folders, or None."""
+    if item["computer"] != config.load()["computer"]:
+        return "Made on another computer"
+    if not _own_folders() & {os.path.normcase(source) for source in sources}:
+        return "The original folders are not in a backup plan on this computer"
+    return None
+
+
 def restore(item, run_name=None, only=(), target=None, progress=None):
     if target is None and item["computer"] != config.load()["computer"]:
         raise JobError("this backup was made on another computer; choose a folder to restore into")
     target = os.path.abspath(os.path.expanduser(target)) if target else None
     try:
         with awake("Restore"):
-            known = {os.path.normcase(s) for j in config.load()["jobs"] for s in j.get("sources", ())}
-            _, result = item["store"].restore(run_name, only, target, progress, known)
+            about = {"id": "restore", "name": item["name"], "drive_label": item["drive"]}
+            with status.sharing(about, doing="Restoring") as share:
+                _, result = item["store"].restore(run_name, only, target, progress, _own_folders(), share)
     except OSError as error:
         config.report("restore", f"Restore {item['name']}", error=error)
         raise

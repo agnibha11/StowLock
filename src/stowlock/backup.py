@@ -63,6 +63,13 @@ def _same_date(one, two):
     return abs(one - two) <= fsops.TOLERANCE_NS or fsops.moved_clock(one, two)
 
 
+def _within(rel, chosen):
+    """Whether a path or one of the folders it is in was chosen."""
+    while rel and rel not in chosen:
+        rel = rel.rpartition("/")[0]
+    return bool(rel)
+
+
 class BackupSet:
     def __init__(self, root):
         self.root = root = system.long(root)
@@ -119,7 +126,7 @@ class BackupSet:
         final = os.path.join(self.manifests, run + ".json.gz")
         fsops.save(final, gzip.compress(json.dumps(data).encode(errors="surrogateescape")))
 
-    def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None, meter=None):
+    def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=15, now=None, progress=None, meter=None):
         """Back up source folders. Returns (run name, Result). keep can also be a function, asked at the end.
 
         meter is called with the state of the run: {"phase": "look"}, then many
@@ -297,10 +304,15 @@ class BackupSet:
                     return path
         return fsops.at(self.current, rel)
 
+    def contents(self, run):
+        """What a run holds: {original path: size}, and the folders on the computer that it came from."""
+        data = self.manifest(run)
+        sizes = {data["names"].get(rel, rel): item[0] for rel, item in data["files"].items()}
+        return dict(sorted({**sizes, **dict.fromkeys(data["links"], 0)}.items())), list(data["sources"].values())
+
     def files(self, run):
         """Original paths in a run, for listing."""
-        data = self.manifest(run)
-        return sorted([data["names"].get(rel, rel) for rel in data["files"]] + list(data["links"]))
+        return list(self.contents(run)[0])
 
     def _keep_existing(self, destination):
         stem, ext = os.path.splitext(destination)
@@ -331,7 +343,7 @@ class BackupSet:
             result.conflicts.append(system.short(kept))
         result.copied += 1
 
-    def restore(self, run=None, only=(), target=None, progress=None, known=None):
+    def restore(self, run=None, only=(), target=None, progress=None, known=None, meter=None):
         """Restore files from a run.
 
         With no target, files go back to their original folders. A different
@@ -343,17 +355,27 @@ class BackupSet:
             raise ValueError("this backup has no versions yet")
         run = run or runs[-1]
         data = self.manifest(run)
-        only = [p.strip("/") for p in only]
+        only = {p.strip("/") for p in only}
         chosen = {data["names"].get(rel, rel): (rel, *item) for rel, item in data["files"].items()}
         chosen.update({rel: (None, 0, 0, link, None, None) for rel, link in data["links"].items()})
         chosen = {rel: item for rel, item in chosen.items()
-                  if not only or any(rel == p or rel.startswith(p + "/") for p in only)}
+                  if not only or _within(rel, only)}
         if only and not chosen:
-            raise ValueError("nothing in that version matches: " + ", ".join(only))
-        result, checked = Result(), set()
+            raise ValueError("nothing in that version matches: " + ", ".join(sorted(only)))
+        result, checked, refused = Result(), set(), set()
+        at = {"phase": "copy", "done": 0, "total": sum(item[1] for item in chosen.values()), "count": len(chosen)}
+
+        def moved(amount):
+            at["done"] += amount
+            if meter:
+                meter(dict(at))
+        before = 0
         for number, (rel, (kept, size, date, link, exact, mode)) in enumerate(sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
+            at.update(number=number, name=rel, done=before)
+            moved(0)
+            before += size
             label, _, inner = rel.partition("/")
             if not inner or "\0" in rel + (kept or "") + (link or "") or any(
                     part in ("", ".", "..") for path in (rel, kept or "-") for part in
@@ -361,12 +383,16 @@ class BackupSet:
                 result.problems.append([rel, "unsafe path in the backup list"])
                 continue
             root, place = (target, rel) if target else (data["sources"].get(label), inner)
+            if label in refused:
+                continue
             try:
                 if not root or not os.path.isabs(root):
                     raise FileProblem("its original folder is unknown; restore to another folder")
                 if not target and known is not None and os.path.normcase(root) not in known:
-                    raise FileProblem("its original folder is not in StowLock's settings on this computer; "
-                                      "restore to another folder")
+                    refused.add(label)  # one message for the whole folder
+                    result.problems.append([root, "this folder is not in StowLock's settings on this computer; "
+                                            "restore its files to another folder"])
+                    continue
                 root = system.long(root)
                 if system.WINDOWS:  # the backup may come from Ubuntu, which allows more names
                     place = fsops.portable(place)
@@ -396,7 +422,7 @@ class BackupSet:
                     # The list could ask for a program with its owner's rights, and one from Windows
                     # lets everyone change every file.
                     fsops.put(stored, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
-                              mode=None if mode is None else mode & 0o775,
+                              mode=None if mode is None else mode & 0o775, moved=moved,
                               # The drive may only know it to two seconds.
                               date=exact if exact is not None and _same_date(exact, date) else None)
                 finally:  # it is back in its place if the stored copy could not be

@@ -19,7 +19,7 @@ except (ImportError, ValueError):
 
 from .. import config  # noqa: E402
 from ..cli import size  # noqa: E402
-from ..system import command  # noqa: E402
+from ..system import WINDOWS, command  # noqa: E402
 
 
 def time_left(seconds):
@@ -34,12 +34,13 @@ def time_left(seconds):
 class Meter(Gtk.Box):
     """A bar with the numbers of one backup under it."""
 
-    def __init__(self, name, drive, spacing=12):
+    def __init__(self, name, drive, spacing=12, doing="Backing up"):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
-        self.name, self.drive, self.phase = name, drive, ""
+        self.name, self.phase = name, ""
+        self.drive = f"from {drive}" if doing == "Restoring" else f"to {drive}"
         long = dict(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0,  # also a name without any space
                     attributes=NO_HYPHENS)
-        self.heading = Gtk.Label(label=clean(f"Backing up {name}"), **long)
+        self.heading = Gtk.Label(label=clean(f"{doing} {name}"), **long)
         self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)
         name_for_screen_readers(self.bar, "Backup progress")
         self.smooth = Smooth(self.bar)
@@ -74,7 +75,7 @@ class Meter(Gtk.Box):
         share = min(1.0, done / total) if total else state["number"] / max(1, state["count"])
         self.smooth.to(share)
         self.bar.set_text(f"{int(share * 100)}%")
-        text = (f"File {state['number']:,} of {state['count']:,} to {self.drive} · "
+        text = (f"File {state['number']:,} of {state['count']:,} {self.drive} · "
                 f"{size(done)} of {size(total)}")
         seconds = self.left.update(state, time.monotonic())
         if seconds is not None:
@@ -105,7 +106,7 @@ class Strip(Gtk.Revealer):
                 later(SWITCH, lambda: self.box.remove(old))  # it slides away with it
         for key, state in states.items():
             if key not in self.meters:
-                meter = self.meters[key] = Meter(state["title"], state["drive"], spacing=4)
+                meter = self.meters[key] = Meter(state["title"], state["drive"], 4, state.get("doing", "Backing up"))
                 meter.heading.add_css_class("heading")
                 meter.prepend(meter.heading)
                 self.box.append(meter)
@@ -131,7 +132,7 @@ class ProgressWindow(Adw.Window):
         for item in (top, self.meter, buttons):
             box.append(item)
         whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        whole.append(Adw.HeaderBar(css_classes=["flat"]))
+        whole.append(Adw.HeaderBar(css_classes=["flat"], **({"decoration_layout": ":close"} if WINDOWS else {})))
         whole.append(box)
         self.set_content(whole)
         self.add_css_class("stowlock")

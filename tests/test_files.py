@@ -389,14 +389,49 @@ def test_original_folders_are_only_those_in_the_settings(tmp_path):
     """Otherwise a changed list on the drive could put a program where it starts by itself."""
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "x")
+    write(src, "g", "y")
     run, _ = store.run([str(src)])
     data = store.manifest(run)
     data["sources"] = {"s": str(tmp_path / "autostart")}
     store._save_manifest(run, data)
     _, result = store.restore(known={os.path.normcase(str(src))})
-    assert "not in StowLock's settings" in result.problems[0][1] and not (tmp_path / "autostart").exists()
+    problem, = result.problems  # one for the whole folder
+    assert "not in StowLock's settings" in problem[1] and not (tmp_path / "autostart").exists()
     _, result = store.restore(target=str(tmp_path / "out"), known=set())
-    assert not result.problems and tree(tmp_path / "out") == {"s/f": "x"}
+    assert not result.problems and tree(tmp_path / "out") == {"s/f": "x", "s/g": "y"}
+
+
+def test_choosing_files_to_restore(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    for name, text in (("a", "1"), ("sub/b", "22"), ("sub/deep/c", "333"), ("subway", "4444")):
+        write(src, name, text)
+    run, _ = store.run([str(src)])
+    sizes, sources = store.contents(run)
+    assert sizes == {"s/a": 1, "s/sub/b": 2, "s/sub/deep/c": 3, "s/subway": 4} and sources == [str(src)]
+    for only, found in ((["s/sub"], ["s/sub/b", "s/sub/deep/c"]), (["s/a", "s/sub/deep/"], ["s/a", "s/sub/deep/c"]),
+                        (["s"], list(sizes)), ((), list(sizes)), (["s/subway"], ["s/subway"])):
+        out, seen = tmp_path / ("out " + " ".join(only).replace("/", "_")), []
+        store.restore(run, only, str(out), meter=lambda state: seen.append(state))
+        assert sorted(tree(out)) == found, only
+        total = sum(sizes[name] for name in found)
+        done = [state["done"] for state in seen]
+        assert done == sorted(done) and done[0] == 0 and done[-1] == total == seen[-1]["total"], seen
+        assert [seen[-1]["number"], seen[-1]["count"], seen[-1]["name"]] == [len(found), len(found), found[-1]]
+    with pytest.raises(ValueError, match="nothing in that version matches: s/su"):
+        store.restore(run, ["s/su"], str(tmp_path / "none"))
+
+
+def test_choosing_every_one_of_many_files_is_quick(tmp_path):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "f", "x")
+    run, _ = store.run([str(src)])
+    data = store.manifest(run)
+    data["files"] = {f"s/missing {n}": data["files"]["s/f"] for n in range(30000)}
+    store._save_manifest(run, data)
+    chosen = [name for name in store.files(run) if not name.endswith(" 7")]
+    began = time.monotonic()
+    _, result = store.restore(run, chosen, str(tmp_path / "out"))
+    assert len(result.problems) == 29999 and time.monotonic() - began < 20
 
 
 # ---------- sync ----------

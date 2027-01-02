@@ -2,6 +2,7 @@
 
 The window is a separate process, so the service itself never needs a display.
 """
+import contextlib
 import json
 import os
 import subprocess
@@ -109,6 +110,7 @@ def open_window(token=None):
 
 class Popup:
     """Opens when first needed, unless the main window shows the progress. Closing it never disturbs the backup."""
+    shown = None  # the newest one, which may still show its result
 
     def __init__(self, name, drive, eager=True, missing=lambda: None):
         self.name, self.drive, self.eager, self.missing = name, drive, eager, missing
@@ -123,6 +125,9 @@ class Popup:
         self._send(state)
 
     def _open(self):
+        if Popup.shown:
+            Popup.shown.dismiss()
+        Popup.shown = self
         try:
             self.process = subprocess.Popen(
                 command("--progress", self.name, self.drive) if WINDOWS else
@@ -143,6 +148,12 @@ class Popup:
             os.write(self.process.stdin.fileno(), line)  # below PIPE_BUF, so all or nothing
         except OSError:
             pass  # closed by the user, or too slow to keep up
+
+    def dismiss(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(5)
 
     def finish(self, ok, text):
         self._send({"phase": "done", "ok": ok, "text": text[:600]})

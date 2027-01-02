@@ -94,7 +94,8 @@ def press(label, root=None):
 def picture(widget):
     snapshot = Gtk.Snapshot()
     Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
-    return widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
+    node = snapshot.to_node()
+    return node and widget.get_native().get_renderer().render_texture(node, None)
 
 
 def painted(widget):
@@ -155,7 +156,9 @@ def shoot(name):
         os.makedirs(shots, exist_ok=True)
         if WINDOWS:
             for number, window in enumerate(w for w in Gtk.Window.list_toplevels() if w.get_mapped()):
-                picture(window).save_to_png(f"{shots}/{name}{number or ''}.png")
+                drawn = picture(window)
+                if drawn:  # a window that is just opening has nothing to show
+                    drawn.save_to_png(f"{shots}/{name}{number or ''}.png")
             return
         subprocess.run(["import", "-window", "root", f"{shots}/{name}.png"], check=True)
 
@@ -188,7 +191,8 @@ def script():
     assert [j["name"] for j in config.load()["jobs"]] == ["My backup", "Mirror"]
     assert not window.running and len(config.history()) == 2, config.history()
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
-    assert [j["schedule"]["every"] for j in config.load()["jobs"] if j["type"] == "backup"] == ["connect"]
+    assert jobs.get("My backup")["schedule"] == jobs.schedule("daily", "18:00", connect=True), jobs.get("My backup")
+    assert jobs.get("My backup")["keep"] == 15
     assert shown_windows() == [window], "the main window shows the progress itself"
     yield from until(lambda: not window.strip.get_reveal_child())
     shoot("3-home")
@@ -202,6 +206,22 @@ def script():
         shoot("3-" + name)
     if WINDOWS:
         yield from movement(window)
+    window.open(gui.NewBackupPage)
+    yield 500
+    times = window.pages[-1].times
+    assert times.connect.get_active() and times.every.get_title() == "Frequency"
+    texts = [times.every.get_model().get_string(n) for n in range(times.every.get_model().get_n_items())]
+    assert texts == ["Every 10 minutes", "Every 30 minutes", "Every hour", "Every day", "Every week", "Every month",
+                     "No schedule"], texts
+    for number, rows in ((0, (False, False)), (3, (True, False)), (4, (True, True)), (6, (False, False))):
+        times.every.set_selected(number)
+        assert (times.at.get_visible(), times.day.get_visible()) == rows, number
+    times.every.set_selected(0)
+    yield 400
+    shoot("3-new-plan")
+    assert times.plan() == jobs.schedule("10min", connect=True)
+    window.pop()
+    yield 400
     window.drives = [dataclasses.replace(window.drives[0], volumes=[dataclasses.replace(volume, uuid="U-2")])]
     window.home.fill()  # the drive was erased and has its old name again
     yield 300
@@ -222,10 +242,13 @@ def script():
         shoot("4-edit-" + name)
         if name == "My backup":
             page.keep.number.set_value(7)
+            page.times.every.set_selected(1)
+            page.times.connect.switch.set_active(False)
         press("Save", page)
         yield 600
         assert len(window.pages) == 1
-    assert jobs.get("My backup")["keep"] == 7
+    assert jobs.get("My backup")["keep"] == 7 and jobs.get("My backup")["schedule"] == jobs.schedule("30min")
+    assert "Backup, every 30 minutes · " in subtitle("My backup", window.home), subtitle("My backup", window.home)
     for lines, length in ((30, 250), (30, 30), (1, 250)):  # the button to close a message stays on the screen
         window.tell("Not handled", "\n".join("x" * length + f"{n}: another program is using this file" for n in range(lines)))
         yield 400
@@ -487,19 +510,72 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
-    assert len(page.runs) == 3 and len(page.names) == 122, (page.runs, page.names)
+    assert len(page.runs) == 3 and len(page.sizes) == 122, (page.runs, page.sizes)
+    assert page.whole.get_subtitle() == "122 files (142 B), to the original folders", page.whole.get_subtitle()
+    shoot("6-restore")
+    assert page.everything.get_sensitive() and not page.original.get_sensitive() and not page.elsewhere.get_sensitive()
+    page.all.set_active(True)  # also those that the list has no room for
+    assert len(page.ticked) == 122 and len(page.rows) == 101 and page.choice() == ()
+    assert all(tick.get_active() for tick in page.ticks.values()) and page.chosen.get_title() == "122 files selected"
+    list(page.ticks.values())[0].set_active(False)
+    assert page.all.get_inconsistent() and not page.all.get_active() and len(page.choice()) == 121
+    page.search.entry.set_text("more/1")
+    yield 200
+    assert page.all.get_active() and len(page.found) == 11, page.found  # only what the search finds
+    page.all.set_active(False)
+    assert len(page.ticked) == 110 and not page.all.get_inconsistent()
+    page.search.entry.set_text("")
+    page.all.set_active(True)
+    page.all.set_active(False)
+    assert not page.ticked and not page.original.get_sensitive()
     page.version.set_selected(1)
     yield 500
     page.search.entry.set_text("note")
     yield 200
     assert len(page.rows) == 1
-    page.ticked.add(next(name for name in page.names if name.endswith("note.txt")))
-    shoot("6-restore")
-    page.start(home + "/out")
-    yield 800
+    page.all.set_active(True)
+    yield 200
+    shoot("6-restore-chosen")
+    assert page.choice() == ["Documents" + INNER + "/note.txt"] and page.elsewhere.get_sensitive()
+    folders, real = [], gui.choose_folder
+    gui.choose_folder = lambda parent, title, run: folders.append(title) or run(home + "/out")
+    press("To another folder", page)
+    gui.choose_folder = real
+    yield from until(lambda: not window.running)
     with open(home + "/out/Documents" + INNER + "/note.txt") as f:
         assert f.read() == "first"
-    assert len(window.pages) == 1
+    assert len(window.pages) == 1 and folders == ["Restore into"]
+    window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
+    yield 600
+    page = window.pages[-1]
+    os.unlink(slow := docs + "/Slow/7")
+    page.version.set_selected(1)
+    yield 500
+    press("Restore everything", page)
+    yield 300
+    shoot("6-restore-everything")
+    assert dialog().get_title() == "Restore 122 files?", dialog().get_title()
+    press("Restore", dialog())
+    yield from until(lambda: not window.running)
+    with open(docs + INNER + "/note.txt") as f:
+        assert f.read() == "first" and os.path.exists(slow)
+    kept, = (name for name in os.listdir(docs + INNER) if "before restore" in name)
+    with open(docs + INNER + "/" + kept) as f:
+        assert f.read() == "second version"
+    with config.edit() as data:
+        sources = next(j for j in data["jobs"] if j["name"] == "My backup")["sources"]
+        taken, sources[:] = list(sources), [home]
+    window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
+    yield 600
+    page = window.pages[-1]
+    shoot("6-restore-elsewhere")
+    assert "not in a backup plan" in page.whole.get_subtitle() and not page.everything.get_sensitive()
+    page.all.set_active(True)
+    assert page.elsewhere.get_sensitive() and not page.original.get_sensitive()
+    with config.edit() as data:
+        next(j for j in data["jobs"] if j["name"] == "My backup")["sources"] = taken
+    window.pop()
+    yield 400
     service = popup.Popup("My files", "My Drive")  # the separate window of the background service
     service.report({"phase": "look"})
     assert service.process is None, "the main window is on the screen"
@@ -538,6 +614,34 @@ def script():
     press("Remove", dialog())
     yield 500
     assert len(config.load()["jobs"]) == 1
+    yield from leaving(window)
+
+
+def leaving(window):
+    """The X ends StowLock and its background jobs, and asks first while something is copied."""
+    app.hold()  # the check itself goes on
+    other = status.Note(jobs.get("My backup")["id"])
+    other.write(dict(title="My backup", drive="One", phase="look"))
+    yield from until(lambda: window.strip.meters)
+    window.close()
+    yield 400
+    shoot("9-exit")
+    assert dialog().get_title() == "Exit StowLock?"
+    press("Cancel", dialog())
+    yield 400
+    assert window.get_visible() and not status.left()
+    window.close()
+    yield 400
+    press("Exit", dialog())
+    yield from until(lambda: app.window() is None)
+    assert status.left() == {"U-1"} and not status.window_shown()
+    other.close()
+    app.activate()  # as from the list of apps
+    yield 1500
+    assert app.window() and app.window() is not window and not status.left()
+    app.window().close()  # nothing is being copied
+    yield from until(lambda: app.window() is None)
+    assert status.left() == {"U-1"} and not shown_windows(), shown_windows()
 
 
 def during_a_run(window):
@@ -581,7 +685,7 @@ def during_a_run(window):
     page = window.pages[-1]
     page.folders._add(more)
     press("Save", page)
-    yield from until(lambda: not window.running)
+    yield from until(lambda: not window.running, 200)
     assert shown_windows() == [window] and len(window.pages) == 1
     done, job = config.history()[0], jobs.get("My backup")
     assert done["ok"] and "note" not in done and job["sources"][-1] == more and not job["paused"], done
@@ -616,6 +720,13 @@ def during_a_run(window):
         "My backup did not finish. See Reports" in (toast.get_title() or "") for toast in window.said))
     yield 600
     assert not list(window.strip.box), "nothing is left at the bottom"
+    said, other = list(window.said), status.Note(jobs.get("My backup")["id"])
+    other.write({**state, "quiet": True})  # one of those every 10 minutes
+    yield from until(lambda: window.strip.get_reveal_child())
+    other.close()
+    yield from until(lambda: not window.strip.get_reveal_child())
+    yield 400
+    assert set(window.said) <= set(said), "no message about it, and none about the run before"
 
 
 def reports(window):
@@ -691,7 +802,7 @@ def movement(window):
     marks, real, user32 = [], frame.caption, ctypes.windll.user32
     frame.caption = lambda hwnd, on: marks.append((hwnd, on)) or real(hwnd, on)
     sizes = []
-    for change in (window.maximize, window.unmaximize, window.minimize, window.unminimize):
+    for change in (window.maximize, window.unmaximize, window.minimize, app.activate):
         del marks[:]
         change()
         yield 700
@@ -700,6 +811,10 @@ def movement(window):
         user32.GetWindowRect(hwnd, outer)
         user32.GetClientRect(hwnd, inner)
         assert not user32.GetWindowLongW(hwnd, -16) & 0x800000, "no title bar of Windows is left behind"
+        away = change == window.minimize
+        assert bool(user32.IsWindowVisible(hwnd)) != away, "a minimized window is not on the taskbar"
+        assert bool(gui.own.tray.window) == away, "its icon next to the clock brings it back"
+        assert status.window_shown() != away
         if change == window.maximize:
             area = (ctypes.c_long * 4)()
             user32.SystemParametersInfoW(0x30, 0, area, 0)
@@ -717,6 +832,7 @@ def movement(window):
 
 
 def start(_):
+    app.disconnect(begun)  # the check itself activates it again
     steps = script()
 
     def advance():
@@ -734,7 +850,7 @@ def start(_):
     advance()
 
 
-app.connect_after("activate", start)
+begun = app.connect_after("activate", start)
 GLib.timeout_add_seconds(300, lambda: failures.append("timed out") or app.quit())
 app.run([])
 print("\n".join(failures) or "window check passed")

@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import os
 import shutil
 import subprocess
@@ -102,8 +103,195 @@ def test_schedules():
     assert due("weekly", "13:00", "wednesday") == datetime(2027, 3, 3, 13)
     assert due("weekly", "09:00", "tuesday") == datetime(2027, 3, 9, 9)
     assert due("monthly", "09:00") == datetime(2027, 3, 1, 9)
+    assert due("hourly") == datetime(2027, 3, 10, 11) and due("10min") == datetime(2027, 3, 10, 11, 50)
     with pytest.raises(jobs.JobError):
         jobs.schedule("daily", "25:00")
+
+
+def test_frequencies_in_minutes_count_from_the_end_of_a_backup():
+    job = {"type": "backup", "schedule": jobs.schedule("10min"), "last_ok": None}
+    moment = datetime(2027, 3, 10, 12, 0)
+
+    def due(minutes):
+        return jobs.is_due(job, moment + timedelta(minutes=minutes))
+    assert due(0)
+    job.update(last_ok=moment.isoformat(), took=3)
+    assert not due(0) and not due(10) and due(10.1)
+    job["took"] = 25 * 60  # it takes longer than the time between two
+    assert not due(25) and not due(35) and due(35.1)
+    job.update(last_ok=(moment + timedelta(minutes=33)).isoformat(), took=1)  # by hand, soon after
+    assert not due(34) and due(44)
+    for every, minutes in (("30min", 30), ("hourly", 60)):
+        job["schedule"] = jobs.schedule(every)
+        assert not due(33 + minutes - 1) and due(33 + minutes + 1)
+
+
+def test_plans_of_earlier_versions_keep_their_times(pc, capsys):
+    """Until 0.7.0, "when connected" was one of the frequencies."""
+    home, plugged = pc
+    for name in "ABC":
+        jobs.add_backup(name, [str(home / "home/Documents")], plugged[0], keep=30)
+    with open(config._path()) as file:
+        data = json.load(file)
+    for job, every in zip(data["jobs"], ("connect", "hourly", "manual")):
+        job["schedule"] = {"every": every, "at": "18:00", "day": "monday"}
+    with open(config._path(), "w") as file:
+        json.dump(data, file)
+    plans = [jobs.get(name)["schedule"] for name in "ABC"]
+    assert [(p["every"], p["connect"]) for p in plans] == [("manual", True), ("hourly", False), ("manual", False)]
+    assert [jobs.automatic(jobs.get(name)) for name in "ABC"] == [True, True, False]
+    assert [jobs.when(p) for p in plans] == ["when connected", "every hour", "only by hand"]
+    assert all(jobs.get(name)["keep"] == 30 for name in "ABC")
+    assert cli.main(["edit", "A", "--every", "10min"]) == 0 and cli.main(["jobs"]) == 0
+    assert "(every 10 minutes and when connected, on Stick" in capsys.readouterr().out
+    assert cli.main(["edit", "A", "--no-connect", "--at", "07:00"]) == 0
+    assert jobs.get("A")["schedule"] == {"every": "10min", "at": "07:00", "day": "monday", "connect": False}
+    assert cli.main(["edit", "A", "--connect"]) == 0 and jobs.get("A")["schedule"]["connect"]
+    assert cli.main(["backup", "New", str(home / "home/Documents"), "--drive", "stick", "--every", "30min", "--connect"]) == 0
+    assert jobs.get("New")["schedule"] == jobs.schedule("30min", connect=True) and jobs.get("New")["keep"] == 15
+
+
+def test_backups_every_ten_minutes_are_quiet(pc):
+    home, plugged = pc
+    clock, told, FakePopup.made = [0.0], [], []
+    began, docs = datetime.now().replace(microsecond=0), home / "home/Documents"
+    (docs / "a").write_text("1")
+    jobs.add_backup("B", [str(docs)], plugged[0], jobs.schedule("10min", connect=True))
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup)
+
+    def later(minutes):
+        """The job ran the given time ago."""
+        with config.edit() as data:
+            data["jobs"][0]["last_ok"] = (datetime.now() - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        clock[0] += minutes * 60
+        service.step()
+    service.step(began)
+    assert [t[0] for t in told] == ["Backup complete: B"] and FakePopup.made[0].eager and FakePopup.made[0].states
+    later(9)
+    assert len(FakePopup.made) == 1, "not before its time"
+    later(11)
+    assert len(FakePopup.made) == 2 and len(config.history()) == 1, "nothing changed, so there is nothing to report"
+    (docs / "a").write_text("22")
+    later(11)
+    assert len(config.history()) == 2 and len(jobs.backup_sets()[0]["runs"]) == 2
+    assert len(told) == 1 and not any(window.states for window in FakePopup.made[1:]), "no window and no message"
+    service.close()
+
+
+def test_a_problem_that_stays_is_reported_once(pc, monkeypatch):
+    home, plugged = pc
+    clock, told, FakePopup.made = [0.0], [], []
+    jobs.add_backup("B", [fill(home / "home/Documents")], plugged[0], jobs.schedule("10min"))
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup)
+    real, problems, broken = jobs.BackupSet.run, [["/a", "it is in use"]], []
+
+    def run(self, *args, **more):
+        if broken:
+            raise OSError(28, "No space left on device")
+        found = real(self, *args, **more)
+        self.result.problems = list(problems)
+        return found
+    monkeypatch.setattr(jobs.BackupSet, "run", run)
+
+    def again(times=3):
+        for _ in range(times):
+            with config.edit() as data:
+                data["jobs"][0]["last_ok"] = None
+            clock[0] += 700
+            service.step()
+        return len(told), len(config.history())
+    assert again() == (1, 1) and "1 file could not be copied" in told[0][1]
+    broken.append(1)
+    assert again() == (2, 2) and told[1][0] == "B did not finish"
+    broken.clear(), problems.clear()
+    assert again() == (2, 3) and not config.history()[0]["problems"], "the reports say that it works again"
+    problems.append(["/b", "it is in use"])
+    assert again() == (3, 4)
+
+
+def test_exit_stops_everything_until_the_drive_is_connected_again(pc):
+    home, plugged = pc
+    clock, told, shown, FakePopup.made = [100.0], [], [], []
+    docs = fill(home / "home/Documents", 9)
+    jobs.add_backup("B", [docs], plugged[0], jobs.schedule("10min", connect=True))
+    mirror = jobs.add_mirror(plugged[0])
+    fill(home / "home/Mirror")
+    jobs.set_auto_import(plugged[1], plugged[0])
+    (home / "card/1.jpg").write_text("photo")
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup, icon=shown.append)
+    usb = plugged[0]
+    status.leave({usb.uuid, "other"})
+    for _ in range(3):
+        clock[0] += 5
+        service.step()
+    assert not config.history() and not told and not service.watchers and not any(shown)
+    assert status.left() == {usb.uuid}, "what is not connected can start later"
+    plugged.pop(0)
+    service.step()
+    assert not status.left()
+    plugged.insert(0, usb)
+    service.step()
+    assert {r["name"] for r in config.history()} == {"B", "Mirror", "Import from Card"} and shown[-1]
+    # Live sync ends too, and goes on with what happened meanwhile once StowLock is opened.
+    status.leave({usb.uuid})
+    service.step()
+    assert not service.watchers and shown[-1] is False
+    with open(os.path.join(mirror["path"], "new"), "w") as file:
+        file.write("x")
+    clock[0] += 60
+    service.step()
+    there = jobs.folder(mirror, usb.mount, "new")
+    assert not os.path.exists(there)
+    status.leave(())
+    service.step()
+    assert os.path.exists(there)
+    service.close()
+
+
+def test_exit_stops_a_backup_in_progress(pc, monkeypatch):
+    home, plugged = pc
+    clock, told, FakePopup.made = [100.0], [], []
+    docs = fill(home / "home/Documents", 9)
+    jobs.add_backup("B", [docs], plugged[0], jobs.schedule(connect=True))
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+
+    class Leaving(FakePopup):
+        def report(self, state):
+            super().report(state)
+            clock[0] += 2
+            if state.get("number") == 3:
+                status.leave({"U-1"})
+    service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), Leaving)
+    service.step()
+    record, = config.history()
+    assert record["note"] == "Stopped, as StowLock was closed" and record["ok"] and not told
+    assert 2 <= record["copied"] < 9 and FakePopup.made[0].end is None and not status.running()
+    service.step()
+    assert len(config.history()) == 1
+    status.leave(())
+    service.popup = FakePopup
+    service.step()
+    assert jobs.get("B")["last_ok"] and config.history()[0]["copied"] + record["copied"] >= 9
+    assert cli.main(["run", "B"]) == 0
+    status.leave({"U-1"})
+    assert cli.main(["run", "B"]) == 0, "someone asked for this one"
+
+
+def test_a_new_progress_window_replaces_the_one_before(monkeypatch):
+    real = popup.subprocess.Popen
+    monkeypatch.setattr(popup.subprocess, "Popen", lambda args, **more: real(
+        [sys.executable, "-c", "import time; time.sleep(60)"], **more))
+    monkeypatch.setattr(popup.status, "window_shown", lambda: False)
+    first, second = popup.Popup("A", "Stick"), popup.Popup("B", "Stick")
+    first._progress({"phase": "look"})
+    first.finish(True, "Done")
+    assert first.process.poll() is None, "the result stays"
+    second._progress({"phase": "look"})
+    try:
+        assert first.process.poll() is not None and second.process.poll() is None
+    finally:
+        second.dismiss()
+    assert second.process.poll() is not None
 
 
 def test_service_runs_due_backup_live_sync_and_import(pc):
@@ -578,7 +766,7 @@ def test_a_change_at_the_last_moment_is_not_forgotten(pc, monkeypatch):
             jobs.update("B", sources=[docs, music], keep=7)
         return real(self, keep)
     monkeypatch.setattr(jobs.BackupSet, "prune", last)
-    assert jobs.run("B").copied == 10 and rounds == [30, 7]
+    assert jobs.run("B").copied == 10 and rounds == [15, 7]
 
 
 def test_fewer_or_more_versions_count_for_a_backup_in_progress(pc, during):
@@ -775,7 +963,7 @@ def test_editing_a_backup(pc):
     jobs.run("B")
     assert cli.main(["edit", "B", "--at", "20:30", "--keep", "5", "--folders", str(home / "home/Music")]) == 0
     job = jobs.get("B")
-    assert job["schedule"] == {"every": "weekly", "at": "20:30", "day": "friday"} and job["keep"] == 5
+    assert job["schedule"] == {"every": "weekly", "at": "20:30", "day": "friday", "connect": False} and job["keep"] == 5
     result = jobs.run("B")
     assert (result.copied, result.removed) == (1, 1)  # the old folder stays as an older version
     store = next(s for s in jobs.backup_sets() if s["name"] == "B")
@@ -783,7 +971,7 @@ def test_editing_a_backup(pc):
     for bad in (["--name", "c"], ["--name", " "], ["--keep", "-1"], ["--at", "25:00"], ["--live"], [],
                 ["--folders", str(plugged[0].mount)], ["--folders", str(home)]):
         assert cli.main(["edit", "B", *bad]) != 0, bad
-    assert jobs.get("B") == {**job, "last_ok": jobs.get("B")["last_ok"]}
+    assert jobs.get("B") == {**job, "last_ok": jobs.get("B")["last_ok"], "took": jobs.get("B")["took"]}
     assert cli.main(["edit", "B", "--name", "Tunes"]) == 0 and not jobs.run("Tunes").changed
     plugged.pop(0)
     assert cli.main(["edit", "Tunes", "--folders", str(home / "home/Documents")]) != 0
@@ -1068,12 +1256,13 @@ def test_guided_setup(pc, monkeypatch, capsys):
     answers = iter(["Asha", "not-an-email"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     assert cli.main(["setup"]) == 1
-    answers = iter(["Asha", "", "1", "y", "", "daily", "", "y", "", "n"])
+    answers = iter(["Asha", "", "1", "y", "", "hourly", "", "y", "", "n"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     assert cli.main(["setup"]) == 0
     data = config.load()
     assert data["profile"] == {"name": "Asha", "email": ""}
     assert [j["name"] for j in data["jobs"]] == ["My backup", "Mirror"]
+    assert data["jobs"][0]["schedule"] == jobs.schedule("hourly", connect=True)
     if os.name != "nt":
         assert os.stat(config._path()).st_mode & 0o077 == 0
     # the same drive on a system without settings: it knows its owner
