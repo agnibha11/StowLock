@@ -21,6 +21,8 @@ parser.add_argument("--log", default=os.devnull)
 parser.add_argument("--check", action="store_true")
 parser.add_argument("--shot", default="")
 options = parser.parse_args()
+if options.check:  # never on the desktop of the person at this computer
+    os.environ.update(GDK_BACKEND="x11", GSK_RENDERER="cairo")
 
 from stowlock import config, daemon, drives, google, security  # noqa: E402
 
@@ -31,7 +33,7 @@ from fake_opal import FakeOpal  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
 from gi.repository import GLib, Gtk  # noqa: E402
 from stowlock.opal import protocol as p, recovery  # noqa: E402
-from stowlock.opal.drive import OpalDrive  # noqa: E402
+from stowlock.opal.drive import OpalDrive, drive_key  # noqa: E402
 
 PATH, PSID, CODE = "/dev/simulated", "PRACT1CE" * 4, recovery.new()
 results = open(options.log, "w", encoding="utf-8")
@@ -59,10 +61,10 @@ def request(action, device, **extra):
     """The real helper code, talking to the simulated drive and to nothing else."""
     assert device == PATH
     answer = security.perform({"action": action, "device": device, **extra}, lambda _: opal,
-                              lambda _: {"model": "Simulated"})
+                              lambda _: {"model": "Simulated", "serial": options.serial})
     note(f"PASS the simulated drive accepted: {action}")
     if action == "recover" and state["fetched"] and opal.readable \
-            and opal.pins[p.ADMIN1] == extra["new_password"].encode() and opal.data == "files":
+            and opal.pins[p.ADMIN1] == drive_key(extra["new_password"].encode(), opal.msid) and opal.data == "files":
         gone = state["account"].remove(google.file_name(options.serial))
         note("PASS the practice copy was deleted from Google" if gone else "FAIL the practice copy is still in Google")
         note("PASS all of Google recovery works")
