@@ -14,7 +14,7 @@
 
 [Features](#features) · [Install](#installation) · [Get started](#getting-started) · [Switch from Toolkit](#switching-from-seagate-toolkit) · [Drive security](#drive-security) · [Commands](#command-reference) · [FAQ](#faq)
 
-<img src="docs/images/tour.gif" width="520" alt="A tour of StowLock: setting up a backup, watching it run, finding a file to restore, and the security page">
+<img src="docs/images/tour.gif" width="520" alt="A tour of StowLock: setting up a backup, watching it run, finding a file to restore, the security page and the reports">
 
 </div>
 
@@ -30,7 +30,8 @@ self-encrypting drives with a password.
 | | |
 |---|---|
 | **Backup plans** | Backs up the folders you choose when the drive is connected, or on an hourly to monthly schedule |
-| **Live progress** | A progress bar during the backup and a notification when it is complete |
+| **Live progress** | A progress window opens when a backup starts, and a notification confirms when it is complete |
+| **Reports** | The result of every backup, sync, restore and drive action, with the error message if it failed |
 | **Versions** | Earlier versions of changed and deleted files are kept on the drive |
 | **Restore** | Any version, in full or file by file, to the original location or a new folder |
 | **Mirror** | One folder kept identical on your computer and your drive |
@@ -66,7 +67,7 @@ and on Ubuntu also ext4. Choose exFAT for a drive that you use on both systems.
 
 ### Windows
 
-1. Download `StowLock-0.7.0-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
+1. Download `StowLock-0.7.1-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
 2. The installer is not signed yet, so Windows may show "Windows protected your PC". Choose **More info**,
    then **Run anyway**.
 3. Open **StowLock** from the Start menu.
@@ -75,12 +76,12 @@ To uninstall, open **Settings**, **Apps**, **Installed apps**. Your backups and 
 
 ### Ubuntu
 
-Download `stowlock_0.7.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
+Download `stowlock_0.7.1_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
 then install it from your Downloads folder:
 
 ```bash
 cd ~/Downloads
-sudo apt install ./stowlock_0.7.0_all.deb
+sudo apt install ./stowlock_0.7.1_all.deb
 ```
 
 Or build it from source:
@@ -89,7 +90,7 @@ Or build it from source:
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.7.0_all.deb
+sudo apt install ./dist/stowlock_0.7.1_all.deb
 ```
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
@@ -170,12 +171,12 @@ These commands are available on Ubuntu. On Windows, all features are in the wind
 | `stowlock sync` | Keep a folder in sync |
 | `stowlock import` | Import from a card or USB stick |
 | `stowlock jobs` | List your jobs |
-| `stowlock pause`, `resume` | Pause or resume the automatic runs of a job |
-| `stowlock edit` | Change the folders, schedule or versions of a job |
+| `stowlock pause`, `resume` | Pause or resume a job, also while it is running |
+| `stowlock edit` | Change the folders, schedule or versions of a job, also while it is running |
 | `stowlock run` | Run one job or all of them now |
 | `stowlock security` | Drive password security |
 | `stowlock service` | Turn background jobs on or off |
-| `stowlock history` | Show past runs |
+| `stowlock history` | Show past runs and their errors |
 | `stowlock eject` | Safely eject a drive |
 | `stowlock gui` | Open the window |
 
@@ -282,14 +283,21 @@ own Google key.
 A few seconds after the drive is connected and unlocked, while you are logged in. Only new and
 changed files are copied. An interrupted backup continues at the next connection.
 
-**Why is progress shown in a window and not in the notification?**<br>
-Ubuntu's notifications cannot show a progress bar. You can hide the window at any time, and a
-notification appears when the backup is complete. To turn the window off, use the switch on the
-home page or `stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
+**What opens when I connect my drive?**<br>
+A small progress window, as soon as a backup starts. Select **Open StowLock** in it to open the main window, which then
+shows the progress itself. You can hide the progress window at any time. To turn it off, use the switch on the home page
+or `stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
 
-**Why does StowLock open when I connect my drive?**<br>
-It opens for password-protected drives so that you can unlock them, if background jobs are on. To turn this off, use the switch on
-the home page or `stowlock service --auto-open off`.
+**Can I change or stop a backup while it is running?**<br>
+Yes. Pause, edit and remove are always available. After an edit, the backup continues with the new settings.
+
+**Where do I find out why a backup failed?**<br>
+In **Reports** on the home page. Each report lists the error and the files that could not be copied, and can be copied
+for a bug report. On Ubuntu, `stowlock history --details` shows the same.
+
+**Why does the main window open when I connect my drive?**<br>
+It opens only when the drive is locked, so that you can enter the password, and only if background jobs are on. To turn
+this off, use the switch on the home page or `stowlock service --auto-open off`.
 
 **Can I use StowLock on a drive I used with Seagate Toolkit?**<br>
 Yes. If you ever set a password in Toolkit, the drive needs one reset before StowLock can set its own. See

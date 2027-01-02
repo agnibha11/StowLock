@@ -19,7 +19,7 @@ if not WINDOWS:
 if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "src")) and "--installed" not in sys.argv:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from stowlock import config, daemon, drives, jobs, popup, security  # noqa: E402
+from stowlock import config, daemon, drives, jobs, popup, security, status  # noqa: E402
 from stowlock.gui import app as gui  # noqa: E402
 from stowlock.gui.progress import ProgressWindow  # noqa: E402
 from stowlock.opal import recovery  # noqa: E402
@@ -127,8 +127,27 @@ def stays_open(box, texts, words):
     press("Cancel", box)
 
 
-def progress():
-    return [w for w in Gtk.Window.list_toplevels() if isinstance(w, ProgressWindow) and w.get_visible()]
+def shown_windows():
+    return [w for w in Gtk.Window.list_toplevels() if w.get_visible()]
+
+
+def tip(text):
+    """The button with this tooltip on the home page, or None."""
+    return next((w for w in walk(app.get_active_window().home.body) if isinstance(w, Gtk.Button)
+                 and w.get_tooltip_text() == text), None)
+
+
+def subtitle(title, page):
+    return next(w.get_subtitle() for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow) and w.get_title() == title)
+
+
+def until(ready, tries=60):
+    """Wait for something that takes longer on a busy computer."""
+    for _ in range(tries):
+        if ready():
+            return
+        yield 200
+    raise AssertionError("waited too long")
 
 
 def shoot(name):
@@ -170,19 +189,8 @@ def script():
     assert not window.running and len(config.history()) == 2, config.history()
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
     assert [j["schedule"]["every"] for j in config.load()["jobs"] if j["type"] == "backup"] == ["connect"]
-    bar, = progress()
-    for _ in range(20):  # it glides to the end
-        if bar.bar.get_fraction() == 1:
-            break
-        yield 300
-    assert bar.phase == "done" and bar.bar.get_fraction() == 1, (bar.phase, bar.bar.get_fraction())
-    shoot("3-complete")
-    bar.update({"phase": "copy", "done": 6 * 10**9, "total": 14 * 10**9, "number": 412, "count": 968,
-                "name": "Pictures/Holiday/beach.jpg"})
-    yield 300
-    shoot("3-progress")
-    bar.close()
-    yield 300
+    assert shown_windows() == [window], "the main window shows the progress itself"
+    yield from until(lambda: not window.strip.get_reveal_child())
     shoot("3-home")
     style = gui.Adw.StyleManager.get_default()
     for choice, name in ((2, "dark"), (1, "light"), (2, "dark"), (0, "system")):
@@ -202,8 +210,8 @@ def script():
                if isinstance(w, gui.Adw.ActionRow)) == 2
     window.refresh()
     yield 300
-    for paused, tip in ((True, "Pause My backup"), (False, "Resume My backup")):
-        next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button) and w.get_tooltip_text() == tip).emit("clicked")
+    for paused, name in ((True, "Pause My backup"), (False, "Resume My backup")):
+        tip(name).emit("clicked")
         yield 900
         assert bool(jobs.get("My backup").get("paused")) is paused
     for name in ("My backup", "Mirror"):
@@ -226,8 +234,17 @@ def script():
             lines, length, dialog().get_width(), dialog().get_height())
         press("OK", dialog())
         yield 300
+    yield from during_a_run(window)
+    yield from reports(window)
     bar = ProgressWindow("x" * 120, "y" * 120, transient_for=window)
     bar.present()
+    copy = {"phase": "copy", "done": 1, "total": 2, "number": 1, "count": 2, "name": "a"}
+    for state, percent, text in ((copy, "50%", "File 1 of 2"), ({"phase": "look"}, "", "Looking for changes"),
+                                 (copy, "50%", "File 1 of 2")):  # it starts over when the folders change
+        bar.update(state)
+        yield 700
+        assert bar.meter.bar.get_text() == percent and bar.meter.amount.get_label().startswith(text), text
+    assert bar.meter.bar.get_fraction() == 0.5
     bar.update({"phase": "done", "ok": False, "text": "z" * 600})
     for _ in range(20):  # a busy computer with an older GTK takes longer
         yield 400
@@ -465,20 +482,18 @@ def script():
         if not window.running:
             break
         yield 300
-    for bar in progress():
-        bar.close()
     window.open(gui.RestorePage)
     yield 600
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
-    assert len(page.runs) == 2 and len(page.names) == 2, (page.runs, page.names)
+    assert len(page.runs) == 3 and len(page.names) == 122, (page.runs, page.names)
     page.version.set_selected(1)
     yield 500
     page.search.entry.set_text("note")
     yield 200
     assert len(page.rows) == 1
-    page.ticked.add(page.names[0] if "note" in page.names[0] else page.names[1])
+    page.ticked.add(next(name for name in page.names if name.endswith("note.txt")))
     shoot("6-restore")
     page.start(home + "/out")
     yield 800
@@ -487,19 +502,159 @@ def script():
     assert len(window.pages) == 1
     service = popup.Popup("My files", "My Drive")  # the separate window of the background service
     service.report({"phase": "look"})
+    assert service.process is None, "the main window is on the screen"
+    window.notice.show(False)  # as if it was closed
+    service = popup.Popup("My files", "My Drive")
+    service.report({"phase": "look"})
     yield 2500
     service.report({"phase": "copy", "done": 1, "total": 2, "number": 1, "count": 2, "name": "a"})
     assert service.process.poll() is None, "the progress window did not open"
+    shoot("7-small-window")
+    window.notice.show(True)
+    yield from until(lambda: service.process.poll() == 0)  # it makes way for the main window
+    window.notice.show(False)
+    service = popup.Popup("My files", "My Drive")
+    service.report({"phase": "look"})
+    yield 2500
     service.finish(True, "Done")
     yield 300
     assert service.process.poll() is None, "the result must stay until it is closed"
     service.process.kill()
     service.process.wait()
+    bar, calls, real = ProgressWindow("My files", "My Drive"), [], popup.open_window
+    popup.open_window = lambda token=None: calls.append(token) or True
+    bar.present()
+    bar.update({"phase": "copy", "done": 6 * 10**9, "total": 14 * 10**9, "number": 412, "count": 968,
+                "name": "Pictures/Holiday/beach.jpg"})
+    yield 600
+    shoot("7-small-window-copying")
+    press("Open StowLock", bar)
+    yield from until(lambda: calls)
+    popup.open_window = real
+    bar.close()
+    window.notice.show(True)
     window.remove_job(jobs.get("Mirror"))
     yield 300
     press("Remove", dialog())
     yield 500
     assert len(config.load()["jobs"]) == 1
+
+
+def during_a_run(window):
+    """Everything that can be done with a plan while it copies."""
+    slow, real = os.path.join(docs, "Slow"), jobs._watched
+    more = os.path.join(home, "More")
+    for folder in (slow, more):
+        os.makedirs(folder)
+        for n in range(60):
+            with open(f"{folder}/{n}", "w") as f:
+                f.write("x")
+
+    def watched(job, *calls):
+        report = real(job, *calls)
+        return lambda *args: time.sleep(0.05) or report(*args)
+    jobs._watched = watched
+    window.run_job(jobs.get("My backup"))
+    yield from until(lambda: window.strip.get_reveal_child() and tip("Pause My backup"))
+    yield 900
+    shoot("3-strip")
+    meter, = window.strip.meters.values()
+    assert meter.heading.get_label() == "Backing up My backup" and meter.get_mapped(), meter.heading.get_label()
+    assert meter.phase == "copy" and " to Photos & <Docs> · " in meter.amount.get_label(), meter.amount.get_label()
+    assert shown_windows() == [window], "no second window"
+    assert tip("Edit My backup") and tip("Remove My backup")
+    window.open(gui.NewSyncPage)
+    yield 500
+    assert meter.get_mapped(), "it stays on the screen on every page"
+    shoot("3-strip-other-page")
+    window.pop()
+    tip("Pause My backup").emit("clicked")
+    yield from until(lambda: not window.running and tip("Resume My backup"))
+    assert shown_windows() == [window] and not window.strip.get_reveal_child(), "a pause is no error"
+    job = jobs.get("My backup")
+    assert job["paused"] and job["halted"] and config.history()[0]["note"] == "Paused"
+    shoot("3-paused")
+    tip("Resume My backup").emit("clicked")
+    yield from until(lambda: window.strip.meters and tip("Edit My backup") and tip("Pause My backup"))
+    tip("Edit My backup").emit("clicked")
+    yield 400
+    page = window.pages[-1]
+    page.folders._add(more)
+    press("Save", page)
+    yield from until(lambda: not window.running)
+    assert shown_windows() == [window] and len(window.pages) == 1
+    done, job = config.history()[0], jobs.get("My backup")
+    assert done["ok"] and "note" not in done and job["sources"][-1] == more and not job["paused"], done
+    newest = jobs.backup_sets()[0]
+    assert sum(name.startswith(("More/", "Documents/Slow/")) for name in newest["store"].files(newest["runs"][-1])) == 120
+    extra = jobs.add_backup("Extra", [slow], volume, jobs.schedule("manual"))
+    window.run_job(extra)
+    yield from until(lambda: window.strip.meters and tip("Remove Extra") and tip("Pause Extra"))  # also without a schedule
+    tip("Remove Extra").emit("clicked")
+    yield 300
+    assert "The copy in progress stops" in [w.get_label() for w in walk(dialog()) if isinstance(w, Gtk.Label)][1]
+    press("Remove", dialog())
+    yield from until(lambda: not window.running and not tip("Remove Extra"))
+    assert shown_windows() == [window] and config.history()[0]["note"] == "Stopped, as the job was removed"
+    jobs._watched = real
+    yield from until(lambda: not window.strip.meters)
+
+    other = status.Note(jobs.get("My backup")["id"])  # the background program runs it
+    state = dict(title="My backup", drive="One", phase="look")
+    other.write(state)
+    yield from until(lambda: window.strip.meters and tip("Pause My backup"))
+    meter, = window.strip.meters.values()
+    other.write({**state, "phase": "copy", "done": 6 * 10**9, "total": 14 * 10**9, "number": 412, "count": 968,
+                 "name": "Pictures/Holiday/beach.jpg"})
+    yield from until(lambda: meter.bar.get_text() == "42%")
+    assert meter.amount.get_label().startswith("File 412 of 968 to One · 6.0 GB of 14.0 GB"), meter.amount.get_label()
+    yield 600
+    shoot("3-strip-background")
+    config.report(jobs.get("My backup")["id"], "My backup", error=OSError(19, "the drive was unplugged"))
+    other.close()
+    yield from until(lambda: not window.strip.get_reveal_child() and any(
+        "My backup did not finish. See Reports" in (toast.get_title() or "") for toast in window.said))
+    yield 600
+    assert not list(window.strip.box), "nothing is left at the bottom"
+
+
+def reports(window):
+    """The page with what ran and what went wrong."""
+    yield from until(lambda: subtitle("Reports", window.home) == "1 new problem")
+    shoot("8-home")
+    config.report("x", "Pictures & <More>", gui.fsops.Result(copied=3, bytes=5000, problems=[
+        [f"/home/a & b/{n}.jpg", "another program is using this file"] for n in range(250)]))
+    window.open(gui.ReportsPage)
+    yield 600
+    shoot("8-reports")
+    page = window.pages[-1]
+    titles = [w.get_title() for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow)]
+    assert titles[1:3] == ["Pictures &amp; &lt;More&gt;", "My backup"], titles
+    assert "the drive was unplugged" in subtitle("My backup", page).lower()
+    assert "3 files copied (5.0 kB) · 250 files not copied" in subtitle(titles[1], page), subtitle(titles[1], page)
+    page.choose(True)
+    yield 500
+    few = [w for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow)]
+    assert 3 <= len(few) < len(titles)
+    shoot("8-problems")
+    config.report("x", "Came meanwhile", error=ValueError("something new"))
+    window.refresh()
+    yield from until(lambda: any(w.get_title() == "Came meanwhile" for w in walk(page.body)
+                                 if isinstance(w, gui.Adw.ActionRow)))
+    next(w for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow) and w.get_title() == titles[1]).emit("activated")
+    yield 600
+    shoot("8-report")
+    page = window.pages[-1]
+    assert isinstance(page, gui.ReportPage) and subtitle("50 more", page)
+    press("Copy")
+    got = []
+    window.get_clipboard().read_text_async(None, lambda board, answer: got.append(board.read_text_finish(answer)))
+    yield from until(lambda: got)
+    assert got[0].startswith("StowLock ") and "Pictures & <More>" in got[0] and got[0].count("Another program") == 250
+    window.pop()
+    yield 400
+    window.pop()
+    yield from until(lambda: subtitle("Reports", window.home) == "Results and error messages")
 
 
 def movement(window):
@@ -580,7 +735,7 @@ def start(_):
 
 
 app.connect_after("activate", start)
-GLib.timeout_add_seconds(120, lambda: failures.append("timed out") or app.quit())
+GLib.timeout_add_seconds(300, lambda: failures.append("timed out") or app.quit())
 app.run([])
 print("\n".join(failures) or "window check passed")
 sys.exit(bool(failures))

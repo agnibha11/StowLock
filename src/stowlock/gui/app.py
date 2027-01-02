@@ -1,28 +1,32 @@
 """The StowLock window (GTK 4 and libadwaita)."""
+import contextlib
+import itertools
 import os
 import sys
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from .. import config, daemon, drives, fsops, google, health, jobs, prepare, security, sync  # noqa: E402
+from .. import (  # noqa: E402
+    __version__, config, daemon, drives, fsops, google, health, jobs, prepare, security, status, sync)
 from ..backup import STAMP  # noqa: E402
 from ..cli import FINISHED, describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
 from ..opal.drive import SecurityError, sid_bytes  # noqa: E402
-from ..popup import files, result_text, throttled  # noqa: E402
+from ..popup import files  # noqa: E402
 from ..system import WINDOWS  # noqa: E402
-from .progress import ProgressWindow  # noqa: E402
+from .progress import Strip  # noqa: E402
 from .widgets import (  # noqa: E402
     SWITCH, THEMES, EntryRow, Glide, Loader, NumberRow, SwitchRow, animate_windows, apply_theme, ask, busy, button,
-    choose_folder, clean, loading, logo, moving, row)
+    choose_folder, clean, later, loading, logo, moving, row)
 
 APP_ID = "io.github.agnibha11.StowLock"
+ACTIONS = ("security", "google", "drive", "service")  # reports that are not about copying files
 
 
 def when(stamp):
@@ -30,10 +34,49 @@ def when(stamp):
     return moment.strftime("%d %b %Y, %H:%M:%S")
 
 
+def sentence(text):
+    return text[:1].upper() + text[1:]
+
+
 def said(error):
     """An error as a sentence of its own."""
-    text = fsops.tell(error) or type(error).__name__
-    return text[0].upper() + text[1:]
+    return sentence(fsops.tell(error) or type(error).__name__)
+
+
+def bad(record):
+    """Whether a report needs attention."""
+    return not record.get("ok", True) or bool(record.get("problems"))
+
+
+def key_of(record):
+    return f"{record.get('time')} {record.get('job')}"
+
+
+def unseen(records, seen):
+    """How many reports about problems have come since the newest one that was seen."""
+    fresh = list(itertools.takewhile(lambda r: key_of(r) != seen, records))
+    return sum(map(bad, fresh))
+
+
+def outcome(record):
+    """A report in one line."""
+    copied, removed, problems = (record.get(part) or 0 for part in ("copied", "removed", "problems"))
+    if not record.get("ok", True):
+        return sentence(str(record.get("error") or "It did not finish"))
+    parts = [f"{files(copied)} copied ({size(record.get('bytes') or 0)})"] if copied else []
+    parts += [f"{files(removed)} archived"] if removed else []
+    parts += [f"{files(len(problems))} not copied"] if problems else []
+    if record.get("note"):
+        parts.insert(0, record["note"])
+    return " · ".join(parts) or ("Done" if record.get("job") in ACTIONS else "Up to date")
+
+
+def moment(record):
+    """When a report was made, or None if that is damaged."""
+    try:
+        return datetime.fromisoformat(record["time"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def background(work, done):
@@ -45,11 +88,6 @@ def background(work, done):
             outcome = (None, error)
         GLib.idle_add(lambda: done(*outcome) and False)
     threading.Thread(target=target, daemon=True).start()
-
-
-def later(milliseconds, run):
-    """After a transition: run once, a moment later than it ends."""
-    GLib.timeout_add(milliseconds + 60, lambda: run() and False)
 
 
 def view(widget):
@@ -230,7 +268,10 @@ class HomePage(Page):
                 ("Mirror", "One folder, the same on both sides", "view-dual-symbolic", MirrorPage),
                 ("Sync", "Keep any folder the same on both sides", "view-refresh-symbolic", NewSyncPage),
                 ("Import", "From a card or USB stick", "media-flash-symbolic", ImportPage),
-                ("Security", "Drive password and recovery", "system-lock-screen-symbolic", SecurityPage)):
+                ("Security", "Drive password and recovery", "system-lock-screen-symbolic", SecurityPage),
+                ("Reports", f"{window.problems} new problem{'s' * (window.problems != 1)}" if window.problems else
+                 "Results and error messages", "dialog-warning-symbolic" if window.problems else
+                 "view-list-symbolic", ReportsPage)):
             item = row(title, text, icon)
             item.set_activatable(True)
             item.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
@@ -253,14 +294,14 @@ class HomePage(Page):
                                active=window.service == "active")
         switch.on_change(window.switch_service)
         group.add(switch)
-        bar = SwitchRow(title="Show backup progress", active=data["progress"])
+        bar = SwitchRow(title="Show backup progress", subtitle="When this window is closed", active=data["progress"])
         bar.on_change(window.switch_progress)
         group.add(bar)
         awake = SwitchRow(title="Keep the computer awake while copying",
                           subtitle="Except on battery", active=data["keep_awake"])
         awake.on_change(window.switch_keep_awake)
         group.add(awake)
-        opener = SwitchRow(title="Open when a protected drive is connected",
+        opener = SwitchRow(title="Open when a locked drive is connected",
                            subtitle="Needs background jobs",
                            active=data["auto_open"])
         opener.on_change(window.switch_auto_open)
@@ -269,26 +310,15 @@ class HomePage(Page):
         theme.set_selected(list(THEMES).index(data["theme"]) if data["theme"] in THEMES else 0)
         theme.connect("notify::selected", lambda r, _: window.switch_theme(list(THEMES)[r.get_selected()]))
         group.add(theme)
-        for record in config.history(5):
-            text = record["error"] if not record["ok"] else (
-                f"{record['copied']} copied, {record['removed']} archived"
-                + (f", {len(record['problems'])} not handled" if record["problems"] else ""))
-            item = row(record["name"], f"{record['time'].replace('T', ' ')} · {text}",
-                       "object-select-symbolic" if record["ok"] and not record["problems"]
-                       else "dialog-warning-symbolic")
-            if record.get("problems"):
-                item.add_suffix(button("Details", run=lambda r=record: window.tell(
-                    "Not handled", "\n".join(f"{p}: {why}" for p, why in r["problems"][:30]))))
-            group.add(item)
 
     def job_row(self, job):
-        window = self.window
+        window, working = self.window, self.window.working(job)
         every = job["schedule"]["every"] if job["type"] == "backup" else ""
         kind = (f"Backup, {jobs.EVERY_TEXT.get(every, every)}" if job["type"] == "backup"
                 else "Live sync" if job["live"] else "Manual sync")
         text = f"{kind} · {job['drive_label']}"
-        if job["id"] in window.running:
-            text += " · working"
+        if working:
+            text += " · stopping" if job.get("halted") else " · working"
         elif job.get("paused"):
             text += " · paused"
         elif not any(v.uuid == job["drive"] and v.mount for v in window.volumes()):
@@ -296,18 +326,18 @@ class HomePage(Page):
         else:
             text += " · last run " + (job["last_ok"] or "never").replace("T", " ")
         item = row(job["name"], text)
-        if job["id"] in window.running:
+        if working:
             item.add_suffix(Gtk.Spinner(spinning=True))
         else:
             item.add_suffix(button("Run now", run=lambda: window.run_job(job)))
-            live = job["type"] == "backup" and every != "manual" or job.get("live")
-            if live or job.get("paused"):
-                word = "Resume" if job.get("paused") else "Pause"
-                item.add_suffix(button(
-                    icon="media-playback-start-symbolic" if job.get("paused") else "media-playback-pause-symbolic",
-                    tip=f"{word} {clean(job['name'])}", style="flat", run=lambda: window.pause_job(job)))
-            item.add_suffix(button(icon="document-edit-symbolic", tip=f"Edit {clean(job['name'])}", style="flat",
-                                   run=lambda: window.push(EditPage(window, job))))
+        resume = job.get("paused") and not working
+        if resume or (not job.get("halted") if working else job.get("live") or job["type"] == "backup" and every != "manual"):
+            item.add_suffix(button(
+                icon="media-playback-start-symbolic" if resume else "media-playback-pause-symbolic",
+                tip=f"{'Resume' if resume else 'Pause'} {clean(job['name'])}", style="flat",
+                run=lambda: window.pause_job(job)))
+        item.add_suffix(button(icon="document-edit-symbolic", tip=f"Edit {clean(job['name'])}", style="flat",
+                               run=lambda: window.push(EditPage(window, job))))
         item.add_suffix(button(icon="user-trash-symbolic", tip=f"Remove {clean(job['name'])}",
                                style="flat", run=lambda: window.remove_job(job)))
         return item
@@ -719,6 +749,15 @@ class SecurityPage(Page):
     def change(self, action, drive, **extra):
         self.ask(action, drive, has_copy=True, **extra)
 
+    def online(self, name, work, then):
+        def done(found, error):
+            self.window.keep(name, error, "google")
+            if error:
+                self.window.tell("That did not work", said(error))
+            else:
+                then(found)
+        background(work, done)
+
     def google_save(self, drive):
         def go(code, psid, again):
             code, psid = recovery.parse(code), google.clean_psid(psid)
@@ -727,9 +766,8 @@ class SecurityPage(Page):
 
             def save():
                 self.window.toast("Sign in to Google in your browser")
-                background(lambda: google.save(code, psid, drive.serial), lambda _, error: self.window.tell(
-                    "That did not work" if error else "Saved to your Google account",
-                    said(error) if error else "You need the PSID to use it, so keep a copy on paper."))
+                self.online("Save to Google", lambda: google.save(code, psid, drive.serial), lambda _: self.window.tell(
+                    "Saved to your Google account", "You need the PSID to use it, so keep a copy on paper."))
             return save
         self.form(f"Save recovery for {drive.name}", "Encrypted with the PSID before it leaves this computer.",
                   "Sign in to Google", ("Recovery code", "PSID from the label", "Repeat the PSID"), go)
@@ -741,18 +779,16 @@ class SecurityPage(Page):
 
             def fetch():
                 self.window.toast("Sign in to Google in your browser")
-                background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
-                    "That did not work", said(error)) if error else self.ask(
-                        "recover", drive, recovery_code=code, new_password=new))
+                self.online("Recover from Google", lambda: google.fetch(psid, drive.serial), lambda code: self.ask(
+                    "recover", drive, recovery_code=code, new_password=new))
             return fetch
         self.form(f"Recover {drive.name}", "", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
 
     def google_delete(self, drive):
         def go():
             self.window.toast("Sign in to Google in your browser")
-            background(lambda: google.forget(drive.serial), lambda found, error: self.window.tell(
-                "That did not work" if error else "The copy is deleted" if found else "There was no copy for this drive",
-                said(error) if error else "Your recovery code still works."))
+            self.online("Delete from Google", lambda: google.forget(drive.serial), lambda found: self.window.tell(
+                "The copy is deleted" if found else "There was no copy for this drive", "Your recovery code still works."))
         self.window.confirm("Delete the copy in your Google account?", "If you forget the password, only the recovery "
                             "code you wrote down will help.", "Delete", go)
 
@@ -844,6 +880,87 @@ class SwitchPage(Page):
         self.security.set_password(self.drive)
 
 
+class ReportsPage(Page):
+    """What ran and what came of it, newest first."""
+    MOST = 100
+
+    def __init__(self, window):
+        self.only = False
+        super().__init__(window, "Reports")
+
+    def build(self):
+        records, group = config.history(2000), self.group()
+        if records and key_of(records[0]) != config.load()["reports_seen"]:
+            with config.edit() as data:
+                data["reports_seen"] = key_of(records[0])
+        self.newest = records[:1]
+        show = SwitchRow(title="Problems only", active=self.only)
+        show.on_change(self.choose)
+        group.add(show)
+        chosen = [r for r in records if bad(r) or not self.only]
+        if not chosen:
+            group.add(row("No problems" if records else "No reports yet"))
+        today = datetime.now().date()
+        for day, found in itertools.groupby(chosen[:self.MOST], lambda r: moment(r) and moment(r).date()):
+            group = self.group("Earlier" if day is None else "Today" if day == today else
+                               "Yesterday" if day == today - timedelta(days=1) else f"{day:%d %B %Y}".lstrip("0"))
+            for record in found:
+                at = moment(record)
+                item = row(record.get("name", ""), (f"{at:%H:%M} · " if at else "") + outcome(record),
+                           "dialog-warning-symbolic" if bad(record) else "media-playback-pause-symbolic"
+                           if record.get("note") else "object-select-symbolic")
+                item.set_activatable(True)
+                item.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                item.connect("activated", lambda _, r=record: self.window.push(ReportPage(self.window, r)))
+                group.add(item)
+
+    def choose(self, only):
+        self.only = only
+        self.fill()
+
+    def reports_changed(self, newest):
+        if newest != self.newest:
+            self.fill()
+
+
+class ReportPage(Page):
+    """One report with everything that went wrong."""
+    MOST = 200
+
+    def __init__(self, window, record):
+        self.record = record
+        super().__init__(window, "Report")
+
+    def build(self):
+        record, at = self.record, moment(self.record)
+        group = self.group(clean(record.get("name", "")), f"{at:%d %B %Y, %H:%M:%S}".lstrip("0") if at else "")
+        group.set_header_suffix(button("Copy", tip="Copy this report", run=self.copy))
+        self.lines = [("Result", "Did not finish" if not record.get("ok", True) else record.get("note") or "Finished")]
+        if not record.get("ok", True):
+            self.lines.append(("Error", outcome(record)))
+        if record.get("job") not in ACTIONS:
+            self.lines.append(("Copied", f"{files(record.get('copied') or 0)}, {size(record.get('bytes') or 0)}"))
+        if record.get("removed"):
+            self.lines.append(("Archived", files(record["removed"])))
+        for title, text in self.lines:
+            group.add(row(title, text))
+        for title, found in (("Not copied", [(p, sentence(why)) for p, why in record.get("problems") or ()]),
+                             ("Both versions kept", [(path, "") for path in record.get("conflicts") or ()])):
+            if found:
+                self.lines += [(title, f"{path} {why}".strip()) for path, why in found]
+                group = self.group(title)
+                for path, why in found[:self.MOST]:
+                    group.add(row(path, why))
+                if len(found) > self.MOST:
+                    group.add(row(f"{len(found) - self.MOST:,} more", "Copy the report to see all"))
+
+    def copy(self):
+        text = [f"StowLock {__version__}", f"{self.record.get('time', '')} {self.record.get('name', '')}",
+                *(f"{title}: {text}" for title, text in self.lines)]
+        self.window.get_clipboard().set(clean("\n".join(text)))
+        self.window.toast("Report copied")
+
+
 class SetupPage(Page):
     """First-time setup on a single page."""
 
@@ -910,19 +1027,26 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="StowLock", default_width=640, default_height=760)
         self.drives, self.problem, self.service, self.running = [], "", "unknown", set()
+        self.live, self.own, self.problems = {}, set(), 0  # backups of all programs, and which of them run in this one
         self.pages, self.said = [], []
         self.add_css_class("stowlock")
-        self.toasts = Adw.ToastOverlay()
-        self.stack = Gtk.Stack(transition_duration=SWITCH)
+        self.toasts = Adw.ToastOverlay(vexpand=True)
+        self.stack, self.strip = Gtk.Stack(transition_duration=SWITCH), Strip()
         self.toasts.set_child(self.stack)
-        self.set_content(self.toasts)
+        whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        whole.append(self.toasts)
+        whole.append(self.strip)
+        self.set_content(whole)
         self.home = HomePage(self)
         self.push(self.home)
         self.refresh()
         if moving():
             self._welcome()
-        self.timer = GLib.timeout_add_seconds(5, self._tick)
+        self.timers = GLib.timeout_add_seconds(5, self._tick), GLib.timeout_add(300, self._follow)
         self.connect("close-request", self._closing)
+        self.notice = status.Window()
+        self.connect("map", lambda _: self.get_surface().connect("notify::state", lambda *_: self._show()) and self._show())
+        self.connect("unmap", lambda _: self.notice.show(False))
         if config.load()["profile"] is None:
             self.refresh(self.setup)
 
@@ -955,19 +1079,55 @@ class Window(Adw.ApplicationWindow):
                          "The rest is copied next time.",
                          "Close", self.destroy)
             return True
-        GLib.source_remove(self.timer)
+        for timer in self.timers:
+            GLib.source_remove(timer)
         return False
+
+    def _show(self):
+        """Backups that start while nobody can see this window show their progress in a small one."""
+        state = self.get_surface().get_state()
+        self.notice.show(not state & (Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)))
+
+    def _follow(self):
+        """Show how far all backups are, whichever program runs them."""
+        before, self.live = self.live, status.running()
+        self.strip.follow(self.live)
+        self.own |= set(self.live) & self.running
+        for key in set(before) - set(self.live):
+            if key in self.own:
+                self.own.discard(key)  # work() tells about it
+            else:
+                background(lambda key=key: config.history(1, key), lambda found, _, key=key: found and self._ended(found[0]))
+        if set(before) != set(self.live):
+            self.refresh()
+        return True
+
+    def _ended(self, record):
+        name = record["name"]
+        if not record["ok"]:
+            self.toast(f"{name} did not finish. See Reports")
+        elif not record.get("note"):
+            self.toast(f"{name}: {outcome(record)}")
+
+    def working(self, job):
+        return job["id"] in self.running or job["id"] in self.live
 
     def refresh(self, then=None):
         def done(found, error):
             listing, service = found or ([], self.service)
-            fresh = (listing, str(error or ""), service, config.load(), config.history(5), set(self.running))
+            records, data = config.history(200), config.load()
+            self.problems = unseen(records, data["reports_seen"])
+            fresh = (listing, str(error or ""), service, data, self.problems, set(self.running), set(self.live))
+            if fresh[1] and fresh[1] != self.problem:
+                self.keep("List the drives", error)
             if fresh != getattr(self, "_shown", None):
                 self._shown = fresh
                 before, (self.drives, self.problem, self.service) = self.drives, fresh[:3]
                 self.home.fill()
                 for page in self.pages if self.drives != before else ():
                     page.drives_changed()
+            if isinstance(self.pages[-1], ReportsPage):
+                self.pages[-1].reports_changed(records[:1])
             if then:
                 then()
         background(lambda: (drives.external(), daemon.service_state()), done)
@@ -1017,6 +1177,11 @@ class Window(Adw.ApplicationWindow):
     def tell(self, title, text):
         ask(self, title, text)
 
+    def keep(self, name, error=None, kind="drive"):
+        """Remember for the reports what came of something."""
+        with contextlib.suppress(OSError):
+            config.report(kind, name, error=error)
+
     def confirm(self, title, text, action, run):
         ask(self, title, text, action, run, danger=True)
 
@@ -1050,49 +1215,35 @@ class Window(Adw.ApplicationWindow):
         def done(result, error):
             self.running.discard(key)
             if error is None:
-                self.toast(f"{name}: {result.copied} copied"
-                           + (f", {len(result.problems)} not handled" if result.problems else ""))
+                self.toast(f"{name}: {outcome(result.as_dict())}")
             elif not (failed and failed(error)):
                 self.tell(f"{name} did not finish", said(error))
             self.refresh()
         background(action, done)
 
     def run_job(self, job, allow_deletes=False):
-        window = []
-
-        def show(state):
-            if not window:
-                window.append(ProgressWindow(job["name"], job["drive_label"], transient_for=self))
-                window[0].present()
-            window[0].update(state)
-
-        def work():
-            result = jobs.run(job["id"], allow_deletes,
-                              meter=throttled(lambda s: GLib.idle_add(lambda: show(s) and False)))
-            if job["type"] == "backup":
-                GLib.idle_add(lambda: show({"phase": "done", "ok": True, "text": result_text(result)}))
-            return result
-
         def failed(error):
-            if window:
-                window[0].close()
             if isinstance(error, jobs.Busy):
                 self.toast(f"{job['name']} is already running")
-                return True
-            if isinstance(error, sync.TooManyDeletions):
+            elif isinstance(error, sync.TooManyDeletions):
                 self.confirm("Delete these files on the other side too?",
                              f"{error.count} files are missing from the {error.side}. The other copies "
                              "move to Archive on the drive.",
                              "Delete", lambda: self.run_job(job, True))
-                return True
-            return False
-        self.work(job["id"], job["name"], work, failed)
+            return isinstance(error, (jobs.Busy, jobs.Stopped, sync.TooManyDeletions))
+        self.work(job["id"], job["name"], lambda: jobs.run(job["id"], allow_deletes), failed)
 
     def pause_job(self, job):
+        """Pause a job, which also stops it where it runs, or go on with it."""
+        working = self.working(job)
+        resume = job.get("paused") and not working
         try:
-            jobs.pause(job["id"], not job.get("paused"))
+            jobs.pause(job["id"], not resume, halted=working)
         except (jobs.JobError, OSError) as error:
             self.tell("That did not work", said(error))
+        else:
+            if resume and job.get("halted"):
+                self.run_job(job)
         self.refresh()
 
     def health(self, drive):
@@ -1103,7 +1254,8 @@ class Window(Adw.ApplicationWindow):
         def go():
             jobs.remove(job["id"])
             self.refresh()
-        self.confirm(f"Remove {job['name']}?", "No files are deleted.", "Remove", go)
+        self.confirm(f"Remove {job['name']}?", "The copy in progress stops. No files are deleted."
+                     if self.working(job) else "No files are deleted.", "Remove", go)
 
     def switch_theme(self, name):
         apply_theme(name)
@@ -1129,17 +1281,23 @@ class Window(Adw.ApplicationWindow):
 
         def done(_, error):
             if error:
+                self.keep("Background jobs", error, "service")
                 self.tell("Background service", said(error))
                 self._shown = None
             self.refresh()
         background(lambda: daemon.service_switch(on), done)
 
     def mount(self, volume):
-        background(lambda: drives.mount(volume),
-                   lambda _, e: self.tell("Could not mount", said(e)) if e else self.refresh())
+        def done(_, error):
+            self.keep(f"Mount {volume.label}", error)
+            if error:
+                self.tell("Could not mount", said(error))
+            self.refresh()
+        background(lambda: drives.mount(volume), done)
 
     def eject(self, drive):
         def done(_, error):
+            self.keep(f"Eject {next((v.label for v in drive.volumes), drive.name)}", error)
             if error:
                 self.tell("Could not eject", said(error))
             else:

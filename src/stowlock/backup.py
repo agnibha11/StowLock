@@ -69,6 +69,7 @@ class BackupSet:
         self.current = os.path.join(root, "current")
         self.versions = os.path.join(root, "versions")
         self.manifests = os.path.join(root, "manifests")
+        self.result = Result()
 
     def _stamps(self, folder, suffix=""):
         try:
@@ -119,18 +120,18 @@ class BackupSet:
         fsops.save(final, gzip.compress(json.dumps(data).encode(errors="surrogateescape")))
 
     def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=30, now=None, progress=None, meter=None):
-        """Back up source folders. Returns (run name, Result).
+        """Back up source folders. Returns (run name, Result). keep can also be a function, asked at the end.
 
         meter is called with the state of the run: {"phase": "look"}, then many
         {"phase": "copy", "done", "total", "number", "count", "name"} in bytes and files.
         """
+        result = self.result = Result()  # also for a run that is stopped
         if meter:
             meter({"phase": "look"})
         above, own = os.path.split(self.root)
         for name in ("current", "versions", "manifests"):
             fsops.make_parent(above, f"{own}/{name}/-")
         fsops.remove_stale_temps(self.current)
-        result = Result()
         previous = self._newest()
         runs = self.runs()
         before = previous.get("files", {})
@@ -247,7 +248,8 @@ class BackupSet:
                                       "names": names, "links": links})
         else:
             run = runs[-1]
-        result.problems += self.prune(keep)  # also when nothing changed, as the last time may have been cut off
+        # Also when nothing changed, as the last time may have been cut off.
+        result.problems += self.prune(keep() if callable(keep) else keep)
         result.problems = [[system.short(path), why] for path, why in result.problems]
         return run, result
 

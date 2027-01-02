@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from stowlock import awake, cli, config, daemon, drives, jobs, popup, security, sync
+from stowlock import awake, cli, config, daemon, drives, fsops, jobs, popup, security, status, sync
 from test_files import lead_away
 
 
@@ -312,17 +312,19 @@ def test_progress_window_can_be_missing_or_closed(monkeypatch):
         monkeypatch.undo()
 
 
-def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsys):
+def test_window_opens_only_for_a_locked_drive(pc, monkeypatch, capsys):
     plugged, shown, told = [], [], []
     ours = drives.Drive("/dev/sdx", "One Touch", "S-1", 10**12, True)
     other = drives.Drive("/dev/sdy", "Stick", "S-2", 10**9, True)
+    files = drives.Volume("/dev/sdx1", "U", "One", "exfat", 1, 1, None)
     monkeypatch.setattr(drives, "external", lambda: list(plugged))
     works = [True]
     service = daemon.Service(lambda: 1.0, lambda *a: told.append(a), show=lambda: shown.append(1) or works[0])
 
     def connect(*found):
         plugged[:] = found
-        service.step()
+        for _ in range(6):
+            service.step()
         return len(shown)
     assert connect(ours) == 0  # never protected through StowLock
     security.remember("status", "/dev/sdx")
@@ -332,6 +334,9 @@ def test_window_opens_when_a_protected_drive_is_connected(pc, monkeypatch, capsy
     assert connect(ours) == 0  # it was already there
     assert connect() == 0 and connect(other) == 0
     assert connect(ours, other) == 1 and connect(ours, other) == 1
+    ours.volumes.append(files)
+    assert connect() == 1 and connect(ours) == 1, "its files can be read, so there is nothing to unlock"
+    ours.volumes.clear()
     assert cli.main(["service", "--auto-open", "off"]) == 0
     assert connect() == 1 and connect(ours) == 1
     assert cli.main(["service", "--auto-open", "on"]) == 0
@@ -500,15 +505,264 @@ def test_pausing_stops_a_backup_in_progress_and_loses_nothing(pc, monkeypatch):
         if state.get("number") == 3:
             jobs.pause("B")
     with pytest.raises(jobs.Paused):
-        jobs.run("B", meter=meter, background=True)
+        jobs.run("B", meter=meter)
     place = jobs.folder(job, plugged[0].mount)
-    assert seen[-1]["number"] == 3 and not jobs.get("B")["last_ok"] and not config.history()
+    assert seen[-1]["number"] == 3 and not jobs.get("B")["last_ok"]
+    stop, = config.history()
+    assert stop["ok"] and stop["note"] == "Paused" and stop["copied"] == 2 and not status.running()
     assert not [f for _, _, names in os.walk(place) for f in names if "tmp-" in f]
     jobs.pause("B", False)
     assert jobs.run("B").copied == 3 and not jobs.run("B").changed
     target = home / "out"
     jobs.restore(jobs.backup_sets()[0], target=str(target))
     assert sorted(os.listdir(target / "Documents")) == list("01234")
+
+
+@pytest.fixture
+def during(pc, monkeypatch):
+    """Runs a job, and does something while it copies its third file."""
+    clock = [0.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+
+    def go(key, act, **more):
+        done = []
+
+        def look(number):
+            clock[0] += 2
+            if number == 3 and not done:
+                done.append(1)
+                act()
+        if jobs.get(key)["type"] == "backup":
+            return jobs.run(key, meter=lambda state: look(state.get("number")), **more)
+        return jobs.run(key, progress=lambda number, *_: look(number), **more)
+    return go
+
+
+def fill(folder, count=5):
+    folder.mkdir(exist_ok=True)
+    for n in range(count):
+        (folder / str(n)).write_text("x" * 1000)
+    return str(folder)
+
+
+def test_new_folders_are_used_at_once_by_a_backup_in_progress(pc, during):
+    home, plugged = pc
+    docs, music = fill(home / "home/Documents"), fill(home / "home/Music", 4)
+    jobs.add_backup("B", [docs], plugged[0], jobs.schedule("connect"))
+    result = during("B", lambda: jobs.update("B", sources=[docs, music], name="Both"))
+    assert result.copied == 9 and not result.problems, "what was copied before counts too"
+    item, = jobs.backup_sets()
+    assert len(item["runs"]) == 1 and len(item["store"].files(item["runs"][0])) == 9
+    record, = config.history()
+    assert record["ok"] and record["copied"] == 9 and record["name"] == "Both" and jobs.get("Both")["last_ok"]
+    result = during("Both", lambda: None)
+    assert not result.changed
+    # A folder that is taken away meanwhile moves to the older versions, and is not deleted.
+    for n in range(3):
+        (home / f"home/Music/new{n}").write_text("x")
+    result = during("Both", lambda: jobs.update("Both", sources=[music]))
+    assert (result.copied, result.removed) == (3, 5)
+    item, = jobs.backup_sets()
+    assert jobs.restore(item, item["runs"][0], target=str(home / "out")).copied == 9
+
+
+def test_a_change_at_the_last_moment_is_not_forgotten(pc, monkeypatch):
+    home, plugged = pc
+    docs, music = fill(home / "home/Documents"), fill(home / "home/Music")
+    jobs.add_backup("B", [docs], plugged[0], jobs.schedule("connect"))
+    real, rounds = jobs.BackupSet.prune, []
+
+    def last(self, keep):
+        rounds.append(keep)
+        if len(rounds) == 1:
+            jobs.update("B", sources=[docs, music], keep=7)
+        return real(self, keep)
+    monkeypatch.setattr(jobs.BackupSet, "prune", last)
+    assert jobs.run("B").copied == 10 and rounds == [30, 7]
+
+
+def test_fewer_or_more_versions_count_for_a_backup_in_progress(pc, during):
+    home, plugged = pc
+    docs = fill(home / "home/Documents")
+    jobs.add_backup("B", [docs], plugged[0], keep=2)
+    for n in range(2):
+        jobs.run("B")
+        (home / f"home/Documents/more{n}").write_text("x")
+    fill(home / "home/Documents/Sub")
+    result = during("B", lambda: jobs.update("B", keep=0, schedule=jobs.schedule("connect")))
+    assert result.copied == 6  # all in one go, as only the folders change what is copied
+    assert len(jobs.backup_sets()[0]["runs"]) == 3
+
+
+@pytest.mark.parametrize("kind", ("backup", "sync"))
+def test_removing_a_job_stops_its_run(pc, during, kind):
+    home, plugged = pc
+    docs = fill(home / "home/Documents", 9)
+    job = (jobs.add_backup if kind == "backup" else jobs.add_sync)("B", [docs] if kind == "backup" else docs, plugged[0])
+    with pytest.raises(jobs.Removed):
+        during("B", lambda: jobs.remove("B"))
+    assert not config.load()["jobs"] and not status.running()
+    left = [f for _, _, names in os.walk(jobs.folder(job, plugged[0].mount)) for f in names]
+    assert 2 <= sum(f.isdigit() for f in left) < 9 and not [f for f in left if "tmp-" in f]
+    assert sorted(os.listdir(docs)) == list("012345678")
+    record, = config.history()
+    assert record["ok"] and record["note"] == "Stopped, as the job was removed"
+    with jobs._exclusive(job["id"]):
+        pass  # nothing holds it any more
+
+
+def test_removing_a_sync_stops_in_the_middle_of_a_large_file(pc, monkeypatch):
+    home, plugged = pc
+    clock = [0.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    (home / "home/Documents/film").write_bytes(b"x" * 40_000_000)
+    job = jobs.add_sync("S", str(home / "home/Documents"), plugged[0])
+    real, pieces = config.load, []
+
+    def load():
+        pieces.append(1)
+        return real()
+    monkeypatch.setattr(config, "load", load)
+    with pytest.raises(jobs.Removed):
+        jobs.run("S", progress=lambda *_: (clock.__setitem__(0, 50.0), jobs.remove("S")))
+    assert os.listdir(jobs.folder(job, plugged[0].mount)) == [sync.MARKER]
+
+
+def test_a_paused_job_can_be_run_by_hand_and_paused_again(pc, monkeypatch):
+    home, plugged = pc
+    jobs.add_backup("B", [fill(home / "home/Documents", 9)], plugged[0], jobs.schedule("connect"))
+    jobs.pause("B")
+    clock, seen = [0.0], []
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+
+    def meter(state):
+        clock[0] += 2
+        seen.append(state.get("number"))
+        if seen[-1] in (3, 5) and seen.count(seen[-1]) == 1:
+            jobs.pause("B", seen[-1] == 5)
+    with pytest.raises(jobs.Paused):
+        jobs.run("B", meter=meter)
+    assert seen[-1] == 5 and not jobs.get("B")["last_ok"]
+
+
+def test_pausing_a_run_that_was_started_by_hand(pc, during):
+    """The job was paused before, so only the button's own mark can stop this run. The next one goes on."""
+    home, plugged = pc
+    jobs.add_backup("B", [fill(home / "home/Documents", 9)], plugged[0], jobs.schedule("connect"))
+    jobs.pause("B")
+    with pytest.raises(jobs.Paused):
+        during("B", lambda: jobs.pause("B", halted=True))
+    assert jobs.get("B")["paused"] and jobs.get("B")["halted"] and not jobs.get("B")["last_ok"]
+    result = during("B", lambda: None)
+    assert result.copied == 7, "the first two are on the drive"
+    assert jobs.get("B")["last_ok"] and not jobs.get("B")["halted"]
+
+
+def test_moving_a_mirror_while_it_runs_deletes_nothing(pc, during):
+    home, plugged = pc
+    mirror = jobs.add_mirror(plugged[0])
+    fill(home / "home/Mirror", 8)
+    new = home / "home/New"
+    result = during("Mirror", lambda: jobs.update("Mirror", path=str(new)))
+    assert not result.removed and not result.conflicts
+    assert sorted(os.listdir(mirror["path"])) == list("01234567")
+    assert {"0", "1"} <= set(os.listdir(new)), "what had reached the drive comes to the new folder"
+    (new / "0").unlink()
+    jobs.run("Mirror")
+    assert "0" not in os.listdir(jobs.folder(mirror, plugged[0].mount)), "and from then on they are the same"
+    assert not jobs.run("Mirror").changed
+
+
+def test_the_service_watches_the_new_folder_of_a_mirror(pc):
+    home, plugged = pc
+    clock = [100.0]
+    jobs.add_mirror(plugged[0])
+    service = daemon.Service(lambda: clock[0], lambda *a: None, FakePopup)
+    service.step()
+    jobs.update("Mirror", path=str(home / "home/New"))
+    service.step()
+    (home / "home/New/x").write_text("x")
+    for _ in range(3):
+        clock[0] += daemon.SETTLE
+        service.step()
+    assert os.path.exists(jobs.folder(jobs.get("Mirror"), plugged[0].mount, "x"))
+    service.close()
+
+
+def test_every_program_can_see_how_far_a_backup_is(pc, monkeypatch):
+    home, plugged = pc
+    docs = fill(home / "home/Documents")
+    job = jobs.add_backup("B", [docs], plugged[0])
+    seen = []
+    monkeypatch.setattr(status, "OFTEN", 0)
+    jobs.run("B", meter=lambda _: seen.append(status.running()))
+    assert all(list(found) == [job["id"]] for found in seen) and not status.running()
+    states = [found[job["id"]] for found in seen]
+    assert states[0]["phase"] == "look" and states[0]["title"] == "B" and states[0]["drive"] == "Stick"
+    assert states[-1]["phase"] == "copy" and states[-1]["number"] == states[-1]["count"] == 5
+    # What a program left behind when it crashed counts for nothing.
+    left = status.Note(job["id"])
+    left.write({"phase": "look"})
+    assert status.running() == {job["id"]: {"phase": "look"}}
+    left.file.close()
+    assert not status.running()
+
+
+def test_a_full_disk_on_the_computer_does_not_stop_a_backup(pc, monkeypatch):
+    home, plugged = pc
+    jobs.add_backup("B", [fill(home / "home/Documents")], plugged[0])
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(status.Note, "__init__", full)
+    assert jobs.run("B").copied == 5
+    monkeypatch.undo()
+
+
+def test_no_progress_window_while_the_main_window_shows_it(pc, monkeypatch):
+    opened = []
+    monkeypatch.setattr(popup.Popup, "_open", lambda self: opened.append(1))
+    window = status.Window()
+    window.show(True)
+    small = popup.Popup("B", "Stick")
+    small._progress({"phase": "look"})
+    window.show(False)
+    small._progress({"phase": "copy"})
+    assert not opened, "it was decided when the backup started"
+    popup.Popup("B", "Stick")._progress({"phase": "look"})
+    assert opened == [1]
+    window.show(True), window.show(True)
+    assert status.window_shown()
+    window.show(False)
+    assert not status.window_shown()
+
+
+def test_reports_keep_what_went_wrong(pc, monkeypatch, capsys):
+    home, plugged = pc
+    monkeypatch.setattr(security, "_request", lambda action, *_, **__: (_ for _ in ()).throw(
+        security.SecurityError("wrong password")) if action == "unlock" else {})
+    monkeypatch.setattr(security, "_is_root", lambda: False)
+    monkeypatch.setattr(security, "_mounted", lambda _: {})
+    monkeypatch.setattr(security, "_open_files", lambda _: None)
+    with pytest.raises(security.SecurityError):
+        security.request("unlock", "/dev/sdx", password="my secret word")
+    security.request("lock", "/dev/sdx", password="my secret word")
+    security.request("status", "/dev/sdx")
+    good, bad = config.history()
+    assert bad["name"] == "Unlock the drive" and not bad["ok"] and bad["error"] == "wrong password"
+    assert good["name"] == "Lock the drive" and good["ok"]
+    assert "my secret word" not in open(os.path.join(config.state_dir(), "history.jsonl")).read()
+    monkeypatch.setattr(security, "_is_root", lambda: True)  # with sudo, the file would belong to the administrator
+    security.request("lock", "/dev/sdx")
+    assert len(config.history()) == (3 if config.system.WINDOWS else 2)  # Windows keeps one account
+    assert cli.main(["history"]) == 0
+    assert "Unlock the drive: wrong password" in capsys.readouterr().out
+    config.report("x", "B", fsops.Result(copied=1, problems=[["/a/b.jpg", "it is in use"]], conflicts=["c.txt"]))
+    for more in ([], ["--details"]):
+        assert cli.main(["history", *more]) == 0
+        out = capsys.readouterr().out
+        assert "B: 1 copied, 0 removed, 1 not handled" in out
+        assert ("    /a/b.jpg: it is in use\n" in out and "    c.txt: both versions kept\n" in out) == bool(more)
 
 
 def test_editing_a_backup(pc):

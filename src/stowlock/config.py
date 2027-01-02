@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+from datetime import datetime
 
 from . import fsops, system
 
@@ -61,6 +62,7 @@ def load():
     data.setdefault("protected", [])  # serial numbers of password-protected drives
     data.setdefault("auto_open", True)
     data.setdefault("keep_awake", True)
+    data.setdefault("reports_seen", None)  # the newest report when they were last looked at
     return data
 
 
@@ -132,6 +134,12 @@ def log(record):
         with open(path + ".new", "w", encoding="utf-8") as file:
             file.writelines(json.dumps(r) + "\n" for r in reversed(keep))
         system.patient(os.replace, path + ".new", path)
+
+
+def report(kind, name, result=None, error=None, note=None):
+    """Keep what came of something for the reports. note says why it ended early without an error."""
+    log({"time": datetime.now().isoformat(timespec="seconds"), "job": kind, "name": name, "ok": error is None,
+         "error": error and fsops.tell(error), **({"note": note} if note else {}), **(result or fsops.Result()).as_dict()})
 
 
 def history(limit=50, job=None):

@@ -1,4 +1,5 @@
 """Background service: runs schedules, live syncs and automatic imports."""
+import contextlib
 import html
 import os
 import shutil
@@ -20,7 +21,7 @@ else:
 FULL_CHECK = 15 * 60   # live syncs are also fully checked this often
 RETRY = 10 * 60        # wait after a failure
 SETTLE = 3             # seconds of quiet before a live sync starts
-BLANK = 4              # looks at a new drive before it counts as locked
+BLANK, KNOWN = 4, 2    # looks at a new drive before it counts as locked; fewer if it has a password
 
 
 def notify(title, text):
@@ -49,7 +50,7 @@ class Service:
             result = action()
         except jobs.Busy:
             return False
-        except (jobs.DriveAway, jobs.Paused):
+        except (jobs.DriveAway, jobs.Stopped):
             return False
         except sync.TooManyDeletions as error:
             self._tell_once(key, f"{name} is paused", str(error))
@@ -105,18 +106,15 @@ class Service:
         self.seen &= set(ready)
 
     def _protected(self, data):
-        """Open the window when a password-protected drive is plugged in, locked or not."""
-        before, found = self.attached, drives.external()
+        """Open the window when a locked drive is plugged in, as it takes the password."""
+        before, found, ours = self.attached, drives.external(), data["protected"]
         self.attached = {d.serial: d.name for d in found}
-        # A password set on another computer or system is not known here, but shows:
-        # a drive that can have one appears without any files and stays that way.
+        # A locked drive appears without any files and stays that way. That also shows a password which was
+        # set on another computer or system. Each look counts, as the files of an open drive take a moment.
         self.blank = {d.serial: self.blank.get(d.serial, 0 if before is not None and d.serial not in before else BLANK) + 1
-                      for d in found if d.usb and not d.volumes and security.supported(d.name)}
-        if before is None or not data["auto_open"]:
-            return
-        new = [s for s in self.attached if s in data["protected"] and s not in before
-               or s not in data["protected"] and self.blank.get(s) == BLANK]
-        if new and not self.show():
+                      for d in found if d.usb and not d.volumes and (d.serial in ours or security.supported(d.name))}
+        new = [s for s, looks in self.blank.items() if looks == (KNOWN if s in ours else BLANK)]
+        if new and data["auto_open"] and not self.show():
             self.tell(f"{self.attached[new[0]]} connected",
                       "If it is locked, open StowLock to unlock it" if WINDOWS else
                       "If it is locked, unlock it with: stowlock security unlock")
@@ -147,7 +145,7 @@ class Service:
             f"Backup started: {name}", f"Backing up to {label}. You will be told when it is complete"))
         try:
             result = self._run(key, name, lambda: jobs.run(key, meter=window.report if show else None,
-                                                           background=True, last=job.get("last_ok")))
+                                                           last=job.get("last_ok")))
             if result is False:
                 if key in self.told:
                     window.finish(False, self.told[key])
@@ -161,11 +159,11 @@ class Service:
 
     def _live(self, job, mount, waiting):
         key, now = job["id"], self.clock()
-        if key in self.watchers and (self.watchers[key][0] != mount or any(w.lost for w in self.watchers[key][1])):
+        paths = job["path"], jobs.folder(job, mount)
+        if key in self.watchers and (self.watchers[key][0] != paths or any(w.lost for w in self.watchers[key][1])):
             self._drop(key)
         if key not in self.watchers:
-            paths = (job["path"], jobs.folder(job, mount))
-            self.watchers[key] = (mount, [Watcher(p) for p in paths if os.path.isdir(p)])
+            self.watchers[key] = (paths, [Watcher(p) for p in paths if os.path.isdir(p)])
             self.dirty[key] = now - SETTLE  # first run after the drive appears
         if any([w.changed() for w in self.watchers[key][1]]):
             self.dirty[key] = now
@@ -173,7 +171,7 @@ class Service:
         if (quiet or now - self.checked.get(key, now) >= FULL_CHECK) and not waiting:
             self.dirty.pop(key, None)
             self.checked[key] = now
-            self._run(key, job["name"], lambda: jobs.run(key, quiet=True, background=True))
+            self._run(key, job["name"], lambda: jobs.run(key, quiet=True))
         self.checked.setdefault(key, now)
 
     def close(self):
@@ -197,6 +195,8 @@ def _serve(service):
         if str(error) != service.problem:
             service.problem = str(error)
             print(f"problem: {error}", flush=True)
+            with contextlib.suppress(OSError):
+                config.report("service", "Background jobs", error=error)
 
 
 def main():

@@ -28,6 +28,7 @@ window.stowlock {{ background-image: linear-gradient(180deg, {above}, {below} 55
 window.message {{ background-image: linear-gradient(170deg, mix({above}, {top}, {lift}), {above}); }}
 button, row.activatable {{ transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms; }}
 @keyframes rise {{ from {{ opacity: 0; transform: translateY(10px); }} to {{ opacity: 1; transform: none; }} }}
+.strip {{ border-top: 1px solid alpha(currentColor, 0.12); background-color: alpha(currentColor, 0.04); }}
 .rise {{ animation: rise 260ms cubic-bezier(0.2, 0, 0, 1); }}
 """
 # On Windows GTK draws with the processor. Soft shadows, and colours that run at an angle across the
@@ -180,7 +181,7 @@ class Smooth:
     """Moves a progress bar to each new value instead of jumping there."""
 
     def __init__(self, bar):
-        self.bar, self.goal = bar, 0.0
+        self.bar, self.goal = bar, None
         self.move = Adw.TimedAnimation.new(bar, 0, 0, 450, Adw.CallbackAnimationTarget.new(bar.set_fraction))
 
     def to(self, share):
@@ -190,6 +191,15 @@ class Smooth:
             self.move.set_value_from(self.bar.get_fraction())
             self.move.set_value_to(share)
             self.move.play()
+
+    def stop(self):
+        self.goal = None
+        self.move.pause()
+
+
+def later(milliseconds, run):
+    """After a transition: run once, a moment later than it ends."""
+    GLib.timeout_add(milliseconds + 60, lambda: run() and False)
 
 
 def name_for_screen_readers(widget, text):

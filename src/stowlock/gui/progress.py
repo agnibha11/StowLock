@@ -1,15 +1,17 @@
-"""The small window with a progress bar that appears during a backup."""
+"""How far a backup is: in a small window of its own, or at the bottom of the main window."""
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
 
+from .. import popup, status
 from ..popup import NO_WINDOW, TimeLeft
 
 try:
-    from .widgets import (NO_HYPHENS, Adw, GLib, Gtk, Loader, Pango, Smooth, animate_windows, apply_theme, button,
-                          clean)
+    from .widgets import (NO_HYPHENS, SWITCH, Adw, Gdk, GLib, Gtk, Loader, Pango, Smooth, animate_windows, apply_theme,
+                          button, clean, later, name_for_screen_readers)
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(NO_WINDOW)
@@ -17,6 +19,7 @@ except (ImportError, ValueError):
 
 from .. import config  # noqa: E402
 from ..cli import size  # noqa: E402
+from ..system import command  # noqa: E402
 
 
 def time_left(seconds):
@@ -28,35 +31,31 @@ def time_left(seconds):
     return f"about {minutes // 60} h {minutes % 60} min left"
 
 
-class ProgressWindow(Adw.Window):
-    def __init__(self, name, drive, **properties):
-        super().__init__(title="StowLock", default_width=420, resizable=False, **properties)
-        self.left = TimeLeft()
+class Meter(Gtk.Box):
+    """A bar with the numbers of one backup under it."""
+
+    def __init__(self, name, drive, spacing=12):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+        self.name, self.drive, self.phase = name, drive, ""
         long = dict(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0,  # also a name without any space
                     attributes=NO_HYPHENS)
         self.heading = Gtk.Label(label=clean(f"Backing up {name}"), **long)
-        self.heading.add_css_class("title-3")
         self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)
-        self.smooth, self.logo = Smooth(self.bar), Loader(44)
-        self.bar.update_property([Gtk.AccessibleProperty.LABEL], ["Backup progress"])
-        self.amount = Gtk.Label(label=clean("Looking for changes"), **long)
-        self.file = Gtk.Label(label="", xalign=0, ellipsize=2, max_width_chars=44)  # 2: in the middle
+        name_for_screen_readers(self.bar, "Backup progress")
+        self.smooth = Smooth(self.bar)
+        self.amount = Gtk.Label(**long)
+        self.file = Gtk.Label(label="", xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=44)
         self.file.add_css_class("dim-label")
-        self.close_button = button("Hide", run=self.close)
-        self.close_button.set_halign(Gtk.Align.END)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
-                      margin_start=18, margin_end=18)
-        top = Gtk.Box(spacing=12)
-        top.append(self.logo)
-        top.append(self.heading)
-        for item in (top, self.bar, self.amount, self.file, self.close_button):
-            box.append(item)
-        whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        whole.append(Adw.HeaderBar(css_classes=["flat"]))
-        whole.append(box)
-        self.set_content(whole)
-        self.name, self.drive, self.phase = name, drive, "look"
-        self.add_css_class("stowlock")
+        for item in (self.bar, self.amount, self.file):
+            self.append(item)
+        self._look()
+
+    def _look(self):
+        self.phase, self.left = "look", TimeLeft()
+        self.smooth.stop()
+        self.amount.set_label("Looking for changes")
+        for text in (self.bar.set_text, self.file.set_label):
+            text("")
         GLib.timeout_add(25, self._pulse)
 
     def _pulse(self):
@@ -66,32 +65,109 @@ class ProgressWindow(Adw.Window):
         return True
 
     def update(self, state):
-        self.phase = state["phase"]
-        if self.phase == "copy":
-            done, total = state["done"], state["total"]
-            share = min(1.0, done / total) if total else state["number"] / max(1, state["count"])
-            self.smooth.to(share)
-            self.bar.set_text(f"{int(share * 100)}%")
-            text = (f"File {state['number']:,} of {state['count']:,} to {self.drive} · "
-                    f"{size(done)} of {size(total)}")
-            seconds = self.left.update(state, time.monotonic())
-            if seconds is not None:
-                text += " · " + time_left(seconds)
-            self.amount.set_label(clean(text))
-            self.file.set_label(clean(state["name"]))
-        elif self.phase == "done":
-            self.logo.stop()
-            if state["ok"]:
-                self.smooth.to(1.0)
-                self.bar.set_text("100%")
+        before, self.phase = self.phase, state["phase"]
+        if self.phase == "look" != before:
+            self._look()  # again, as the folders have changed
+        if self.phase != "copy":
+            return
+        done, total = state["done"], state["total"]
+        share = min(1.0, done / total) if total else state["number"] / max(1, state["count"])
+        self.smooth.to(share)
+        self.bar.set_text(f"{int(share * 100)}%")
+        text = (f"File {state['number']:,} of {state['count']:,} to {self.drive} · "
+                f"{size(done)} of {size(total)}")
+        seconds = self.left.update(state, time.monotonic())
+        if seconds is not None:
+            text += " · " + time_left(seconds)
+        self.amount.set_label(clean(text))
+        self.file.set_label(clean(state["name"]))
+
+
+class Strip(Gtk.Revealer):
+    """The backups that run now, at the bottom of the main window on every page."""
+
+    def __init__(self):
+        super().__init__(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, transition_duration=SWITCH)
+        self.meters = {}
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=10, margin_bottom=12,
+                           margin_start=18, margin_end=18)
+        self.set_child(Gtk.ScrolledWindow(child=self.box, hscrollbar_policy=Gtk.PolicyType.NEVER, css_classes=["strip"],
+                                          propagate_natural_height=True, max_content_height=230))
+
+    def follow(self, states):
+        """states: {job: how far it is}"""
+        for key in set(self.meters) - set(states):
+            old = self.meters.pop(key)
+            old.phase = "gone"
+            if self.meters or states:
+                self.box.remove(old)
             else:
-                self.bar.set_text("Stopped")
-            self.heading.set_label(clean(f"Backup complete: {self.name}" if state["ok"]
-                                         else f"Backup did not finish: {self.name}"))
-            self.amount.set_label(clean(state["text"]))
-            self.file.set_visible(False)
-            self.close_button.set_label("Close")
-            self.close_button.add_css_class("suggested-action")
+                later(SWITCH, lambda: self.box.remove(old))  # it slides away with it
+        for key, state in states.items():
+            if key not in self.meters:
+                meter = self.meters[key] = Meter(state["title"], state["drive"], spacing=4)
+                meter.heading.add_css_class("heading")
+                meter.prepend(meter.heading)
+                self.box.append(meter)
+            self.meters[key].update(state)
+        self.set_reveal_child(bool(states))
+
+
+class ProgressWindow(Adw.Window):
+    def __init__(self, name, drive, **properties):
+        super().__init__(title="StowLock", default_width=420, resizable=False, **properties)
+        self.meter, self.logo = Meter(name, drive), Loader(44)
+        self.meter.heading.add_css_class("title-3")
+        self.open_button = button("Open StowLock", run=self.open)
+        self.close_button = button("Hide", run=self.close)
+        top = Gtk.Box(spacing=12)
+        top.append(self.logo)
+        top.append(self.meter.heading)
+        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.END)
+        buttons.append(self.open_button)
+        buttons.append(self.close_button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        for item in (top, self.meter, buttons):
+            box.append(item)
+        whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        whole.append(Adw.HeaderBar(css_classes=["flat"]))
+        whole.append(box)
+        self.set_content(whole)
+        self.add_css_class("stowlock")
+
+    def open(self):
+        """Open the main window. This one closes as soon as that one is there."""
+        self.open_button.set_sensitive(False)
+        later(5000, lambda: self.open_button.set_sensitive(True))
+        try:
+            token = Gdk.Display.get_default().get_app_launch_context().get_startup_notify_id(None, [])
+        except (AttributeError, TypeError):
+            token = None  # not on this desktop
+
+        def start():
+            if not popup.open_window(token):
+                subprocess.Popen(command("gui"), start_new_session=True, cwd=os.path.abspath(os.sep),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=start, daemon=True).start()
+
+    def update(self, state):
+        meter = self.meter
+        meter.update(state)
+        if meter.phase != "done":
+            return
+        self.logo.stop()
+        if state["ok"]:
+            meter.smooth.to(1.0)
+            meter.bar.set_text("100%")
+        else:
+            meter.bar.set_text("Stopped")
+        meter.heading.set_label(clean(f"Backup complete: {meter.name}" if state["ok"]
+                                      else f"Backup did not finish: {meter.name}"))
+        meter.amount.set_label(clean(state["text"]))
+        meter.file.set_visible(False)
+        self.close_button.set_label("Close")
+        self.close_button.add_css_class("suggested-action")
 
 
 def main(name, drive):
@@ -110,8 +186,14 @@ def main(name, drive):
             state = json.loads(line)
             GLib.idle_add(lambda s=state: window.update(s))
         # The service went away without a result, for example at shutdown.
-        GLib.idle_add(lambda: window.phase != "done" and loop.quit())
+        GLib.idle_add(lambda: window.meter.phase != "done" and loop.quit())
+
+    def look():
+        if status.window_shown():  # the main window shows it now
+            loop.quit()
+        return True
     threading.Thread(target=listen, daemon=True).start()
+    GLib.timeout_add(400, look)
     window.present()
     loop.run()
     return 0

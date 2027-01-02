@@ -317,16 +317,21 @@ def cmd_import(args):
 
 def cmd_history(args):
     for r in config.history(args.limit):
-        text = r["error"] if not r["ok"] else (f"{r['copied']} copied, {r['removed']} removed, "
-                                               f"{len(r['problems'])} not handled")
+        text = r["error"] if not r["ok"] else r.get("note") or (
+            f"{r['copied']} copied, {r['removed']} removed, {len(r['problems'])} not handled")
         show(f"{r['time']}  {r['name']}: {text}")
+        if args.details:
+            for path, why in r.get("problems") or ():
+                show(f"    {path}: {why}")
+            for path in r.get("conflicts") or ():
+                show(f"    {path}: both versions kept")
 
 
 def cmd_service(args):
     if args.auto_open:
         with config.edit() as data:
             data["auto_open"] = args.auto_open == "on"
-        print(f"Open when a protected drive is connected: {args.auto_open}")
+        print(f"Open when a locked drive is connected: {args.auto_open}")
     if args.keep_awake:
         with config.edit() as data:
             data["keep_awake"] = args.keep_awake == "on"
@@ -549,13 +554,15 @@ def parser():
     s.add_argument("--device", help="such as /dev/sda; not needed with one USB drive")
     s.add_argument("--json", action="store_true")
     s.add_argument("--other-brand", action="store_true", help=argparse.SUPPRESS)
-    add("history", cmd_history, "show what ran").add_argument("--limit", type=int, default=20)
+    s = add("history", cmd_history, "show what ran")
+    s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--details", action="store_true", help="also list the files that were not copied")
     s = add("service", cmd_service, "background service")
     s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")
     s.add_argument("--keep-awake", choices=("on", "off"),
                    help="stop the computer from sleeping while files are copied, unless on battery")
     s.add_argument("--auto-open", choices=("on", "off"),
-                   help="open StowLock when a password-protected drive is connected")
+                   help="open StowLock when a locked drive is connected")
     s.add_argument(
         "state", choices=("on", "off", "status"), nargs="?", default="status")
     add("daemon", lambda _: daemon.main(), "run the background service in this terminal")

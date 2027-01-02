@@ -67,9 +67,22 @@ for more in ({}, {"MSYSTEM": "MINGW64"}):  # the second time as from Git Bash
     # the window that is open is used instead
 assert window.poll() is None and len(windows(window.pid)) == 1
 
-bar = subprocess.Popen([exe, "--progress", "My files", "One"], env=env, cwd=home, stdin=subprocess.PIPE)
-bar.stdin.write(json.dumps({"phase": "look"}).encode() + b"\n")
-bar.stdin.flush()
+
+def progress():
+    program = subprocess.Popen([exe, "--progress", "My files", "One"], env=env, cwd=home, stdin=subprocess.PIPE)
+    program.stdin.write(json.dumps({"phase": "look"}).encode() + b"\n")
+    program.stdin.flush()
+    return program
+
+
+def close(program):
+    user32.PostMessageW(w.HWND(windows(program.pid)[0][0]), 0x10, 0, 0)  # as with the X
+    assert program.wait(20) == 0
+
+
+assert progress().wait(20) == 0, "the main window shows the progress itself"
+close(window)
+bar = progress()
 until(lambda: windows(bar.pid))
 for done in (10, 35, 62):
     bar.stdin.write(json.dumps({"phase": "copy", "done": done * 10**7, "total": 10**9, "number": done, "count": 100,
@@ -78,7 +91,11 @@ for done in (10, 35, 62):
     time.sleep(0.6)
 picture("program-progress")
 assert bar.poll() is None
-for program in (bar, window):
-    user32.PostMessageW(w.HWND(windows(program.pid)[0][0]), 0x10, 0, 0)  # close, as with the X
-    assert program.wait(20) == 0
+window = subprocess.Popen([exe], env=env, cwd=home)
+assert bar.wait(30) == 0 and until(lambda: windows(window.pid)), "it makes way for the main window"
+close(window)
+bar = progress()
+until(lambda: windows(bar.pid))
+time.sleep(1)
+close(bar)
 print("program check passed")

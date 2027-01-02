@@ -6,9 +6,9 @@ import json
 import os
 import subprocess
 import sys
-import time
 from collections import deque
 
+from . import status
 from .system import WINDOWS, command
 
 NO_WINDOW = 3  # exit code when GTK 4 or a display is missing
@@ -31,20 +31,8 @@ def result_text(result):
     if result.removed:
         text += f", {files(result.removed)} deleted here and kept as an older version"
     if result.problems:
-        text += f". {len(result.problems)} could not be copied; see StowLock for details"
+        text += f". {len(result.problems)} could not be copied. See Reports in StowLock"
     return text
-
-
-def throttled(send, every=0.2):
-    """Pass on at most a few reports a second, and always a change of phase."""
-    last = [0.0, None]
-
-    def report(state):
-        now = time.monotonic()
-        if state["phase"] != last[1] or now - last[0] >= every:
-            last[:] = now, state["phase"]
-            send(state)
-    return report
 
 
 class TimeLeft:
@@ -90,8 +78,11 @@ def _environment():
     return env
 
 
-def open_window():
-    """Open StowLock on the desktop. False when that is not possible."""
+def open_window(token=None):
+    """Open StowLock on the desktop. False when that is not possible.
+
+    token comes from a click in another window, and lets the desktop put this one in front.
+    """
     if WINDOWS:
         from .windows import service
         service.start("--arrived")
@@ -103,7 +94,10 @@ def open_window():
     except (ImportError, ValueError):
         return False
     env = _environment()
-    passed = [f"--setenv={name}={env[name]}" for name in (*_SESSION, "PYTHONPATH") if env.get(name)]
+    if token:
+        env.update(XDG_ACTIVATION_TOKEN=token, DESKTOP_STARTUP_ID=token)
+    passed = [f"--setenv={name}={env[name]}" for name in (*_SESSION, "PYTHONPATH", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID")
+              if env.get(name)]
     try:
         # Its own unit: stopping the service must not close it, nor slow its work down.
         return not subprocess.run(
@@ -114,16 +108,18 @@ def open_window():
 
 
 class Popup:
-    """Opens when first needed. Closing the window never disturbs the backup."""
+    """Opens when first needed, unless the main window shows the progress. Closing it never disturbs the backup."""
 
     def __init__(self, name, drive, eager=True, missing=lambda: None):
         self.name, self.drive, self.eager, self.missing = name, drive, eager, missing
-        self.process = None
-        self.report = throttled(self._progress)
+        self.process, self.decided = None, False
+        self.report = status.throttled(self._progress)
 
     def _progress(self, state):
-        if self.process is None and (self.eager or state["phase"] == "copy"):
-            self._open()
+        if not self.decided and (self.eager or state["phase"] == "copy"):
+            self.decided = True
+            if not status.window_shown():
+                self._open()
         self._send(state)
 
     def _open(self):
@@ -135,7 +131,6 @@ class Popup:
             os.set_blocking(self.process.stdin.fileno(), False)
         except OSError:
             self.process = None
-            self.eager = False
 
     def _send(self, state):
         if self.process is None:

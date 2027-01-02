@@ -117,9 +117,12 @@ class Syncer:
         self.base, self.place = system.long(base), os.path.relpath(archive, base).replace(os.sep, "/")
         self.baseline = baseline
         self.patterns = patterns
+        self.result, self.moved = Result(), None
 
-    def run(self, allow_deletes=False, progress=None, now=None):
+    def run(self, allow_deletes=False, progress=None, now=None, moved=None):
+        """Returns a Result. progress is called before each file, and moved with the size of each piece copied."""
         computer, drive = self.roots
+        self.moved = moved
         if not os.path.isdir(computer):
             raise FileNotFoundError(f"the folder {system.short(computer)} is missing")
         if not check_mark(drive, self.job_id):
@@ -137,7 +140,7 @@ class Syncer:
                     base[rel] = before
         unseen = {rel: before for rel, before in unsure.items() if scans[1].unknown(rel)}
         self.before = dict(unseen)
-        result = Result()
+        result = self.result = Result()
         for side, found in enumerate(scans):
             for bad, why in found.unreadable.items():
                 result.problems.append([system.short(fsops.at(self.roots[side], bad)), why])
@@ -222,7 +225,7 @@ class Syncer:
                     result.problems.append([item[0], fsops.explain(error)])
         try:
             one_by_one(self._delete, deletes)  # first, as a folder may have become a file, or a file a folder
-            for file, copied, placed, error in fsops.put_all(new, drive, aside, start=start):
+            for file, copied, placed, error in fsops.put_all(new, drive, aside, moved, start):
                 if error is None:
                     self._on_drive(file.rel, base)
                     base[file.rel] = copied, placed
@@ -314,7 +317,7 @@ class Syncer:
         rel, source, now_ = item
         copied, placed = fsops.put(self._path(source, rel), self.roots[1 - source], rel,
                                    aside, expect=now_[1 - source],
-                                   mode=self._mode(source, now_[1 - source]))
+                                   mode=self._mode(source, now_[1 - source]), moved=self.moved)
         if source == 0:
             self._on_drive(rel, base)
         base[rel] = (copied, placed) if source == 0 else (placed, copied)
@@ -338,8 +341,8 @@ class Syncer:
             names.add(spare)
             # Copy rather than rename, so a failure halfway leaves both originals.
             first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
-                                      mode=self._mode(loser, now_[winner]))
-            kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None)
+                                      mode=self._mode(loser, now_[winner]), moved=self.moved)
+            kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None, moved=self.moved)
             self._on_drive(spare, base)
             base[spare] = (second, twin) if winner == 0 else (twin, second)
         self._copy((rel, winner, now_), base, aside, result, names)

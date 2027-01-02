@@ -32,6 +32,9 @@ PROTECTS = ("unlock", "recover", "recovery-code", "enable", "change")
 UNPROTECTS = ("disable", "erase")
 NEEDS_UNMOUNT = ("lock", "disable", "enable", "erase")
 OPENS = ("unlock", "recover", "erase")  # the files can be read afterwards
+WORDS = {"status": "Check the drive", "health": "Drive health", "unlock": "Unlock the drive", "lock": "Lock the drive",
+         "recover": "Recover the drive", "recovery-code": "New recovery code", "enable": "Set a password",
+         "change": "Change the password", "disable": "Remove the password", "erase": "Reset the drive"}
 # Opal tools have ruined external drives of some other brands, so only drives that their
 # maker lists as self-encrypting may have their settings changed.
 SUPPORTED = re.compile(r"(seagate|lacie)\b|.*\bMQ01ABU\d{3}B?W\b", re.I)
@@ -226,6 +229,20 @@ def remember(action, device):
 
 
 def request(action, device, **extra):
+    """Run a security action and keep what came of it for the reports, but never a password or code."""
+    name, error = WORDS.get(action, action), None
+    try:
+        return _attempt(action, device, **extra)
+    except Exception as problem:
+        error = problem
+        raise
+    finally:
+        if (error or action not in ("status", "health")) and (WINDOWS or not _is_root()):
+            with contextlib.suppress(OSError):  # with sudo, the file would belong to the administrator
+                config.report("security", name, error=error)
+
+
+def _attempt(action, device, **extra):
     """Run a security action, and open the drive's files again where they can be read afterwards.
 
     Only the helper closes the files, once it has the permission and every check has passed.

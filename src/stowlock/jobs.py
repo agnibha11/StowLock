@@ -7,7 +7,7 @@ import secrets
 import time
 from datetime import datetime, timedelta
 
-from . import config, drives, fsops, importer, sync, system
+from . import config, drives, fsops, importer, status, sync, system
 from .awake import awake
 from .backup import BackupSet
 
@@ -28,8 +28,22 @@ class Busy(JobError):
     pass
 
 
-class Paused(JobError):
-    """Paused by the user while it ran in the background. Files already copied stay."""
+class Stopped(JobError):
+    """Ended by the user while it ran. Files already copied stay."""
+
+
+class Paused(Stopped):
+    def __init__(self):
+        super().__init__("Paused")
+
+
+class Removed(Stopped):
+    def __init__(self):
+        super().__init__("Stopped, as the job was removed")
+
+
+class Changed(Exception):
+    """Other folders were chosen while the job ran, so it starts over with them."""
 
 
 def schedule(every="daily", at="18:00", day="monday"):
@@ -163,22 +177,26 @@ def add_mirror(volume, path="~/Mirror"):
     return add_sync("Mirror", path, volume)
 
 
-def pause(key, on=True):
-    """Paused jobs are skipped by the background service. They can still be run by hand."""
+def pause(key, on=True, halted=False):
+    """Paused jobs are skipped by the background service. They can still be run by hand.
+
+    halted also stops a run in progress that was started by hand. Resuming the job in the window goes on with it.
+    """
     job = get(key)
     with config.edit() as data:
         for saved in data["jobs"]:
             if saved["id"] == job["id"]:
-                saved["paused"] = on
+                saved.update(paused=on, halted=on and halted)
     return job
 
 
 def _baseline(job):
-    return os.path.join(config.state_dir(), "sync", job["id"] + ".json")
+    """Where a sync remembers its files. Another folder on this computer gets a memory of its own."""
+    return os.path.join(config.state_dir(), "sync", "-".join(filter(None, (job["id"], job.get("memory")))) + ".json")
 
 
 def update(key, **changes):
-    """Change a job. Allowed: name, and sources, schedule, keep or path, live."""
+    """Change a job, also while it runs. Allowed: name, and sources, schedule, keep or path, live."""
     job = get(key)
     allowed = {"name", "sources", "schedule", "keep"} if job["type"] == "backup" else {"name", "path", "live"}
     if set(changes) - allowed:
@@ -198,25 +216,22 @@ def update(key, **changes):
             changes["sources"] = _checked_sources(changes["sources"], mount)
         else:
             changes["path"] = _checked_sync(changes["path"], mount, job["id"])
-    with _exclusive(job["id"]):
-        if changes.get("path", job.get("path")) != job.get("path"):
-            # What the old folder held must not make the new one look emptied: start
-            # from a merge, which deletes nothing.
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(_baseline(job))
-        with config.edit() as data:
-            if any(j["id"] != job["id"] and j["name"].casefold() == changes.get("name", job["name"]).casefold()
-                   for j in data["jobs"]):
-                raise JobError(f"there is already a job called {changes['name']!r}")
-            for saved in data["jobs"]:
-                if saved["id"] == job["id"]:
-                    saved.update(changes)
-                    return dict(saved)
+    if "path" in changes:
+        # What the old folder held must not make the new one look emptied: start from a merge, which deletes nothing.
+        changes["memory"] = secrets.token_hex(4)
+    with config.edit() as data:
+        if any(j["id"] != job["id"] and j["name"].casefold() == changes.get("name", job["name"]).casefold()
+               for j in data["jobs"]):
+            raise JobError(f"there is already a job called {changes['name']!r}")
+        for saved in data["jobs"]:
+            if saved["id"] == job["id"]:
+                saved.update(changes)
+                return dict(saved)
     raise JobError("this job no longer exists")
 
 
 def remove(job_id):
-    """Forget a job. Its files on the drive and the computer are left alone."""
+    """Forget a job, and stop it where it runs. Its files on the drive and the computer are left alone."""
     job = get(job_id)
     with config.edit() as data:
         data["jobs"] = [j for j in data["jobs"] if j["id"] != job["id"]]
@@ -234,23 +249,31 @@ def _exclusive(name):
         yield
 
 
-def _record(job, name, result=None, error=None, quiet=False):
-    if quiet and not error and result and not result.changed and not result.problems:
-        return
-    config.log({"time": datetime.now().isoformat(timespec="seconds"), "job": job, "name": name,
-                "ok": error is None, "error": error, **(result.as_dict() if result else {})})
+def _now(job):
+    """The present settings of a job that runs, or None after it was removed."""
+    return next((j for j in config.load()["jobs"] if j["id"] == job["id"]), None)
 
 
-def _stop_when_paused(job_id, call):
-    """Wrap a progress callback so that pausing also stops a run in progress."""
+def _moved(job, now):
+    return any(now.get(part) != job.get(part) for part in ("sources", "path", "excludes"))
+
+
+def _watched(job, *calls):
+    """Wrap progress callbacks, so that the user can also pause, change or remove a job that runs."""
     last = [time.monotonic()]
 
     def report(*args):
         if time.monotonic() - last[0] >= 1:
             last[0] = time.monotonic()
-            if any(j["id"] == job_id and j.get("paused") for j in config.load()["jobs"]):
-                raise Paused("paused; it goes on from here when you resume it")
-        if call:
+            now = _now(job)
+            if now is None:
+                raise Removed
+            if now.get("halted") or now.get("paused") and not job.get("paused"):
+                raise Paused
+            if _moved(job, now):
+                raise Changed
+            job["paused"] = now.get("paused")  # it may be resumed and paused again
+        for call in filter(None, calls):
             call(*args)
     return report
 
@@ -263,7 +286,7 @@ def away(job, volumes):
     return "waiting for the drive"
 
 
-def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, background=False, last=...):
+def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=...):
     """Run one job now. Returns a fsops.Result.
 
     last is its last_ok when the caller decided to run it. If it has run since then, that is enough.
@@ -276,43 +299,67 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, backgr
         raise DriveAway(f"{job['name']} was {why}. For this drive, make a new one" if why.startswith("made") else
                         f"{job['drive_label']} is not connected. {job['name']} will wait for it")
     with _exclusive(job["id"]), awake(job["name"]):
-        job = get(job["id"])  # it may have been edited a moment ago
+        job, whole = get(job["id"]), fsops.Result()  # it may have been edited a moment ago
         if last is not ... and job.get("last_ok") != last:
             raise Busy("this job has just run")
-        patterns = (*fsops.DEFAULT_EXCLUDES, *job["excludes"])
-        if background:
-            if job["type"] == "backup":
-                meter = _stop_when_paused(job["id"], meter)
-            else:
-                progress = _stop_when_paused(job["id"], progress)
-        started = datetime.now()
-        try:
-            place = folder(job, mount)
-            archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
-            fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", "manifests"))
-                           if job["type"] == "backup" else (place,))
-            if sync.claim(mount, place, job["id"], bool(job.get("last_ok"))) and job["type"] == "sync":
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(_baseline(job))  # starts from a merge, which deletes nothing
-            if job["type"] == "backup":
-                _, result = BackupSet(place).run(job["sources"], patterns, job["keep"],
-                                                 progress=progress, meter=meter)
-            else:
-                result = sync.Syncer(job["id"], job["path"], place, archive, _baseline(job),
-                                     patterns).run(allow_deletes, progress)
-        except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
-            if isinstance(error, OSError) and not os.path.isdir(mount):
-                error = OSError(errno.ENODEV, fsops.UNPLUGGED)
-            _record(job["id"], job["name"], error=fsops.tell(error))
-            raise error
-        _record(job["id"], job["name"], result, quiet=quiet)
-        with config.edit() as data:  # before anyone else can start it
-            for saved in data["jobs"]:
-                if saved["id"] == job["id"]:
-                    saved["last_ok"] = started.isoformat(timespec="seconds")
+        if job.get("halted"):
+            pause(job["id"])  # it goes on now
+            job["halted"] = False
+        # The report is there before the other programs see that the run has ended.
+        with status.sharing(job) if job["type"] == "backup" else contextlib.nullcontext() as share:
+            try:
+                while True:
+                    try:
+                        _round(job, mount, whole, allow_deletes, progress, share, meter)
+                        break
+                    except Changed:
+                        job = _now(job)
+                        if not job:
+                            raise Removed from None
+            except Stopped as error:
+                config.report(job["id"], job["name"], whole, note=str(error))
+                raise
+            except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
+                if isinstance(error, OSError) and not os.path.isdir(mount):
+                    error = OSError(errno.ENODEV, fsops.UNPLUGGED)
+                config.report(job["id"], job["name"], whole, error)
+                raise error
+            if not quiet or whole.changed or whole.problems:
+                config.report(job["id"], (_now(job) or job)["name"], whole)
     with contextlib.suppress(OSError):
         config.leave_card(mount)  # also for drives set up with an earlier version
-    return result
+    return whole
+
+
+def _round(job, mount, whole, allow_deletes, progress, *meters):
+    """Run a job with the folders it has now, and add what was done to the whole."""
+    started, backup = datetime.now(), job["type"] == "backup"
+    patterns, place = (*fsops.DEFAULT_EXCLUDES, *job["excludes"]), folder(job, mount)
+    archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
+    fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", "manifests"))
+                   if backup else (place,))
+    if sync.claim(mount, place, job["id"], bool(job.get("last_ok"))) and not backup:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_baseline(job))  # starts from a merge, which deletes nothing
+    worker = BackupSet(place) if backup else sync.Syncer(
+        job["id"], job["path"], place, archive, _baseline(job), patterns)
+    try:
+        if backup:
+            worker.run(job["sources"], patterns, lambda: (_now(job) or {"keep": 0})["keep"], progress=progress,
+                       meter=_watched(job, *meters))
+        else:
+            worker.run(allow_deletes, _watched(job, progress), moved=_watched(job))
+    finally:
+        done = worker.result
+        whole.copied, whole.removed = whole.copied + done.copied, whole.removed + done.removed
+        whole.bytes, whole.conflicts = whole.bytes + done.bytes, whole.conflicts + done.conflicts
+        whole.problems = done.problems
+    with config.edit() as data:  # before anyone else can start it
+        for saved in data["jobs"]:
+            if saved["id"] == job["id"]:
+                if _moved(job, saved):
+                    raise Changed
+                saved["last_ok"] = started.isoformat(timespec="seconds")
 
 
 def run_import(source, volume, progress=None):
@@ -326,9 +373,9 @@ def run_import(source, volume, progress=None):
             fsops.make_folder(volume.mount, place)
             result = importer.run(source.mount, place, progress=progress)
         except OSError as error:
-            _record("import", f"Import from {source.label}", error=fsops.tell(error))
+            config.report("import", f"Import from {source.label}", error=error)
             raise
-        _record("import", f"Import from {source.label}", result)
+        config.report("import", f"Import from {source.label}", result)
     return result
 
 
@@ -373,7 +420,7 @@ def restore(item, run_name=None, only=(), target=None, progress=None):
             known = {os.path.normcase(s) for j in config.load()["jobs"] for s in j.get("sources", ())}
             _, result = item["store"].restore(run_name, only, target, progress, known)
     except OSError as error:
-        _record("restore", f"Restore {item['name']}", error=fsops.tell(error))
+        config.report("restore", f"Restore {item['name']}", error=error)
         raise
-    _record("restore", f"Restore {item['name']}", result)
+    config.report("restore", f"Restore {item['name']}", result)
     return result
