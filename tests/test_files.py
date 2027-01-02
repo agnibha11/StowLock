@@ -2114,6 +2114,31 @@ def test_windows_renames_and_deletes_only_what_is_really_there(tmp_path):
         assert api.delete(chosen.at("b")) and not private.exists()
 
 
+def test_folders_are_closed_again_and_messages_name_the_real_one(tmp_path):
+    def free():
+        number = os.open(os.devnull, os.O_RDONLY)
+        os.close(number)
+        return number
+    for n in range(40):
+        write(tmp_path, f"pc/{n % 7}/{n}", f"text {n}")
+    store, before = BackupSet(str(tmp_path / "set")), free()
+    for _ in range(3):
+        store.run([str(tmp_path / "pc")], keep=1)
+        write(tmp_path, "pc/1/1", str(time.time())), (tmp_path / "pc/3/3").unlink(missing_ok=True)
+        store.restore(target=str(tmp_path / "out"))
+        importer.run(str(tmp_path / "pc"), str(tmp_path / "photos"))
+        with pytest.raises(fsops.FileProblem):
+            fsops.put((str(tmp_path / "pc"), "gone/x"), str(tmp_path), "new/x")
+        with pytest.raises(fsops.FileProblem):
+            fsops.Folder(str(tmp_path / "pc"), "1/1/x", make=True)
+        with pytest.raises(FileNotFoundError):
+            fsops.Folder(str(tmp_path / "pc"), "1/gone")
+        with pytest.raises(FileNotFoundError) as error, fsops.Folder(str(tmp_path), "pc/1") as folder:
+            os.rmdir(folder.at("none"))
+        assert fsops.tell(error.value).endswith(f": {tmp_path / 'pc' / '1' / 'none'}")
+    assert free() == before
+
+
 PLACES = {"backup": ("pc/shared/sub", "usb/set/current/shared/sub"), "restore": ("pc/shared/sub", "usb/set/current/shared/sub"),
           "sync": ("pc/shared/sub", "usb/s/sub"), "import": ("pc/shared/sub", "usb/photos/day/sub")}
 
@@ -2147,8 +2172,12 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
                 importer.run(str(shared), str(drive / "photos"), today="day")
             write(drive, "photos/day/sub/a", "earlier")
         else:
-            store = BackupSet(str(drive / "set"))
+            store, can = BackupSet(str(drive / "set")), fsops.traits(str(drive))
+            monkeypatch.setattr(fsops, "traits", lambda _: dataclasses.replace(can, links=False))  # the list keeps them
+            if os.name != "nt":
+                (shared / "sub/lead").symlink_to("somewhere")
             store.run([str(shared)])
+            (shared / "sub/lead").unlink(missing_ok=True)
             write(shared, "sub/a", "ours newer"), write(shared, "sub/other", "ours other"), (shared / "sub/gone").unlink()
 
             def work():
@@ -2184,13 +2213,12 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
             monkeypatch.setattr(fsops, "rename", real_rename)
             monkeypatch.setattr(os, "lstat", real_lstat)
         reached = count >= step
-        found = {name: (tmp_path / "private" / name).read_text() for name in os.listdir(tmp_path / "private")
-                 if (tmp_path / "private" / name).is_file()}
-        assert found == private and len(os.listdir(tmp_path / "private")) == len(private), \
-            (step, os.listdir(tmp_path / "private"))
+        assert sorted(os.listdir(tmp_path / "private")) == sorted(private), step
+        assert {name: (tmp_path / "private" / name).read_text() for name in private} == private, step
         for above, _, names in os.walk(here):
             for name in names:
-                assert b"PRIVATE" not in pathlib.Path(above, name).read_bytes(), (step, above, name)
+                path = pathlib.Path(above, name)
+                assert path.is_symlink() or b"PRIVATE" not in path.read_bytes(), (step, path)
         shutil.rmtree(here)
     assert step > 50
 

@@ -108,18 +108,24 @@ def set_date(path, changed):
             raise error()
 
 
-def _name_of(handle):
+def _name_of(handle, form=0x2 | 0x8):  # as Windows itself writes it
     """Where an open file or folder really is. "" when Windows does not tell, as for some virtual drives."""
     room = ctypes.create_unicode_buffer(32768)
-    size = kernel32.GetFinalPathNameByHandleW(handle, room, len(room), 0x2 | 0x8)  # as Windows itself writes it
-    return room.value.rstrip("\\") if 0 < size < len(room) else ""
+    size = kernel32.GetFinalPathNameByHandleW(handle, room, len(room), form)
+    return room.value if 0 < size < len(room) else ""
+
+
+def leads_to(path):
+    """Where a link to a folder, or a folder in which a drive is mounted, leads to. The answer has neither in it."""
+    with Device(path, 0x80, 0x02000000, share=7) as folder:
+        return _name_of(folder.handle, 1) or os.path.realpath(path)  # by the drive's own name, which has no letter
 
 
 def in_place(handle, path):
     """Whether an open file or folder is in the folder that its path says, and not where a link there leads to."""
     with Device(os.path.dirname(path), 0x80, 0x02200000, share=7) as folder:  # the folder or the link itself
         inside, where = _name_of(folder.handle), _name_of(handle)
-    return not inside or not where or where.rpartition("\\")[0].casefold() == inside.casefold()
+    return not inside or not where or where.rpartition("\\")[0].casefold() == inside.rstrip("\\").casefold()
 
 
 def rename(old, new):

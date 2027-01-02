@@ -233,7 +233,7 @@ class Folder:
     def _hold(self, root, parts, make):
         from .windows import api
         if not parts and not _own(os.lstat(root)):
-            self.path = os.path.realpath(root)  # someone keeps the whole folder in another place, which is fine
+            self.path = api.leads_to(root)  # someone keeps the whole folder in another place, which is fine
         paths = [at(root, "/".join(parts[:end])) for end in range(1, len(parts) + 1)]
 
         def check(path):
@@ -267,10 +267,11 @@ class Folder:
 
     def __exit__(self, _, error, __):
         self.close()
+        ours = self.path.rstrip(os.sep) + os.sep
         for name in ("filename", "filename2") if isinstance(error, OSError) else ():
             path = getattr(error, name, None)
-            if isinstance(path, str) and (path + "/").startswith(self.path + "/"):
-                setattr(error, name, self.real + path[len(self.path):])  # for the message
+            if isinstance(path, str) and path.startswith(ours):
+                setattr(error, name, os.path.join(self.real, path[len(ours):]))  # for the message
 
     def close(self):
         if WINDOWS:
