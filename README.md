@@ -14,9 +14,7 @@
 
 [Features](#features) · [Install](#installation) · [Get started](#getting-started) · [Switch from Toolkit](#switching-from-seagate-toolkit) · [Drive security](#drive-security) · [Commands](#command-reference) · [FAQ](#faq)
 
-<img src="docs/images/home.png" width="32%" alt="Home screen with drives, activities and jobs">
-<img src="docs/images/restore.png" width="32%" alt="Restoring a file from an earlier version">
-<img src="docs/images/security.png" width="32%" alt="Setting, changing or recovering a drive password">
+<img src="docs/images/tour.gif" width="520" alt="A tour of StowLock: setting up a backup, watching it run, finding a file to restore, and the security page">
 
 </div>
 
@@ -104,8 +102,6 @@ To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept
 
 Connect your drive, open **StowLock** from the Start menu or app list and follow the setup. Choose your
 folders, and from then on the backup starts each time you connect the drive.
-
-<img src="docs/images/progress.png" width="420" alt="Progress window during a backup">
 
 To do the same in a terminal on Ubuntu:
 
