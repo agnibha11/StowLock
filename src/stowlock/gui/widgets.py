@@ -318,6 +318,7 @@ def ask(parent, title, text, action=None, run=None, danger=False, extra=None, ch
     keys.connect("key-pressed", lambda _, key, *__: key == Gdk.KEY_Escape and (dialog.close() or True))
     dialog.add_controller(keys)
     dialog.present()
+    dialog.set_focus(None)  # GTK may have chosen the first field already, and would go on to the next
     (extra or dialog.get_default_widget() or buttons).child_focus(Gtk.DirectionType.TAB_FORWARD)  # ready for typing, or Enter
     return dialog
 

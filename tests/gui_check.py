@@ -112,6 +112,12 @@ def dialog():
     return [w for w in Gtk.Window.list_toplevels() if w.get_modal() and w.get_visible()][-1]
 
 
+def ready_to_type(box):
+    """The cursor is in the first field of a question."""
+    first = next(w for w in walk(box) if isinstance(w, (Gtk.PasswordEntry, Gtk.Entry)))
+    assert box.get_focus() and box.get_focus().is_ancestor(first), (box.get_title(), box.get_focus())
+
+
 def stays_open(box, texts, words):
     """A typing mistake is explained in the question itself, which keeps what was typed."""
     assert dialog() is box, "the question stays open"
@@ -269,8 +275,7 @@ def script():
             yield 300
             box = dialog()
             shoot("5-password")
-            focus = box.get_focus()
-            assert focus and focus.get_ancestor(Gtk.PasswordEntry), f"the password can be typed at once, not {focus}"
+            ready_to_type(box)
             next(w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)).set_text("secret")
             press("Unlock", box)
             yield 300
@@ -289,6 +294,7 @@ def script():
                 yield 300
                 box = dialog()
                 shoot("5-recover")
+                ready_to_type(box)
                 fields = [w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)]
                 for field, text in zip(fields, (typed, strong, again)):
                     field.set_text(text)
@@ -320,7 +326,7 @@ def script():
                 yield 300
                 box = dialog()
                 shoot("5-password-" + name)
-                assert box.get_focus() and box.get_focus().get_ancestor(Gtk.PasswordEntry), name
+                ready_to_type(box)
                 for field, text in zip([w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)], texts):
                     field.set_text(text)
                 next(w for w in walk(box) if isinstance(w, Gtk.CheckButton)).set_active(ticked)
@@ -384,7 +390,7 @@ def script():
                 yield 300
                 if word:
                     shoot("5-switch-confirm")
-                    assert dialog().get_focus().get_ancestor(Gtk.Entry)
+                    ready_to_type(dialog())
                     box = dialog()
                     next(w for w in walk(box) if isinstance(w, Gtk.Entry)).set_text(word)
                     press("Erase everything", box)
@@ -423,6 +429,7 @@ def script():
                 yield 300
                 box = dialog()
                 shoot("5-google-" + name.strip("?"))
+                ready_to_type(box)
                 for field, text in zip([w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)], texts):
                     field.set_text(text)
                 press("Sign in to Google", box)

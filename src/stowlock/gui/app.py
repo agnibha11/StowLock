@@ -15,7 +15,7 @@ from ..backup import STAMP  # noqa: E402
 from ..cli import FINISHED, describe, size  # noqa: E402
 from ..opal import recovery  # noqa: E402
 from ..opal.drive import SecurityError, sid_bytes  # noqa: E402
-from ..popup import result_text, throttled  # noqa: E402
+from ..popup import files, result_text, throttled  # noqa: E402
 from ..system import WINDOWS  # noqa: E402
 from .progress import ProgressWindow  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -479,7 +479,7 @@ class RestorePage(Page):
                 return
             for item in found:
                 line = row(item["name"], f"{item['computer']} · {item['drive']} · "
-                                         f"{len(item['runs'])} versions")
+                                         f"{len(item['runs'])} version{'s' * (len(item['runs']) != 1)}")
                 line.set_activatable(True)
                 line.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
                 line.connect("activated", lambda _, i=item: self.window.push(
@@ -528,7 +528,7 @@ class RestoreVersionPage(Page):
             self.ticked = set()
             self.names = data or []
             self.files.set_description(GLib.markup_escape_text(clean(said(error))) if error else
-                                       f"{len(self.names)} files. Select none to restore all.")
+                                       f"{files(len(self.names))}. Select none to restore all.")
             self.show_files()
         background(lambda: self.item["store"].files(wanted), done)
 
