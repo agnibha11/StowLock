@@ -7,7 +7,7 @@ Invoke-WebRequest https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9
 if ((Get-FileHash $setup).Hash -ne '38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a') { throw 'not the expected file' }
 foreach ($try in 1..3) {  # it crashes now and then before it does anything
     $done = Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
-    if ($done.ExitCode -ne -1073741819) { break }
+    if ($done.ExitCode -ge 0) { break }
 }
 if ($done.ExitCode) { throw "the virtual USB port was not installed: $($done.ExitCode)" }
 & "$env:ProgramFiles\USBip\usbip.exe" port
