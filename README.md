@@ -18,28 +18,28 @@
 
 </div>
 
-StowLock looks after the files on your external drive. It makes scheduled backups with
-older versions, keeps folders in sync, and protects self-encrypting drives with a password.
+StowLock creates scheduled, versioned backups on your external drive, keeps folders in sync, and protects
+self-encrypting drives with a password.
 
 > [!IMPORTANT]
 > StowLock is in early development. Drive password features have been tested only on
-> simulated drives, not on real hardware. Copy your files somewhere else before you set a password.
+> simulated drives, not on real hardware. Keep a separate copy of your files before you set a password.
 
 ## Features
 
 | | |
 |---|---|
-| **Backup plans** | Choose your folders once. Backup starts by itself when the drive is connected, or hourly to monthly |
-| **Live progress** | A progress bar while files are copied, and a message when the backup is complete |
-| **Versions** | Older copies of changed and deleted files are kept on the drive |
-| **Restore** | Any version, in full or file by file, to the original place or a new folder |
+| **Backup plans** | Backs up the folders you choose when the drive is connected, or on an hourly to monthly schedule |
+| **Live progress** | A progress bar during the backup and a notification when it is complete |
+| **Versions** | Earlier versions of changed and deleted files are kept on the drive |
+| **Restore** | Any version, in full or file by file, to the original location or a new folder |
 | **Mirror** | One folder kept identical on your computer and your drive |
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive health** | Warns when a drive is failing, full or read-only |
 | **Two systems, one drive** | Use the same drive and password on Windows and Ubuntu. Each system keeps its own plans and backups |
-| **Password protection** | Set, change or remove the password of a self-encrypting drive, with a recovery code in case you forget it. See [supported drives](#supported-drives) |
-| **Google recovery** | Optional: a locked copy of your recovery code in your own Google account |
+| **Password protection** | Set, change or remove the password of a self-encrypting drive, with a recovery code for a forgotten password. See [supported drives](#supported-drives) |
+| **Google recovery** | Optional: an encrypted copy of your recovery code in your own Google account |
 
 ## Compatibility
 
@@ -57,9 +57,9 @@ older versions, keeps folders in sync, and protects self-encrypting drives with 
 Ubuntu 20.04 does not include.
 
 Every change is tested automatically on all five Ubuntu releases and on Windows Server 2022 and 2025, the
-closest relatives of Windows 10 and 11 that GitHub offers for testing.
+server editions closest to Windows 10 and 11.
 
-Backup and sync work with drives of any brand, in any format your system can write to: exFAT, NTFS and FAT32,
+Backup and sync work with drives of any brand, in any format your system supports: exFAT, NTFS and FAT32,
 and on Ubuntu also ext4. Choose exFAT for a drive that you use on both systems.
 
 ## Installation
@@ -97,15 +97,15 @@ To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept
 ## Getting started
 
 Connect your drive, open **StowLock** from the Start menu or app list and follow the setup. Choose your
-folders, and from then on the backup starts each time you connect the drive.
+folders, and the backup then starts each time you connect the drive.
 
-To do the same in a terminal on Ubuntu:
+To run the setup in a terminal on Ubuntu:
 
 ```bash
 stowlock setup
 ```
 
-To set up a backup plan yourself:
+To create a backup plan:
 
 ```bash
 stowlock drives
@@ -113,51 +113,51 @@ stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every connec
 stowlock service on
 ```
 
-To get files back:
+To restore files:
 
 ```bash
 stowlock restore
 stowlock restore "My files" --to ~/Restored
 ```
 
-Files go back to their original place only if that folder is still part of a backup plan on this computer. After a new
-installation or on another computer, restore to a folder of your choice.
+Files are restored to their original location only if that folder is still part of a backup plan on this computer. After a
+new installation or on another computer, restore them to a folder of your choice.
 
 ## Switching from Seagate Toolkit
 
-StowLock can replace Toolkit completely. What you need to do depends on how you used it:
+StowLock can replace Toolkit. The steps depend on whether a password was ever set in Toolkit:
 
-- **You never set a password in Toolkit:** just start using StowLock. Nothing is erased.
-- **You set a password in Toolkit, even if you turned it off later:** backup, sync and import work right away
-  while the drive is unlocked. To set a StowLock password, the drive must be reset once, because Toolkit keeps
-  its own keys on the drive.
+- **No password was ever set:** start using StowLock. No reset is needed.
+- **A password was set, even if it was turned off later:** backup, sync and import work immediately while the
+  drive is unlocked. To set a StowLock password, the drive must be reset once, because Toolkit's keys remain on
+  the drive.
 
 To reset the drive, open **Security** and choose **Start** under "Coming from Seagate Toolkit?". StowLock guides
-you through it:
+you through these steps:
 
-1. Copy everything you need off the drive. **The reset erases all files on it.**
+1. Copy the files you need to another drive. **The reset erases all files on it.**
 2. Enter the PSID, the 32-character code printed on the drive's label.
-3. StowLock resets the drive and makes it ready for files on both Windows and Ubuntu.
+3. StowLock resets the drive and formats it for both Windows and Ubuntu.
 4. Set your StowLock password, copy your files back and make a new backup plan. Plans from before the reset no longer run.
 
-Formatting the drive is not enough. After this you no longer need Toolkit, so uninstall it or stop its backup plans.
+Formatting alone does not remove Toolkit's keys. After the reset, uninstall Toolkit or stop its backup plans.
 
 ## Using Windows and Ubuntu on one computer
 
-Install StowLock on both systems. The drive remembers its owner, so the second setup takes only a moment.
+Install StowLock on both systems. StowLock recognizes the drive during the second setup.
 
 - **The password is the same.** A drive locked on one system opens with the same password or recovery code on the other.
-- **Plans are separate.** Each system has its own folders, schedules and settings, and its backup starts by
-  itself when you connect the drive there.
+- **Plans are separate.** Each system has its own folders, schedules and settings, and its backup starts
+  automatically when you connect the drive there.
 - **Backups are kept apart** on the drive, such as `MYPC (Windows)` and `MYPC (Ubuntu)`. From either system,
   you can restore files from both.
 
-Eject the drive, or shut the computer down fully, before you start the other system. Windows' "fast startup" and
-hibernation leave the drive in use, and files can then be damaged.
+Eject the drive or shut down the computer completely before you start the other system. Windows' "fast startup" and
+hibernation keep the drive in use, which can damage files.
 
 ## Command reference
 
-These commands are for Ubuntu. On Windows, everything is in the window.
+These commands are available on Ubuntu. On Windows, all features are in the window.
 
 | Command | What it does |
 |---|---|
@@ -170,40 +170,40 @@ These commands are for Ubuntu. On Windows, everything is in the window.
 | `stowlock sync` | Keep a folder in sync |
 | `stowlock import` | Import from a card or USB stick |
 | `stowlock jobs` | List your jobs |
-| `stowlock pause`, `resume` | Stop a job from running by itself, or let it run again |
+| `stowlock pause`, `resume` | Pause or resume the automatic runs of a job |
 | `stowlock edit` | Change the folders, schedule or versions of a job |
 | `stowlock run` | Run one job or all of them now |
 | `stowlock security` | Drive password security |
 | `stowlock service` | Turn background jobs on or off |
-| `stowlock history` | Show what has run |
-| `stowlock eject` | Make a drive safe to unplug |
+| `stowlock history` | Show past runs |
+| `stowlock eject` | Safely eject a drive |
 | `stowlock gui` | Open the window |
 
 Add `--help` to any command for its options.
 
 ## Drive security
 
-StowLock uses the encryption built into the drive, so the whole drive is protected and your files
-stay where they are. Open **Security** in the window, or use the terminal on Ubuntu:
+StowLock uses the encryption built into the drive. It protects the entire drive, and existing files are
+kept. Open **Security** in the window, or use the terminal on Ubuntu:
 
 ```bash
 stowlock security enable
 ```
 
-You choose a password and get a recovery code. From then on, the drive asks for the password each
-time it is connected. Seagate and LaCie drives also need the secure code (SID) from their label.
+You choose a password and receive a recovery code. The drive then requires the password each time it is
+connected. Seagate and LaCie drives also require the secure code (SID) from their label.
 
-Your password and recovery code are never sent to the drive as you type them. StowLock first turns
-each one into a key using scrypt, a deliberately slow method that makes guessing hard, and an ID
-built into the drive. The same password therefore gives a different key on every drive.
+Your password and recovery code are never sent to the drive in plain text. StowLock derives a key from
+each one with scrypt, a function designed to resist guessing, and an ID built into the drive. The same
+password therefore produces a different key on every drive.
 
-An unlocked drive stays unlocked until it loses power, even while the computer sleeps, so unplug it when you leave it
+An unlocked drive stays unlocked until it loses power, even while the computer sleeps. Unplug it when you leave it
 unattended. The [security page](docs/security.md) explains how StowLock protects your drive and your computer.
 
 | Command | What it does |
 |---|---|
 | `security status` | Show whether a password is set |
-| `security enable`, `change`, `disable` | Set, change or remove the password. Your files stay |
+| `security enable`, `change`, `disable` | Set, change or remove the password. Files are kept |
 | `security unlock`, `lock` | Unlock or lock the drive |
 | `security recovery-code` | Create a new recovery code |
 | `security recover` | Set a new password using your recovery code |
@@ -232,115 +232,116 @@ TCG Opal 2 standard:
 | LaCie Mobile Drive Secure | |
 | LaCie Rugged Secure | |
 | LaCie Rugged USB-C | Only if the label shows a SID and PSID |
-| Toshiba MQ01ABU-W series (internal) | Needs a USB adapter that passes on Opal commands, such as the [Sabrent EC-SS31](https://github.com/Drive-Trust-Alliance/sedutil/issues/128) |
+| Toshiba MQ01ABU-W series (internal) | Requires a USB adapter that supports Opal commands, such as the [Sabrent EC-SS31](https://github.com/Drive-Trust-Alliance/sedutil/issues/128) |
 
 The list is based on information from [Seagate](https://www.seagate.com/manuals/lacie/software/toolkit/secure)
 and [WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba). StowLock has not
-been tested on a real drive of these models yet. To check yours, open **Security** and choose **Check**, or run
+been tested on a real drive of these models yet. To check your drive, open **Security** and choose **Check**, or run
 `stowlock security status`. This only reads from the drive.
 
-On any other drive, StowLock only refuses to set, change or remove a password, because Opal tools have been
-[reported to ruin some of them](https://wiki.archlinux.org/title/Self-encrypting_drives).
+On any other drive, StowLock does not set, change or remove passwords, because Opal tools have been
+[reported to damage some models](https://wiki.archlinux.org/title/Self-encrypting_drives).
 
-Have you tried StowLock's password features? Please [share your result](https://github.com/agnibha11/StowLock/issues),
-without any password, recovery code, SID or PSID.
+Test results from real drives are welcome in [Issues](https://github.com/agnibha11/StowLock/issues). Never include a
+password, recovery code, SID or PSID.
 
 ### If you forget your password
 
 - **With a recovery code:** choose **Use recovery code** in the window, or run `stowlock security recover`, to
-  unlock the drive and choose a new password. Your files stay. The code is created while you still know the password, and
-  shown once. Keep it somewhere safe, away from the drive.
-- **With your Google account:** if you saved the code there, choose **Forgot password?** under Google recovery. You sign in
+  unlock the drive and choose a new password. Your files are kept. The code is shown only once, when it is created.
+  Store it in a safe place, separate from the drive.
+- **With your Google account:** if the code is saved there, choose **Forgot password?** under Google recovery, sign in
   to Google and enter the PSID from the drive's label. See [Google recovery](#google-recovery).
-- **Without a recovery code:** nobody can recover the files, including StowLock. Many drives
-  have a PSID on the label that can reset them for reuse, which erases everything.
+- **Without a recovery code:** the files cannot be recovered. Many drives have a PSID on the label, which
+  resets the drive for reuse and erases everything.
 
 ### Google recovery
 
-Paper gets lost. If you like, StowLock also keeps your recovery code in your own Google account:
+StowLock can save an encrypted copy of your recovery code in your own Google account:
 
 1. Open **Security** and choose **Save** under "Google recovery", or run `stowlock security google-save`.
 2. Enter the recovery code and the PSID, the 32-character code printed on the drive's label.
 3. Sign in to Google in your browser.
 
-The code is encrypted with the PSID before it leaves your computer, so you need both the Google account and the PSID to use
-it. Write down the PSID and keep it away from the drive. StowLock can see only its own hidden folder in your Google Drive.
+The code is encrypted with the PSID before it leaves your computer. Recovery requires both your Google account and the
+PSID, so keep a note of the PSID separate from the drive. StowLock can access only its own hidden folder in your Google
+Drive.
 
-The released packages include this. If you build StowLock from source, it is turned off, because Google gives each app its own key.
+Google recovery is included in the released packages. Builds from source do not include it, because it requires StowLock's
+own Google key.
 
 ### Privacy
 
-- StowLock has no tracking and no server, and sends nothing over the internet. The only exception is
-  Google recovery, and only if you choose to use it. See the [privacy policy](docs/privacy.md).
-- Drive passwords and recovery codes are never stored or logged.
-- Internal and system disks are always refused by the security commands.
+- StowLock has no tracking and no server. It uses the internet only for the optional Google recovery. See the [privacy policy](docs/privacy.md).
+- Drive passwords and recovery codes are never logged or stored on your computer.
+- The security commands never accept internal or system disks.
 
 ## FAQ
 
-**When does a backup plan start?**
+**When does a backup plan start?**<br>
 A few seconds after the drive is connected and unlocked, while you are logged in. Only new and
-changed files are copied. A backup that was interrupted carries on at the next connection.
+changed files are copied. An interrupted backup continues at the next connection.
 
-**Why is progress shown in a window and not in the notification?**
+**Why is progress shown in a window and not in the notification?**<br>
 Ubuntu's notifications cannot show a progress bar. You can hide the window at any time, and a
-notification still tells you when the backup is complete. To turn the window off, use the switch on the
+notification appears when the backup is complete. To turn the window off, use the switch on the
 home page or `stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
 
-**Why does StowLock open when I connect my drive?**
-It opens for drives with a password, so you can unlock them right away. Background jobs must be turned on. To turn this off, use the switch on
+**Why does StowLock open when I connect my drive?**<br>
+It opens for password-protected drives so that you can unlock them, if background jobs are on. To turn this off, use the switch on
 the home page or `stowlock service --auto-open off`.
 
-**Can I use StowLock on a drive I used with Seagate Toolkit?**
+**Can I use StowLock on a drive I used with Seagate Toolkit?**<br>
 Yes. If you ever set a password in Toolkit, the drive needs one reset before StowLock can set its own. See
 [Switching from Seagate Toolkit](#switching-from-seagate-toolkit).
 
-**Does StowLock work on a Mac?**
-Not yet.
+**Does StowLock support macOS?**<br>
+No, macOS is not supported yet.
 
-**Why does Windows ask for permission when I unlock a drive?**
-Talking to the drive's lock needs administrator rights on both systems. Only a small helper gets them, and only
-for that one task.
+**Why does Windows ask for permission when I unlock a drive?**<br>
+Drive password commands require administrator rights on both systems. Only a small helper program runs with these
+rights, and only for that task.
 
-**Can I read my backups without StowLock?**
-Yes. They are ordinary files in the `StowLock` folder on your drive.
+**Can I read my backups without StowLock?**<br>
+Yes. They are regular files in the `StowLock` folder on your drive.
 
-**Are my backups encrypted?**
-Not by StowLock. They are protected only if the drive encrypts itself and has a password.
+**Are my backups encrypted?**<br>
+Not by StowLock itself. They are protected only on a self-encrypting drive with a password.
 
-**Does the computer stay awake during a backup?**
-Yes, while files are being copied, unless it is running on battery. Closing the lid can still
+**Does the computer stay awake during a backup?**<br>
+Yes, while files are being copied, unless it is running on battery. Closing the lid may still
 put it to sleep. To turn this off, use the switch on the home page or `stowlock service --keep-awake off`.
 
-**How many versions are kept?**
-The newest 30. Change this when you edit the plan, or with `--keep`. Use 0 to keep them all.
+**How many versions are kept?**<br>
+The newest 30. Change this when you edit the plan, or with `--keep`. Use 0 to keep all versions.
 
-**What happens if a file changes in both places?**
+**What happens if a file changes in both places?**<br>
 Sync keeps both copies.
 
-**Why is there no health report for my Seagate drive on Ubuntu?**
-Linux does not let programs read the health of Seagate USB drives. StowLock still warns when the drive is full or
+**Why is there no health report for my Seagate drive on Ubuntu?**<br>
+Linux blocks health queries to Seagate USB drives. StowLock still warns when the drive is full or
 read-only.
 
-**What is not supported?**
-RAID setup, LED colours and macOS. Empty folders are not copied. On Windows, files that are only in OneDrive's
-cloud are skipped and listed until you open them once. On exFAT, NTFS and FAT32, two names
+**What is not supported?**<br>
+RAID setup, LED colours and macOS. Empty folders are not copied. On Windows, files stored only in OneDrive
+are skipped and listed until they are downloaded. On exFAT, NTFS and FAT32, two names
 that differ only in upper and lower case cannot both be stored, so StowLock reports the second.
 
 ## Contributing
 
 Bug reports and pull requests are welcome in
-[Issues](https://github.com/agnibha11/StowLock/issues). Reports from people with
-self-encrypting drives are especially useful: include the drive model and the output of
+[Issues](https://github.com/agnibha11/StowLock/issues). Reports about
+self-encrypting drives are especially useful. Include the drive model and the output of
 `stowlock security status`. Never post a password, recovery code or PSID.
 
 | Branch | For |
 |---|---|
-| `main` | Everything, for both systems. Releases are made from it |
-| `windows` | Work on the Windows version |
-| `ubuntu` | Work on the Ubuntu version |
+| `main` | Stable code for both systems, used for releases |
+| `windows` | Development of the Windows version |
+| `ubuntu` | Development of the Ubuntu version |
 
-Both share the same code. The Windows-only parts are in `src/stowlock/windows`. Changes go to the system's branch
-first, and then to `main` once the tests pass on both.
+Both share the same code. The Windows-only parts are in `src/stowlock/windows`. Changes are made in the branch
+for the system and merged into `main` once the tests pass on both.
 
 To run StowLock and its tests from source on Ubuntu:
 
@@ -350,7 +351,7 @@ python3 -m pytest
 ```
 
 The Windows installer is built with `packaging/windows/build.sh` in an [MSYS2](https://www.msys2.org) UCRT64 shell.
-The [workflow](.github/workflows/windows.yml) lists what it needs.
+The [workflow](.github/workflows/windows.yml) lists the requirements.
 
 ## License
 
