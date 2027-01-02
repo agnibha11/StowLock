@@ -1021,9 +1021,9 @@ def new_drive(path):
     return disk
 
 
-def every_step(monkeypatch, drive, start, work, Cable=Cable):
+def every_step(monkeypatch, drive, start, work, Cable=Cable, part=0, parts=1):
     """Call start() and then work() with the cable pulled one step later each time. Yields after each."""
-    for at in range(10_000):
+    for at in range(part, 10_000, parts):
         start()
         with monkeypatch.context() as patch:
             cable = Cable(patch, str(drive), at)
@@ -1039,7 +1039,8 @@ def every_step(monkeypatch, drive, start, work, Cable=Cable):
 
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 1))))
 @pytest.mark.parametrize("fault", [Cable, Hiccup])
-def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fault):
+@pytest.mark.parametrize("part", range(4))  # each takes every fourth step, so that they can run at the same time
+def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fault, part):
     rng = random.Random(seed)
     home, src, drive = tmp_path / "home", tmp_path / "home" / "s", tmp_path / "usb"
     ready, truth = tmp_path / "ready", {}
@@ -1070,7 +1071,7 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fa
     def work():
         told[:] = [""]  # every name, if it does not get to the end
         told[:] = [path.replace("\\", "/") for path, _ in store.run([str(src)], keep=3)[1].problems]
-    for at in every_step(monkeypatch, drive, start, work, fault):
+    for at in every_step(monkeypatch, drive, start, work, fault, part, 4):
         steps += 1
         for run in store.runs():
             found, right = restored(run), truth.get(run, wanted)
@@ -1088,7 +1089,7 @@ def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fa
         for run in store.runs():
             if fault is Cable or run in truth or run == last:
                 assert restored(run) == truth.get(run, wanted), (at, run)
-    assert steps > 50
+    assert steps > 50 // 4
     print(steps, "pulls")
 
 

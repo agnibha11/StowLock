@@ -22,8 +22,8 @@ StowLock creates scheduled, versioned backups on your external drive, keeps fold
 self-encrypting drives with a password.
 
 > [!NOTE]
-> The drive password has been tested on simulated drives, and not yet on a real one. Keep a second copy of your
-> files before you set a password.
+> Backup, restore and sync have been tested on a real drive. The drive password has been tested on simulated
+> drives so far, so keep a second copy of your files before you set one.
 
 ## Features
 
