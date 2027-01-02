@@ -92,10 +92,14 @@ def press(label, root=None):
 
 
 def picture(widget):
-    snapshot = Gtk.Snapshot()
-    Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
-    node = snapshot.to_node()
-    return node and widget.get_native().get_renderer().render_texture(node, None)
+    end = time.monotonic() + 5
+    while True:
+        snapshot = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
+        node = snapshot.to_node()
+        if node or time.monotonic() > end:
+            return widget.get_native().get_renderer().render_texture(node, None)
+        GLib.MainContext.default().iteration(True)  # it is empty until a changed window is laid out again
 
 
 def painted(widget):
@@ -156,9 +160,7 @@ def shoot(name):
         os.makedirs(shots, exist_ok=True)
         if WINDOWS:
             for number, window in enumerate(w for w in Gtk.Window.list_toplevels() if w.get_mapped()):
-                drawn = picture(window)
-                if drawn:  # a window that is just opening has nothing to show
-                    drawn.save_to_png(f"{shots}/{name}{number or ''}.png")
+                picture(window).save_to_png(f"{shots}/{name}{number or ''}.png")
             return
         subprocess.run(["import", "-window", "root", f"{shots}/{name}.png"], check=True)
 
