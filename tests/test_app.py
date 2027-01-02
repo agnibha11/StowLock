@@ -127,7 +127,7 @@ def test_frequencies_in_minutes_count_from_the_end_of_a_backup():
 
 
 def test_plans_of_earlier_versions_keep_their_times(pc, capsys):
-    """Until 0.7.0, "when connected" was one of the frequencies."""
+    """Until 0.7.1, "when connected" was one of the frequencies."""
     home, plugged = pc
     for name in "ABC":
         jobs.add_backup(name, [str(home / "home/Documents")], plugged[0], keep=30)

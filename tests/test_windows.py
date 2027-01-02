@@ -642,6 +642,50 @@ def test_background_program_starts_once_and_stops(program, tmp_path, monkeypatch
     assert service.notify("a" + "😀" * 63, "a" + "😀" * 255, seconds=1), "such as a job with a long name"
 
 
+@windows
+def test_the_icon_opens_the_window_and_exits(monkeypatch):
+    from stowlock.windows import service
+    done = []
+    for name in "reveal", "signal":
+        monkeypatch.setattr(service, name, lambda *args, name=name: done.append((name, *args)))
+    tray = service.Tray()
+    tray.leave = lambda: done.append("leave")
+    tray.show(False)
+    assert not tray.tell("no", "icon")
+    for _ in range(2):  # it can come back
+        tray.show(True)
+        tray.show(True)  # there is only one
+        assert tray.window and tray.thread.is_alive()
+        for message, a, b in ((service.CALLBACK, 0, service.LEFT), (service.COMMAND, service.OPEN, 0),
+                              (service.CALLBACK, 0, 0x200), (service.COMMAND, service.EXIT, 0)):  # 0x200: the mouse moves
+            service.user32.PostMessageW(tray.window, message, a, b)
+        assert until(lambda: len(done) == 4, 10)
+        assert done == [("reveal",), ("reveal",), "leave", ("signal", service.LEAVE)]
+        done.clear()
+        thread = tray.thread
+        tray.show(False)
+        assert not thread.is_alive() and not tray.tell("no", "icon")
+
+
+@windows
+def test_exit_reaches_the_background_program(program, tmp_path, monkeypatch):
+    """Its icon is there while a plan waits for its connected drive. Exit lets nothing start any more."""
+    from stowlock import status
+    from stowlock.windows import service
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    if service.state() != "inactive":
+        pytest.skip("StowLock is in use on this computer")
+    status.leave({"old"})
+    service.start("--background")
+    try:
+        service._wait("active")
+        assert until(lambda: not status.left(), 20), "it works again after it was started"
+    finally:
+        service.stop()
+    assert service.state() == "inactive"
+
+
 WINDOW = """
 import ctypes, os, sys
 from ctypes import wintypes as w

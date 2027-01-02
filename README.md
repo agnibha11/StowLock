@@ -29,11 +29,11 @@ self-encrypting drives with a password.
 
 | | |
 |---|---|
-| **Backup plans** | Backs up the folders you choose when the drive is connected, or on an hourly to monthly schedule |
+| **Backup plans** | Backs up the folders you choose each time the drive is connected, and from every 10 minutes to every month |
 | **Live progress** | A progress window opens when a backup starts, and a notification confirms when it is complete |
 | **Reports** | The result of every backup, sync, restore and drive action, with the error message if it failed |
 | **Versions** | Earlier versions of changed and deleted files are kept on the drive |
-| **Restore** | Any version, in full or file by file, to the original location or a new folder |
+| **Restore** | Everything at once, or the files you choose, to the original folders or another one |
 | **Mirror** | One folder kept identical on your computer and your drive |
 | **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
@@ -67,7 +67,7 @@ and on Ubuntu also ext4. Choose exFAT for a drive that you use on both systems.
 
 ### Windows
 
-1. Download `StowLock-0.7.1-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
+1. Download `StowLock-0.8.0-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
 2. The installer is not signed yet, so Windows may show "Windows protected your PC". Choose **More info**,
    then **Run anyway**.
 3. Open **StowLock** from the Start menu.
@@ -76,12 +76,12 @@ To uninstall, open **Settings**, **Apps**, **Installed apps**. Your backups and 
 
 ### Ubuntu
 
-Download `stowlock_0.7.1_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
+Download `stowlock_0.8.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
 then install it from your Downloads folder:
 
 ```bash
 cd ~/Downloads
-sudo apt install ./stowlock_0.7.1_all.deb
+sudo apt install ./stowlock_0.8.0_all.deb
 ```
 
 Or build it from source:
@@ -90,7 +90,7 @@ Or build it from source:
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.7.1_all.deb
+sudo apt install ./dist/stowlock_0.8.0_all.deb
 ```
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
@@ -98,7 +98,7 @@ To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept
 ## Getting started
 
 Connect your drive, open **StowLock** from the Start menu or app list and follow the setup. Choose your
-folders, and the backup then starts each time you connect the drive.
+folders and a frequency. A backup also starts each time you connect the drive.
 
 To run the setup in a terminal on Ubuntu:
 
@@ -110,7 +110,7 @@ To create a backup plan:
 
 ```bash
 stowlock drives
-stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every connect
+stowlock backup "My files" ~/Documents ~/Pictures --drive MYDRIVE --every hourly --connect
 stowlock service on
 ```
 
@@ -172,7 +172,7 @@ These commands are available on Ubuntu. On Windows, all features are in the wind
 | `stowlock import` | Import from a card or USB stick |
 | `stowlock jobs` | List your jobs |
 | `stowlock pause`, `resume` | Pause or resume a job, also while it is running |
-| `stowlock edit` | Change the folders, schedule or versions of a job, also while it is running |
+| `stowlock edit` | Change the folders, frequency or versions of a job, also while it is running |
 | `stowlock run` | Run one job or all of them now |
 | `stowlock security` | Drive password security |
 | `stowlock service` | Turn background jobs on or off |
@@ -280,8 +280,14 @@ own Google key.
 ## FAQ
 
 **When does a backup plan start?**<br>
-A few seconds after the drive is connected and unlocked, while you are logged in. Only new and
-changed files are copied. An interrupted backup continues at the next connection.
+A few seconds after the drive is connected and unlocked, and then as often as its **Frequency** says while the drive
+stays connected: every 10 or 30 minutes, every hour, day, week or month. Only new and changed files are copied. Hourly
+and more frequent runs show no window or message, unless there is a problem. An interrupted backup continues at the
+next connection.
+
+**Does StowLock keep running after I close it?**<br>
+Minimizing the window keeps it running. On Windows, its icon then moves next to the clock. Closing the window with **X**
+exits StowLock: running backups stop, and no backup starts until you connect the drive again or open StowLock.
 
 **What opens when I connect my drive?**<br>
 A small progress window, as soon as a backup starts. Select **Open StowLock** in it to open the main window, which then
@@ -321,7 +327,8 @@ Yes, while files are being copied, unless it is running on battery. Closing the 
 put it to sleep. To turn this off, use the switch on the home page or `stowlock service --keep-awake off`.
 
 **How many versions are kept?**<br>
-The newest 30. Change this when you edit the plan, or with `--keep`. Use 0 to keep all versions.
+The newest 15 for a new plan. With a frequency of 10 minutes, these may cover only a few hours. Change the number when
+you edit the plan, or with `--keep`. Use 0 to keep all versions.
 
 **What happens if a file changes in both places?**<br>
 Sync keeps both copies.

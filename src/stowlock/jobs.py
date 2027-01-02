@@ -54,7 +54,7 @@ class Changed(Exception):
 
 
 def schedule(every="daily", at="18:00", day="monday", connect=False):
-    """connect: also each time the drive is connected. Until version 0.7.0 it was one of the values for every."""
+    """connect: also each time the drive is connected. Until version 0.7.1 it was one of the values for every."""
     if every == "connect":
         every, connect = "manual", True
     if every not in EVERY:

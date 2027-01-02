@@ -38,6 +38,7 @@ if STAGE == "old":
     with config.edit() as data:
         data["protected"].append("SERIAL1")
     jobs.add_backup("Docs", [DOCS], drive)
+    jobs.add_backup("Plugged", [DOCS], drive, jobs.schedule("connect"))
     mirror = jobs.add_mirror(drive)
     write(mirror["path"] + "/both", "x")
     jobs.run("Mirror")
@@ -47,6 +48,12 @@ if STAGE == "old":
     write(HOME + "/before.json", json.dumps(config.load()))
 else:
     before, now = json.loads(read(HOME + "/before.json")), config.load()
+    plugged = jobs.get("Plugged")["schedule"]
+    assert plugged["every"] == "manual" and plugged["connect"], "only when connected, as before"
+    for job in before["jobs"]:
+        if "schedule" in job:  # since 0.8.0, plans can also run when connected
+            job["schedule"].update({"every": "manual", "connect": True} if job["schedule"]["every"] == "connect" else
+                                   {"connect": False})
     assert {k: now[k] for k in before} == before, (before, now)
     assert len(jobs.backup_sets()[0]["runs"]) == 2
     assert not jobs.run("Docs").changed and len(jobs.backup_sets()[0]["runs"]) == 2
