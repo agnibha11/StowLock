@@ -413,7 +413,7 @@ def test_choosing_files_to_restore(tmp_path):
     assert sizes == {"s/a": 1, "s/sub/b": 2, "s/sub/deep/c": 3, "s/subway": 4} and sources == [str(src)]
     for only, found in ((["s/sub"], ["s/sub/b", "s/sub/deep/c"]), (["s/a", "s/sub/deep/"], ["s/a", "s/sub/deep/c"]),
                         (["s"], list(sizes)), ((), list(sizes)), (["s/subway"], ["s/subway"])):
-        out, seen = tmp_path / ("out " + " ".join(only).replace("/", "_")), []
+        out, seen = tmp_path / f"out-{'-'.join(only).replace('/', '_')}", []
         store.restore(run, only, str(out), meter=lambda state: seen.append(state))
         assert sorted(tree(out)) == found, only
         total = sum(sizes[name] for name in found)
