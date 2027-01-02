@@ -2197,9 +2197,12 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
     for name, text in private.items():
         write(tmp_path / "private", name, text, 10**9)
     real_rename, real_lstat = fsops.rename, os.lstat
-    step, reached = 0, True
+    for name in "fsync", "fdatasync":  # waiting for the disk hundreds of times proves nothing here
+        monkeypatch.setattr(os, name, lambda _: None, raising=False)
+    # Windows needs half an hour for all steps, so these three take turns there.
+    step, pace, reached = (0, 1, True) if os.name != "nt" else ({1: -2, 2: -1, 1000: 0}[lasts], 3, True)
     while reached:
-        step += 1
+        step += pace
         here = tmp_path / str(step)
         shared, drive, folder = here / "pc/shared", here / "usb", str(here / place)
         for name in "a", "gone", "same":
@@ -2261,7 +2264,9 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
         reached = count >= step
         assert sorted(os.listdir(tmp_path / "private")) == sorted(private), step
         assert {name: (tmp_path / "private" / name).read_text() for name in private} == private, step
-        for above, _, names in os.walk(here):
+        for above, folders, names in os.walk(here):
+            if os.name == "nt":  # it would go through the link
+                folders[:] = [name for name in folders if not os.path.isjunction(os.path.join(above, name))]
             for name in names:
                 path = pathlib.Path(above, name)
                 assert path.is_symlink() or b"PRIVATE" not in path.read_bytes(), (step, path)
