@@ -4,6 +4,7 @@
 param([string] $setup)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 if (-not $env:GITHUB_ACTIONS) { throw 'only for the test machines of GitHub' }
+$env:MSYSTEM = $null  # people do not have the tools that built it, and with them every program starts twice
 $before, $hash = '0.7.1', 'c9e57005692a30826a4a4a9ef2d7d63446b04ec63d5ac2c48eaab11b8c75b8d2'
 $old, $log = "$env:RUNNER_TEMP\old-setup.exe", "$env:RUNNER_TEMP\update.log"
 $exe, $settings = "$env:ProgramFiles\StowLock\StowLock.exe", "$env:LOCALAPPDATA\stowlock"
@@ -19,7 +20,11 @@ function Install([string] $file) {
 }
 
 function Running { @(Get-Process StowLock -ErrorAction SilentlyContinue) }
-function Show($programs) { "  $(($programs | ForEach-Object { "$($_.Id) '$($_.MainWindowTitle)'" }) -join ', ')" }
+function Show($programs) {
+  $programs | ForEach-Object {
+    "  $($_.Id) '$($_.MainWindowTitle)' $((Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)").CommandLine)"
+  }
+}
 
 $version = Install $old
 "installed: $version"
