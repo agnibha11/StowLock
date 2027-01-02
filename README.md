@@ -21,9 +21,9 @@
 StowLock creates scheduled, versioned backups on your external drive, keeps folders in sync, and protects
 self-encrypting drives with a password.
 
-> [!IMPORTANT]
-> StowLock is in early development. Drive password features have been tested only on
-> simulated drives, not on real hardware. Keep a separate copy of your files before you set a password.
+> [!NOTE]
+> The drive password has been tested on simulated drives, and not yet on a real one. Keep a second copy of your
+> files before you set a password.
 
 ## Features
 
@@ -236,9 +236,9 @@ TCG Opal 2 standard:
 | Toshiba MQ01ABU-W series (internal) | Requires a USB adapter that supports Opal commands, such as the [Sabrent EC-SS31](https://github.com/Drive-Trust-Alliance/sedutil/issues/128) |
 
 The list is based on information from [Seagate](https://www.seagate.com/manuals/lacie/software/toolkit/secure)
-and [WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba). StowLock has not
-been tested on a real drive of these models yet. To check your drive, open **Security** and choose **Check**, or run
-`stowlock security status`. This only reads from the drive.
+and [WinMagic](https://winmagic.com/en/data-security-support/drive-compatibility/toshiba). The
+password has not been tested on real drives of these models yet. To check your drive, open **Security** and choose
+**Check**, or run `stowlock security status`. This only reads from the drive.
 
 On any other drive, StowLock does not set, change or remove passwords, because Opal tools have been
 [reported to damage some models](https://wiki.archlinux.org/title/Self-encrypting_drives).
