@@ -92,8 +92,6 @@ sh packaging/build-deb.sh
 sudo apt install ./dist/stowlock_0.7.0_all.deb
 ```
 
-StowLock then appears in your app list. Press the Super key and type its name.
-
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
 
 ## Getting started
