@@ -10,7 +10,7 @@ import tempfile
 import time
 import traceback
 
-home = tempfile.mkdtemp(prefix="stowlock-gui-")
+home = os.path.realpath(tempfile.mkdtemp(prefix="stowlock-gui-"))  # without the short names of Windows
 os.environ.update(HOME=home, XDG_CONFIG_HOME=home + "/c", XDG_STATE_HOME=home + "/s",
                   GTK_A11Y="none")
 WINDOWS = os.name == "nt"
