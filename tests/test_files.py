@@ -6,8 +6,11 @@ import gzip
 import os
 import pathlib
 import random
+import re
 import shutil
+import stat
 import subprocess
+import sys
 import time
 import types
 from datetime import datetime, timezone
@@ -832,6 +835,12 @@ def test_dates_survive_every_way_of_copying(tmp_path, monkeypatch):
 
 # ---------- the cable pulled at every single step ----------
 
+def whole(path):
+    """A path of fsops.Folder as people write it."""
+    start = re.match("/proc/self/fd/[0-9]+", str(path))
+    return os.readlink(start[0]) + str(path)[start.end():] if start else str(path)
+
+
 class Cable:
     """Takes the drive away at the given file operation on it, before or after it is carried out."""
     STEPS = "rename", "replace", "unlink", "mkdir", "rmdir", "open", "utime", "symlink", "scandir"
@@ -841,10 +850,14 @@ class Cable:
         for name in self.STEPS:
             monkeypatch.setattr(os, name, self.wrap(getattr(os, name)))
         monkeypatch.setattr(fsops, "rename", lambda *paths: os.rename(*paths))
+        monkeypatch.setattr(fsops, "unlink", lambda path: os.unlink(path))
 
     def wrap(self, real):
         def step(*args, **more):
-            touches = any(isinstance(a, (str, os.PathLike)) and self.drive in str(a) for a in args)
+            places = [whole(a) for a in args if isinstance(a, (str, os.PathLike))]
+            touches = any(self.drive in place for place in places)
+            if self.out and any(self.drive + "-away" in place for place in places):
+                raise OSError(errno.EIO, "I/O error")  # a folder that was open when the cable was pulled
             if self.out or not touches:
                 return real(*args, **more)
             self.left -= 1
@@ -884,7 +897,7 @@ class Hiccup(Cable):
 
     def wrap(self, real):
         def step(*args, **more):
-            if not self.out and (type(args[0]) is int or any(self.drive in str(a) for a in args)):
+            if not self.out and (type(args[0]) is int or any(self.drive in whole(a) for a in args)):
                 self.left -= 1
                 if self.left < 0:
                     self.out = True
@@ -1086,14 +1099,15 @@ def test_an_old_copy_is_safe_before_the_new_one_takes_its_place(tmp_path, monkey
     rename, unlink, save = os.rename, os.unlink, fsops.save_names
 
     def renamed(old, new):
-        if other_drive and "archive" in str(new) and fsops.PREFIX not in str(old):
+        if other_drive and "archive" in whole(new) and fsops.PREFIX not in str(old):
             raise OSError(errno.EXDEV, "another drive")
-        steps.append("name " + os.path.relpath(new, drive).replace(os.sep, "/"))
+        steps.append("name " + os.path.relpath(whole(new), drive).replace(os.sep, "/"))
         rename(old, new)
     monkeypatch.setattr(fsops, "rename", renamed)
     monkeypatch.setattr(os, "unlink", lambda path: (steps.append("delete " + os.path.basename(path)), unlink(path)))
+    monkeypatch.setattr(fsops, "unlink", lambda path: os.unlink(path))
     monkeypatch.setattr(fsops, "save_names", lambda *folders, **more: (
-        steps.append("save " + os.path.relpath(folders[0], drive).replace(os.sep, "/")), save(*folders, **more)))
+        steps.append("save " + os.path.relpath(whole(folders[0]), drive).replace(os.sep, "/")), save(*folders, **more)))
     fsops.put(str(pc / "a"), str(drive), "d/a", (str(drive / "archive"), "run"))
     both = [s for s in steps if s.startswith(("save", "delete"))] if other_drive else steps
     first = ["save archive/run/d", "delete a", "save archive/run/d"] if other_drive else [
@@ -1128,7 +1142,7 @@ def test_a_drive_that_does_not_answer_is_not_an_empty_place(pair, monkeypatch):
     real, looks = os.lstat, []
 
     def lstat(path, *args, **more):
-        if str(path).endswith(str(usb / "a")):  # Windows has two spellings
+        if whole(path).endswith(str(usb / "a")):  # Windows has two spellings
             looks.append(path)
             if len(looks) == fails:
                 raise OSError(errno.EBUSY, "Device or resource busy")
@@ -1153,13 +1167,14 @@ def test_the_old_file_comes_back_when_the_new_one_cannot_take_its_place(tmp_path
     write(tmp_path, "pc/d/a", "old", 1_000_000_000), write(tmp_path, "usb/a", "new"), (tmp_path / "archive").mkdir()
     real, held = fsops.rename, [True]
 
-    def rename(old, new):
+    def rename(*paths):
+        old, new = map(whole, paths)
         if "tmp-" in old and new.endswith("a") and "archive" not in new and held.pop():
             held.append(False)
             raise OSError(errno.EBUSY, "in use")
         if other_drive and ("archive" in old) != ("archive" in new):
             raise OSError(errno.EXDEV, "another drive")
-        real(old, new)
+        real(*paths)
     monkeypatch.setattr(fsops, "rename", rename)
     with pytest.raises(OSError, match="in use"):
         fsops.put(str(tmp_path / "usb/a"), str(tmp_path / "pc"), "d/a", (str(tmp_path / "archive"), "run"))
@@ -1178,6 +1193,9 @@ def bad_spots(monkeypatch):
 
         def read(self, size=-1):
             raise OSError(errno.EIO, "Input/output error")
+
+        def fileno(self):
+            return self.file.fileno()
 
         def __enter__(self):
             return self
@@ -1375,6 +1393,10 @@ def test_names_are_saved_on_drives_without_a_log(tmp_path, monkeypatch):
         monkeypatch.setattr(fsops, "_kind", lambda _: kind)
         monkeypatch.setattr(fsops, "_shared", lambda _: shared)
         fsops.save_names(place)
+        assert saved == folders and whole == (["syncfs"] if kind == "vfat" else [])
+        saved.clear(), whole.clear()
+        with fsops.Folder(str(tmp_path), "x/y") as folder:
+            fsops.save_names(folder.path)
         assert saved == folders and whole == (["syncfs"] if kind == "vfat" else [])
 
     def broken(_):
@@ -2034,3 +2056,141 @@ def test_a_changed_time_zone_copies_nothing_again(tmp_path, monkeypatch):
     for _ in range(2):
         assert not store.run([str(src)])[1].changed
     assert not compared, "a large backup would be read from the drive again each time"
+
+
+# ---------- someone else who may change files in a shared folder ----------
+
+WATCHED = {"open", "os.mkdir", "os.rename", "os.remove", "os.rmdir", "os.scandir", "os.listdir", "os.symlink", "os.utime",
+           "os.chmod"}
+on_event = []
+sys.addaudithook(lambda name, _: on_event and name in WATCHED and on_event[0]())
+
+
+def take_its_place(folder, other):
+    """Put a link to another folder in place of this one, as anyone may who can change files there."""
+    try:
+        os.rename(folder, folder + "-was")
+    except PermissionError:  # Windows, while the folder is in use
+        return False
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(other, folder)
+    else:
+        os.symlink(other, folder)
+    return True
+
+
+def give_it_back(folder):
+    (os.rmdir if os.name == "nt" else os.unlink)(folder)
+    os.rename(folder + "-was", folder)
+
+
+@on_windows
+def test_windows_renames_and_deletes_only_what_is_really_there(tmp_path):
+    from stowlock.windows import api
+    home, private = system.long(str(tmp_path / "home")), write(tmp_path, "private/a", "PRIVATE")
+    for name in "a", "b", "c", "d":
+        write(tmp_path, f"home/sub/{name}", name)
+    with open(tmp_path / "home/sub/a"), api.Device(home + r"\sub\b", api.READ, share=7):
+        with pytest.raises(PermissionError):  # Python's own way of reading does not let go of it
+            api.rename(home + r"\sub\a", home + r"\sub\new")
+        assert api.delete(home + r"\sub\b") and not os.path.exists(home + r"\sub\b"), "its name goes at once"
+    with pytest.raises(FileExistsError):
+        api.rename(home + r"\sub\a", home + r"\sub\c")
+    assert api.rename(home + r"\sub\a", home + r"\sub" + "\\" + "n" * 200) and api.rename(home + r"\sub", home + r"\Süb ন")
+    os.chmod(home + r"\Süb ন\c", stat.S_IREAD)
+    with pytest.raises(PermissionError):
+        api.delete(home + r"\Süb ন\c")
+    fsops.remove(home + r"\Süb ন\c")
+    assert sorted(os.listdir(home + r"\Süb ন")) == ["d", "n" * 200]
+    with fsops.Folder(home, "Süb ন"), pytest.raises(PermissionError):
+        os.rename(home + r"\Süb ন", home + r"\other")
+    assert take_its_place(home + r"\Süb ন", str(tmp_path / "private"))
+    assert not api.delete(home + r"\Süb ন\a") and not api.rename(home + r"\Süb ন\a", home + r"\a")
+    with pytest.raises(fsops.FileProblem):
+        fsops.Folder(home, "Süb ন")
+    with fsops.Folder(home + r"\Süb ন") as chosen:  # a person may choose such a folder
+        assert os.listdir(chosen.path) == ["a"] and api.rename(chosen.at("a"), chosen.at("b"))
+        assert api.delete(chosen.at("b")) and not private.exists()
+
+
+PLACES = {"backup": ("pc/shared/sub", "usb/set/current/shared/sub"), "restore": ("pc/shared/sub", "usb/set/current/shared/sub"),
+          "sync": ("pc/shared/sub", "usb/s/sub"), "import": ("pc/shared/sub", "usb/photos/day/sub")}
+
+
+@pytest.mark.parametrize("lasts", [1, 2, 1000])
+@pytest.mark.parametrize("job, place", [(job, place) for job in PLACES for place in PLACES[job]])
+def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job, place, lasts):
+    """Each time, one step later. What the link leads to must neither be read nor changed."""
+    private = {"a": "PRIVATE a", "gone": "PRIVATE gone", "other": "PRIVATE other", "Case": "PRIVATE Case"}
+    for name, text in private.items():
+        write(tmp_path / "private", name, text, 10**9)
+    real_rename, real_lstat = fsops.rename, os.lstat
+    step, reached = 0, True
+    while reached:
+        step += 1
+        here = tmp_path / str(step)
+        shared, drive, folder = here / "pc/shared", here / "usb", str(here / place)
+        for name in "a", "gone", "same":
+            write(shared, f"sub/{name}", f"ours {name}", 10**9 - 5000)
+        drive.mkdir()
+        if job == "sync":
+            other, archive = drive / "s", drive / "archive"
+            sync.mark(str(drive), str(other), "job")
+            work = sync.Syncer("job", str(shared), str(other), str(archive), str(here / "memory")).run
+            work()
+            write(other, "sub/a", "theirs a"), write(other, "sub/new", "theirs new"), (other / "sub/gone").unlink()
+            write(shared, "sub/other", "ours other"), write(shared, "sub/same", "ours newer")
+            (shared / "sub/other").rename(shared / "sub/Other")
+        elif job == "import":
+            def work():
+                importer.run(str(shared), str(drive / "photos"), today="day")
+            write(drive, "photos/day/sub/a", "earlier")
+        else:
+            store = BackupSet(str(drive / "set"))
+            store.run([str(shared)])
+            write(shared, "sub/a", "ours newer"), write(shared, "sub/other", "ours other"), (shared / "sub/gone").unlink()
+
+            def work():
+                store.restore() if job == "restore" else store.run([str(shared)])
+        count, state = 0, "before"
+
+        def event():
+            nonlocal count, state
+            count += 1
+            hook, on_event[:] = on_event[:], []  # what happens here is not part of it
+            if state == "before" and count >= step:
+                state = "link" if take_its_place(folder, str(tmp_path / "private")) else state
+            elif state == "link" and count >= step + lasts:
+                give_it_back(folder)
+                state = "after"
+            on_event[:] = hook
+
+        def counted(action):
+            def call(*args, **more):
+                if on_event:
+                    on_event[0]()
+                return action(*args, **more)
+            return call
+        monkeypatch.setattr(fsops, "rename", counted(real_rename))
+        monkeypatch.setattr(os, "lstat", counted(real_lstat))
+        on_event[:] = [event]
+        try:
+            work()
+        except (OSError, ValueError, sync.TooManyDeletions):
+            pass  # it may give up, as long as it did no harm
+        finally:
+            on_event.clear()
+            monkeypatch.setattr(fsops, "rename", real_rename)
+            monkeypatch.setattr(os, "lstat", real_lstat)
+        reached = count >= step
+        found = {name: (tmp_path / "private" / name).read_text() for name in os.listdir(tmp_path / "private")
+                 if (tmp_path / "private" / name).is_file()}
+        assert found == private and len(os.listdir(tmp_path / "private")) == len(private), \
+            (step, os.listdir(tmp_path / "private"))
+        for above, _, names in os.walk(here):
+            for name in names:
+                assert b"PRIVATE" not in pathlib.Path(above, name).read_bytes(), (step, above, name)
+        shutil.rmtree(here)
+    assert step > 50
+

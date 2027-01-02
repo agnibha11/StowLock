@@ -737,6 +737,23 @@ def test_no_progress_window_while_the_main_window_shows_it(pc, monkeypatch):
     assert not status.window_shown()
 
 
+def test_a_new_progress_window_replaces_the_one_before(monkeypatch):
+    real = popup.subprocess.Popen
+    monkeypatch.setattr(popup.subprocess, "Popen", lambda args, **more: real(
+        [sys.executable, "-c", "import time; time.sleep(60)"], **more))
+    monkeypatch.setattr(popup.status, "window_shown", lambda: False)
+    first, second = popup.Popup("A", "Stick"), popup.Popup("B", "Stick")
+    first._progress({"phase": "look"})
+    first.finish(True, "Done")
+    assert first.process.poll() is None, "the result stays"
+    second._progress({"phase": "look"})
+    try:
+        assert first.process.poll() is not None and second.process.poll() is None
+    finally:
+        second.dismiss()
+    assert second.process.poll() is not None
+
+
 def test_reports_keep_what_went_wrong(pc, monkeypatch, capsys):
     home, plugged = pc
     monkeypatch.setattr(security, "_request", lambda action, *_, **__: (_ for _ in ()).throw(

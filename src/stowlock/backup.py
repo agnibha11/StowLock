@@ -147,7 +147,7 @@ class BackupSet:
                 keep_prefixes.append(f"{label}/{bad}" if bad else label)
                 result.problems.append([fsops.at(source, bad), why])
             for rel, item in found.files.items():
-                wanted[f"{label}/{rel}"] = (fsops.at(source, rel), item)
+                wanted[f"{label}/{rel}"] = ((source, rel), item)
 
         stored = fsops.scan(self.current, ())
         if stored.unreadable:
@@ -169,7 +169,7 @@ class BackupSet:
             for rel, found in wanted.items():
                 name = fsops.portable(rel)
                 if name in spelled or name != rel and name in wanted:
-                    result.problems.append([found[0], "its name clashes with another file on the drive"])
+                    result.problems.append([fsops.at(*found[0]), "its name clashes with another file on the drive"])
                     continue
                 spelled[name] = found
                 if name != rel:
@@ -177,19 +177,19 @@ class BackupSet:
             wanted = spelled
         if can.case_blind:
             for rel in fsops.case_clashes(wanted):
-                result.problems.append([wanted.pop(rel)[0],
+                result.problems.append([fsops.at(*wanted.pop(rel)[0]),
                                         "another file has the same name apart from upper/lower case"])
 
         def protected(rel):
             return any(rel == p or rel.startswith(p + "/") for p in keep_prefixes)
 
         todo = []
-        for rel, (path, item) in wanted.items():
+        for rel, (source, item) in wanted.items():
             old = stored.files.get(rel)
-            if old and self._unchanged(path, item, rel, old, before):
+            if old and self._unchanged(fsops.at(*source), item, rel, old, before):
                 state[rel][3:] = [item.mtime_ns, item.mode]
             else:
-                todo.append((rel, path, old))
+                todo.append((rel, source, old))
         needed = sum(fsops.room_for(wanted[rel][1], self.current) for rel, _, _ in todo)
         free = shutil.disk_usage(self.current).free
         if needed > free:
@@ -222,7 +222,7 @@ class BackupSet:
             if meter:
                 meter(dict(at))
         for file, source, copy, error in fsops.put_all(
-                [fsops.Copy(rel, path, wanted[rel][1], old) for rel, path, old in todo],
+                [fsops.Copy(rel, source, wanted[rel][1], old) for rel, source, old in todo],
                 self.current, archive, moved if meter else None, start):
             if error is None:
                 state[file.rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
@@ -235,7 +235,7 @@ class BackupSet:
                 state.pop(file.rel, None)
             elif now != file.expect:
                 state[file.rel] = [now.size, now.mtime_ns, now.link, 0, file.item.mode]
-            result.problems.append([file.source, fsops.explain(error)])
+            result.problems.append([fsops.at(*file.source), fsops.explain(error)])
 
         names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
         names = {k: v for k, v in names.items() if k in state}
@@ -281,8 +281,8 @@ class BackupSet:
         for run in self._stamps(self.versions):
             if run <= oldest_kept:
                 try:
-                    fsops.remove_tree(os.path.join(self.versions, run))
-                except OSError as error:  # such as a file that someone is looking at; it is tried again each time
+                    fsops.remove_tree(self.versions, run)
+                except (OSError, FileProblem) as error:  # such as a file that someone is looking at; it is tried again each time
                     fsops.stop_if_fatal(error, self.root)
                     problems.append([os.path.join(self.versions, run),
                                      f"this old version could not be deleted: {fsops.explain(error)}"])
@@ -310,9 +310,11 @@ class BackupSet:
         return aside
 
     def _restore_link(self, link, root, place, result):
-        destination = fsops.at(root, place)
         os.makedirs(root, exist_ok=True)
-        fsops.make_parent(root, place)
+        with fsops.Folder(root, fsops.above(place), make=True) as folder:
+            self._place_link(link, folder, folder.at(place), result)
+
+    def _place_link(self, link, folder, destination, result):
         kept = None
         if fsops.exists(destination):
             found = fsops.entry(destination)
@@ -328,7 +330,7 @@ class BackupSet:
                 system.patient(fsops.rename, kept, destination)
             raise
         if kept:
-            result.conflicts.append(system.short(kept))
+            result.conflicts.append(system.short(fsops.at(folder.real, os.path.basename(kept))))
         result.copied += 1
 
     def restore(self, run=None, only=(), target=None, progress=None, known=None):
@@ -395,11 +397,13 @@ class BackupSet:
                 try:
                     # The list could ask for a program with its owner's rights, and one from Windows
                     # lets everyone change every file.
-                    fsops.put(stored, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
+                    source = self.root, os.path.relpath(stored, self.root).replace(os.sep, "/")
+                    fsops.put(source, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
                               mode=None if mode is None else mode & 0o775,
                               # The drive may only know it to two seconds.
                               date=exact if exact is not None and _same_date(exact, date) else None)
                 finally:  # it is back in its place if the stored copy could not be
+                    kept = [os.path.join(os.path.dirname(destination), os.path.basename(path)) for path in kept]
                     result.conflicts += [system.short(path) for path in kept if fsops.exists(path)]
                 result.copied += 1
                 result.bytes += size

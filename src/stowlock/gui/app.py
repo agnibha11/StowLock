@@ -1085,8 +1085,10 @@ class Window(Adw.ApplicationWindow):
 
     def _show(self):
         """Backups that start while nobody can see this window show their progress in a small one."""
-        state = self.get_surface().get_state()
-        self.notice.show(not state & (Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)))
+        surface = self.get_surface()
+        if not surface:
+            return  # it is closing
+        self.notice.show(not surface.get_state() & (Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)))
 
     def _follow(self):
         """Show how far all backups are, whichever program runs them."""

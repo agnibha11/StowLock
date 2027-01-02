@@ -1,6 +1,7 @@
 """The Windows functions StowLock calls, with their exact types."""
 import ctypes
 import os
+import struct
 from ctypes import wintypes as w
 
 READ, WRITE, OVERLAPPED = 0x80000000, 0x40000000, 0x40000000
@@ -69,6 +70,8 @@ if os.name == "nt":
         "ReadFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "WriteFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "FlushFileBuffers": (w.BOOL, HANDLE),
+        "SetFileInformationByHandle": (w.BOOL, HANDLE, ctypes.c_int, POINTER, LONG),
+        "GetFinalPathNameByHandleW": (LONG, HANDLE, w.LPWSTR, LONG, LONG),
         "SetFileTime": (w.BOOL, HANDLE, POINTER, POINTER, POINTER),
         "LocalFree": (POINTER, POINTER),
         "GetModuleHandleW": (HANDLE, TEXT),
@@ -103,6 +106,45 @@ def set_date(path, changed):
     with Device(path, 0x100, share=7) as file:
         if not kernel32.SetFileTime(file.handle, None, ctypes.byref(ticks), ctypes.byref(ticks)):
             raise error()
+
+
+def _name_of(handle):
+    """Where an open file or folder really is. "" when Windows does not tell, as for some virtual drives."""
+    room = ctypes.create_unicode_buffer(32768)
+    size = kernel32.GetFinalPathNameByHandleW(handle, room, len(room), 0x2 | 0x8)  # as Windows itself writes it
+    return room.value.rstrip("\\") if 0 < size < len(room) else ""
+
+
+def in_place(handle, path):
+    """Whether an open file or folder is in the folder that its path says, and not where a link there leads to."""
+    with Device(os.path.dirname(path), 0x80, 0x02200000, share=7) as folder:  # the folder or the link itself
+        inside, where = _name_of(folder.handle), _name_of(handle)
+    return not inside or not where or where.rpartition("\\")[0].casefold() == inside.casefold()
+
+
+def rename(old, new):
+    """os.rename(), or False when the file is not in the folder that its path says."""
+    name = new.encode("utf-16-le", "surrogatepass")
+    with Device(old, 0x10000, 0x02200000, share=3) as file:  # the right to rename it, or the link itself
+        if not in_place(file.handle, old):
+            return False
+        data = struct.pack("=I4xQI", 0, 0, len(name)) + name + b"\0\0"
+        if not kernel32.SetFileInformationByHandle(file.handle, 3, data, len(data)):
+            raise error()
+    return True
+
+
+def delete(path):
+    """os.unlink() and os.rmdir(), or False when the file is not in the folder that its path says."""
+    with Device(path, 0x10000, 0x02200000, share=7) as file:
+        if not in_place(file.handle, path):
+            return False
+        # Its name goes at once even if a program reads it. Drives without that only know the second way.
+        if not kernel32.SetFileInformationByHandle(file.handle, 21, struct.pack("=I", 1 | 2), 4) and (
+                ctypes.get_last_error() not in (1, 50, 87) or
+                not kernel32.SetFileInformationByHandle(file.handle, 4, b"\1", 1)):
+            raise error()
+    return True
 
 
 def write_out(number):

@@ -5,6 +5,7 @@ moved to an archive path first, and new content appears by atomic rename.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import fnmatch
@@ -35,6 +36,7 @@ IN_USE = (32, 33)
 BLOCKED = (225, 226)  # by the virus protection of Windows
 UNPLUGGED = "the drive was unplugged"
 DAMAGED = "a part of it could not be read, so its disk may be failing"
+GONE = "the file disappeared or is not a regular file"
 IN_THE_WAY = "a folder with the same name is in the way"
 CHANGED = "the destination changed meanwhile; it will be retried"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
@@ -188,13 +190,111 @@ def exists(path):
     return True
 
 
+def above(rel):
+    """The folder that root/rel is in, again as a path below root."""
+    return rel.rpartition("/")[0]
+
+
+class Folder:
+    """The folder root/rel, which stays the same one while it is open. What is in it is reached with at().
+
+    Someone else who may change files there could put a link in its place at any moment. A copy would then read,
+    replace or delete files of another folder. So no link is followed below root, on Ubuntu all paths start at
+    the open folder itself, and Windows does not let go of a folder that is open.
+    """
+    def __init__(self, root, rel="", make=False):
+        self.real = self.path = at(root, rel)
+        (self._hold if WINDOWS else self._walk)(root, rel.split("/") if rel else [], make)
+
+    def _walk(self, root, parts, make):
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
+        self.number = os.open(root, flags)
+        try:
+            for part in parts:
+                path = f"/proc/self/fd/{self.number}/{part}"
+                try:
+                    number = os.open(path, flags | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    if not make:
+                        raise
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(path)
+                    number = os.open(path, flags | os.O_NOFOLLOW)
+                os.close(self.number)
+                self.number = number
+        except OSError as error:
+            os.close(self.number)
+            if error.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise FileProblem(f"a file is in the way of the folder {part!r}") from None
+            error.filename = self.real
+            raise
+        self.path = f"/proc/self/fd/{self.number}"
+
+    def _hold(self, root, parts, make):
+        from .windows import api
+        if not parts and not _own(os.lstat(root)):
+            self.path = os.path.realpath(root)  # someone keeps the whole folder in another place, which is fine
+        paths = [at(root, "/".join(parts[:end])) for end in range(1, len(parts) + 1)]
+
+        def check(path):
+            if not _own(os.lstat(path)):
+                raise FileProblem(f"a file is in the way of the folder {os.path.basename(path)!r}")
+        for path in paths if make else ():
+            try:
+                os.mkdir(path)
+            except FileExistsError:
+                check(path)
+        try:  # the right to list it, without sharing the right to rename or delete it
+            self.device = api.Device(self.path, 1, 0x02200000, share=3)
+        except OSError as error:
+            if error.winerror not in IN_USE:
+                error.filename = self.real
+                raise
+            self.device = patient(api.Device, self.path, 1, 0x02200000, 3)
+        try:
+            for path in paths:  # from now on, none of them can change
+                check(path)
+        except BaseException:
+            self.device.close()
+            raise
+
+    def at(self, rel):
+        """The path of what has the last name of rel in this folder."""
+        return at(self.path, rel.rpartition("/")[2])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _, error, __):
+        self.close()
+        for name in ("filename", "filename2") if isinstance(error, OSError) else ():
+            path = getattr(error, name, None)
+            if isinstance(path, str) and (path + "/").startswith(self.path + "/"):
+                setattr(error, name, self.real + path[len(self.path):])  # for the message
+
+    def close(self):
+        if WINDOWS:
+            self.device.close()
+        else:
+            os.close(self.number)
+
+
+def _folder_of(source):
+    """The open folder of a file, which is named by (root, rel) or by one path if its folder can be trusted."""
+    if isinstance(source, tuple):
+        return Folder(source[0], above(source[1]))
+    return Folder(os.path.dirname(source))
+
+
 def scan(root, patterns=DEFAULT_EXCLUDES):
     result = Scan()
     pending = [""]
     while pending:
         base = pending.pop()
         try:
-            with os.scandir(at(root, base)) as items:
+            # Windows would report every folder that a program is about to rename. Only the copies matter there.
+            with contextlib.nullcontext() if WINDOWS else Folder(root, base) as folder, \
+                    os.scandir(folder.path if folder else at(root, base)) as items:
                 for item in items:
                     rel = f"{base}/{item.name}" if base else item.name
                     if excluded(rel, patterns):
@@ -215,7 +315,7 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
                         continue
                     if found:
                         result.files[rel] = found
-        except OSError as error:
+        except (OSError, FileProblem) as error:
             result.unreadable[base] = explain(error)
     return result
 
@@ -236,7 +336,7 @@ def _same_content(one, two):
         return first.link == second.link
     if first.size != second.size:
         return False
-    with open(one, "rb") as a, open(two, "rb") as b:
+    with os.fdopen(reading(one), "rb") as a, os.fdopen(reading(two), "rb") as b:
         while True:
             left, right = _reading(a.read, 1 << 20), _reading(b.read, 1 << 20)
             if left != right:
@@ -309,14 +409,7 @@ def save(path, data):
 
 def make_parent(root, rel):
     """Create parent folders of root/rel without ever passing through a link."""
-    path = root
-    for part in rel.split("/")[:-1]:
-        path = os.path.join(path, part)
-        try:
-            os.mkdir(path)
-        except FileExistsError:
-            if not _own(os.lstat(path)):
-                raise FileProblem(f"a file is in the way of the folder {part!r}") from None
+    Folder(root, above(rel), make=True).close()
 
 
 def make_folder(root, path):
@@ -340,6 +433,7 @@ def save_names(*folders, sure=True):
     for folder in folders:
         number = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         try:
+            folder = os.readlink(f"/proc/self/fd/{number}")  # the way up does not start at a path of Folder
             if alone and not _shared(number):
                 _linux("syncfs", number)
                 _sync_folder(number)
@@ -421,15 +515,25 @@ def _settle(numbers):
         os.fsync(number)
 
 
+def unlink(path):
+    """os.unlink(), which on Windows could be led to another folder at the last moment."""
+    if not WINDOWS:
+        os.unlink(path)
+        return
+    from .windows import api
+    if not api.delete(path):
+        raise FileProblem(CHANGED)
+
+
 def remove(path):
     """Delete a file of ours."""
     try:
-        os.unlink(path)
+        unlink(path)
     except PermissionError:
         if not WINDOWS:
             raise
         os.chmod(path, stat.S_IWRITE)  # Windows does not delete read-only files
-        patient(os.unlink, path)
+        patient(unlink, path)
 
 
 def _private(path, flags):
@@ -462,7 +566,11 @@ def rename(old, new):
             raise OSError(code, os.strerror(code), old, None, new)
         if exists(new):
             raise OSError(errno.EEXIST, os.strerror(errno.EEXIST), old, None, new)
-    os.rename(old, new)
+        os.rename(old, new)
+        return
+    from .windows import api
+    if not api.rename(old, new):
+        raise FileProblem(CHANGED)
 
 
 def _free_name(path):
@@ -498,13 +606,24 @@ def room_for(file, folder):
 
 
 def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
-    """Copy source next to its destination. Returns (temp path, source Entry).
+    """Copy source, see _folder_of(), into a folder that is open. Returns (temp path, source Entry).
 
     later is a list that gets the open file, for a caller that has it on the drive with _settle().
     """
+    try:
+        held = _folder_of(source)
+    except FileNotFoundError:
+        raise FileProblem(GONE) from None
+    with held:
+        name = source[1] if isinstance(source, tuple) else os.path.basename(source)
+        return _write_from(held.at(name), folder, mode, moved, later, date)
+
+
+def _write_from(source, folder, mode, moved, later, date):
+    """_write_temp() for a file in a folder that is open."""
     before = _reading(entry, source)
     if before is None:
-        raise FileProblem("the file disappeared or is not a regular file")
+        raise FileProblem(GONE)
     if room_for(before, folder) < before.size:
         raise FileProblem("a drive with FAT32 cannot hold files of 4 GB or more; exFAT can")
     temp, kept = os.path.join(folder, f"{PREFIX}tmp-{secrets.token_hex(6)}"), None
@@ -518,6 +637,8 @@ def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
                 raise FileProblem("links cannot be stored on that drive") from None
             return temp, before
         with os.fdopen(_reading(reading, source), "rb") as reader, open(temp, "xb", opener=_private) as writer:
+            if WINDOWS and not (_in_place(reader, source) and _in_place(writer, temp)):
+                raise FileProblem(CHANGED)
             unsaved = 0
             while chunk := _reading(reader.read, 1 << 20):
                 writer.write(chunk)
@@ -559,49 +680,62 @@ def _write_temp(source, folder, mode=None, moved=None, later=None, date=None):
         raise
 
 
+def _in_place(file, path):
+    """Whether an open file is in the folder that its path says. Windows can turn an empty one into a link."""
+    import msvcrt
+
+    from .windows import api
+    return api.in_place(msvcrt.get_osfhandle(file.fileno()), path)
+
+
 def move_aside(root, rel, archive):
     """Move root/rel into the archive, keeping its relative path.
 
     archive is an existing folder and the path below it, which is created when needed.
     """
-    source, (base, place) = at(root, rel), archive
-    os.lstat(source)
-    make_parent(base, f"{place}/{rel}")
-    target = _free_name(at(base, f"{place}/{rel}"))
-    try:
-        patient(rename, source, target)
-    except OSError as error:
-        if error.errno != errno.EXDEV:
-            raise
-        temp, copied = _write_temp(source, os.path.dirname(target))
-        patient(rename, temp, target)
-        save_names(os.path.dirname(target))  # without its name, nobody would find it after the original is gone
-        if entry(source) != copied:
-            raise FileProblem("the file changed while it was being archived") from None
-        remove(source)
-    return target
+    base, place = archive
+    with Folder(root, above(rel)) as folder:
+        source = folder.at(rel)
+        os.lstat(source)
+        with Folder(base, above(f"{place}/{rel}"), make=True) as aside:
+            target = _free_name(aside.at(rel))
+            try:
+                patient(rename, source, target)
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                temp, copied = _write_temp(source, aside.path)
+                patient(rename, temp, target)
+                save_names(aside.path)  # without its name, nobody would find it after the original is gone
+                if entry(source) != copied:
+                    raise FileProblem("the file changed while it was being archived") from None
+                remove(source)
+            return at(aside.real, os.path.basename(target))
 
 
-def remove_tree(path):
-    """Delete a folder of ours with all that is in it."""
-    def unprotect(action, where, error):
-        """Windows does not delete write-protected files, and someone may have protected these."""
-        if action not in (os.unlink, os.rmdir) or not isinstance(error, PermissionError) or \
-                os.lstat(where).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise error
-        os.chmod(where, stat.S_IWRITE)
-        patient(action, where)
-    shutil.rmtree(path, **({"onexc": unprotect} if WINDOWS else {}))
+def remove_tree(root, name):
+    """Delete a folder of ours in root with all that is in it."""
+    if not WINDOWS:
+        with Folder(root) as folder:
+            shutil.rmtree(folder.at(name))  # Python's own way is safe here, but not on Windows
+        return
+    with Folder(root, name) as folder, os.scandir(folder.path) as items:
+        for item in list(items):
+            if item.is_dir(follow_symlinks=False) and not item.is_junction():
+                remove_tree(root, f"{name}/{item.name}")
+            else:
+                remove(folder.at(item.name))
+    with Folder(root, above(name)) as folder:
+        remove(folder.at(name))
 
 
 def prune_empty_parents(root, rel):
-    parent = os.path.dirname(rel)
-    while parent:
+    while rel := above(rel):
         try:
-            os.rmdir(at(root, parent))
-        except OSError:
+            with Folder(root, above(rel)) as folder:
+                os.rmdir(folder.at(rel))
+        except (OSError, FileProblem):
             return
-        parent = os.path.dirname(parent)
 
 
 def _check_free(path):
@@ -613,16 +747,21 @@ def _check_free(path):
 def _put_back(old, target, archive):
     """After the new file could not take the place of the old one, such as while a virus scanner reads it."""
     try:
-        try:
+        if not archive:
             rename(old, target)
-        except OSError as error:
-            if error.errno != errno.EXDEV:
-                raise
-            temp, _ = _write_temp(old, os.path.dirname(target))
-            rename(temp, target)
-            os.unlink(old)
-        if archive:
-            prune_empty_parents(archive, os.path.relpath(old, archive))
+            return
+        rel = os.path.relpath(old, archive).replace(os.sep, "/")
+        with Folder(archive, above(rel)) as folder:
+            old = folder.at(rel)
+            try:
+                rename(old, target)
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                temp, _ = _write_temp(old, os.path.dirname(target))
+                rename(temp, target)
+                unlink(old)
+        prune_empty_parents(archive, rel)
     except (OSError, FileProblem):
         pass  # it stays in the archive, and the next run copies the new file again
 
@@ -637,11 +776,15 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None, date
     and date when it was last changed. moved is called with the size of each piece copied.
     Returns (source Entry, destination Entry).
     """
-    make_parent(root, rel)
-    target = at(root, rel)
+    with Folder(root, above(rel), make=True) as folder:
+        return _put(source, folder, root, rel, archive, expect, mode, moved, date)
+
+
+def _put(source, folder, root, rel, archive, expect, mode, moved, date):
+    target = folder.at(rel)
     if WINDOWS and exists(target):
         patient(_check_free, target)
-    temp, copied = _write_temp(source, os.path.dirname(target), mode, moved, date=date)
+    temp, copied = _write_temp(source, folder.path, mode, moved, date=date)
     old = None
     try:
         if expect is not ... and entry(target) != expect:
@@ -666,7 +809,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None, date
         if old:
             _put_back(old, target, None if callable(archive) else archive[0])
         raise
-    save_names(os.path.dirname(target), sure=False)
+    save_names(folder.path, sure=False)
     placed = entry(target)
     if placed is None:
         raise OSError(errno.ENODEV, UNPLUGGED)
@@ -676,7 +819,7 @@ def put(source, root, rel, archive=None, expect=..., mode=None, moved=None, date
 class Copy(NamedTuple):
     """One file for put_all()."""
     rel: str
-    source: str
+    source: tuple        # (root, rel), see _folder_of()
     item: Entry          # the source
     expect: Entry | None  # the destination
     mode: int | None = None
@@ -714,14 +857,17 @@ def put_all(files, root, archive=None, moved=None, start=None):
 
 
 def _put_group(group, root, moved, start):
-    temps, numbers, found, stopped = {}, [], [], None
+    temps, numbers, folders, found, stopped = {}, [], {}, [], None
     try:
         for file in group:
             try:
                 if start:
                     start(file)
-                make_parent(root, file.rel)
-                temps[file] = _write_temp(file.source, os.path.dirname(at(root, file.rel)), file.mode, moved, numbers)
+                if not os.path.isdir(root):  # the open folders may not notice at once
+                    raise OSError(errno.ENODEV, UNPLUGGED)
+                if above(file.rel) not in folders:
+                    folders[above(file.rel)] = Folder(root, above(file.rel), make=True)
+                temps[file] = _write_temp(file.source, folders[above(file.rel)].path, file.mode, moved, numbers)
             except (OSError, FileProblem) as error:
                 stop_if_fatal(error, root)
                 found.append((file, None, None, error))
@@ -737,7 +883,7 @@ def _put_group(group, root, moved, start):
         while numbers:
             os.close(numbers.pop())  # Windows does not rename open files
         for file, (temp, copied) in list(temps.items()):
-            target = at(root, file.rel)
+            target = folders[above(file.rel)].at(file.rel)
             try:
                 if exists(target):
                     raise FileProblem(CHANGED if entry(target) else IN_THE_WAY)
@@ -749,8 +895,8 @@ def _put_group(group, root, moved, start):
             except (OSError, FileProblem) as error:
                 stop_if_fatal(error, root)
                 found.append((file, None, None, error))
-        if folders := {os.path.dirname(at(root, file.rel)) for file, _, _, error in found if error is None}:
-            save_names(*folders, sure=False)
+        if changed := {folders[above(file.rel)].path for file, _, _, error in found if error is None}:
+            save_names(*changed, sure=False)
         if any(error is None and placed is None for _, _, placed, error in found):
             raise OSError(errno.ENODEV, UNPLUGGED)
     finally:
@@ -761,6 +907,8 @@ def _put_group(group, root, moved, start):
                 os.unlink(temp)
             except OSError:
                 pass
+        for folder in folders.values():
+            folder.close()
     yield from found
     if stopped:
         raise stopped
@@ -849,15 +997,16 @@ def _move(root, old, new):
     for before, after in zip(old.split("/"), new.split("/")):
         here, there = here + before, there + after
         if here != there:
-            try:
-                taken = os.lstat(at(root, there))
-            except FileNotFoundError:
-                os.rename(at(root, here), at(root, there))
-                moved.append((here, there))
-                here = there
-            else:  # both folders exist, so only what is in them moves
-                if there == new or not _own(taken):
-                    raise FileExistsError(errno.EEXIST, "another file has this name")
+            with Folder(root, above(here)) as one, Folder(root, above(there)) as other:
+                try:
+                    taken = os.lstat(other.at(there))
+                except FileNotFoundError:
+                    os.rename(one.at(here), other.at(there))
+                    moved.append((here, there))
+                    here = there
+                else:  # both folders exist, so only what is in them moves
+                    if there == new or not _own(taken):
+                        raise FileExistsError(errno.EEXIST, "another file has this name")
         here, there = here + "/", there + "/"
     prune_empty_parents(root, moved[-1][0])
     return moved
@@ -873,17 +1022,18 @@ def respell(root, old, new, case_blind=True):
         direct = api.file_system(root) in ("NTFS", "ReFS")
     for before, after in zip(old.split("/"), new.split("/")):
         if before != after:
-            now, wanted = at(root, done + before), at(root, done + after)
-            if direct:
-                patient(os.rename, now, wanted)
-            else:  # on exFAT, both systems say yes and do nothing, so it takes another name in between
-                between = _free_name(longer(wanted, " (renaming)"))
-                patient(os.rename, now, between)
-                try:
-                    patient(os.rename, between, wanted)
-                except OSError:
-                    patient(os.rename, between, now)
-                    raise
+            with Folder(root, done[:-1]) as folder:
+                now, wanted = folder.at(before), folder.at(after)
+                if direct:
+                    patient(os.rename, now, wanted)
+                else:  # on exFAT, both systems say yes and do nothing, so it takes another name in between
+                    between = _free_name(longer(wanted, " (renaming)"))
+                    patient(os.rename, now, between)
+                    try:
+                        patient(os.rename, between, wanted)
+                    except OSError:
+                        patient(os.rename, between, now)
+                        raise
             moved.append((done + before, done + after))
         done += after + "/"
     return moved

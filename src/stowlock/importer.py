@@ -47,7 +47,7 @@ def run(source, destination, patterns=fsops.DEFAULT_EXCLUDES, progress=None, tod
             result.problems.append([rel, fsops.explain(error)])
             continue
         names[spelled(place)] = rel
-        todo.append(fsops.Copy(place, path, item, None))
+        todo.append(fsops.Copy(place, (source, rel), item, None))
     for file, copied, _, error in fsops.put_all(todo, root, start=lambda file: start(names[spelled(file.rel)])):
         if error is None:
             result.copied += 1
