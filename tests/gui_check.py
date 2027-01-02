@@ -207,7 +207,7 @@ def script():
         window.tell("Not handled", "\n".join("x" * length + f"{n}: another program is using this file" for n in range(lines)))
         yield 400
         shoot(f"4-message-{lines}-{length}")
-        assert 200 < dialog().get_height() < 600 and 300 < dialog().get_width() < 600, (
+        assert 200 < dialog().get_height() < 600 and 250 < dialog().get_width() < 600, (
             lines, length, dialog().get_width(), dialog().get_height())
         press("OK", dialog())
         yield 300

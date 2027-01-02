@@ -697,6 +697,7 @@ def test_a_drive_that_was_swapped_is_left_alone():
                                 lambda _: fake, lambda _: device)["supported"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks each volume instead")
 def test_files_are_closed_only_after_every_check(monkeypatch):
     fake, done = FakeOpal(), []
     OpalDrive(fake).enable("seven green boats")
