@@ -68,6 +68,7 @@ class Scan:
     files: dict = field(default_factory=dict)
     # Paths we could not read. Anything at or below them is "unknown", not "gone".
     unreadable: dict = field(default_factory=dict)
+    folders: set = field(default_factory=set)  # also those without a file
 
     def unknown(self, rel):
         return any(bad == "" or rel == bad or rel.startswith(bad + "/")
@@ -203,6 +204,19 @@ def above(rel):
     return rel.rpartition("/")[0]
 
 
+_ours = []  # the drives that are in use now
+
+
+@contextlib.contextmanager
+def using(mount):
+    """Meanwhile, not only what is in StowLock's folders on this drive must be no link, but these folders too."""
+    _ours.append(os.path.join(system.long(mount), ""))
+    try:
+        yield
+    finally:
+        _ours.remove(os.path.join(system.long(mount), ""))
+
+
 class Folder:
     """The folder root/rel, which stays the same one while it is open. What is in it is reached with at().
 
@@ -215,18 +229,23 @@ class Folder:
         parts = rel.split("/") if rel else []
         if "." in parts or ".." in parts:
             raise FileProblem(f"this is not the path of a file: {rel!r}")
-        (self._hold if WINDOWS else self._walk)(root, parts, make)
+        fixed = []
+        for mount in _ours:
+            if system.long(root).startswith(mount + "StowLock"):
+                root, fixed = mount, system.long(root)[len(mount):].split(os.sep)
+                break
+        (self._hold if WINDOWS else self._walk)(root, fixed, parts, make)
 
-    def _walk(self, root, parts, make):
+    def _walk(self, root, fixed, parts, make):
         flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
         self.number = os.open(root, flags)
         try:
-            for part in parts:
+            for depth, part in enumerate(fixed + parts):
                 path = f"/proc/self/fd/{self.number}/{part}"
                 try:
                     number = os.open(path, flags | os.O_NOFOLLOW)
                 except FileNotFoundError:
-                    if not make:
+                    if not make or depth < len(fixed):
                         raise
                     with contextlib.suppress(FileExistsError):
                         os.mkdir(path)
@@ -241,8 +260,9 @@ class Folder:
             raise
         self.path = f"/proc/self/fd/{self.number}"
 
-    def _hold(self, root, parts, make):
+    def _hold(self, root, fixed, parts, make):
         from .windows import api
+        given, parts = len(fixed), fixed + parts
         if not parts and not _own(os.lstat(root)):
             self.path = api.leads_to(root)  # someone keeps the whole folder in another place, which is fine
         paths = [at(root, "/".join(parts[:end])) for end in range(1, len(parts) + 1)]
@@ -250,7 +270,7 @@ class Folder:
         def check(path):
             if not _own(os.lstat(path)):
                 raise FileProblem(f"a file is in the way of the folder {os.path.basename(path)!r}")
-        for path in paths if make else ():
+        for path in paths[given:] if make else ():
             try:
                 os.mkdir(path)
             except FileExistsError:
@@ -320,6 +340,7 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
                             continue  # leads to a folder that is stored somewhere else
                         if item.is_dir(follow_symlinks=False):
                             pending.append(rel)
+                            result.folders.add(rel)
                             continue
                         if WINDOWS and item.stat(follow_symlinks=False).st_file_attributes & CLOUD_ONLY:
                             raise FileProblem("it is only in the cloud; open it once to have it copied")
@@ -1026,7 +1047,12 @@ class Traits:
     modes: bool
 
 
-def traits(folder):
+def traits(root):
+    with Folder(root) as place:
+        return _traits(place.path)
+
+
+def _traits(folder):
     stem = os.path.join(folder, f"{PREFIX}probe-{secrets.token_hex(4)}")
     made = []
 
@@ -1142,10 +1168,10 @@ def respell(root, old, new, case_blind=True):
     return moved
 
 
-def case_clashes(names):
-    """Names that cannot coexist with an earlier one on a case-blind drive."""
+def case_clashes(names, there=()):
+    """Names that cannot coexist with another one on a case-blind drive, where those in there are already."""
     seen, clashes = {}, set()
-    for name in sorted(names):
+    for name in sorted(names, key=lambda name: (name not in there, name)):
         if seen.setdefault(fold(name), name) != name:
             clashes.add(name)
     return clashes
@@ -1176,7 +1202,7 @@ def remove_stale_temps(root):
             folders[:] = [name for name in folders if not os.path.isjunction(os.path.join(folder, name))]
         for name in files:
             if name.startswith((PREFIX + "tmp-", PREFIX + "probe-")):
-                try:
-                    os.unlink(os.path.join(folder, name))
-                except OSError:
-                    pass
+                with contextlib.suppress(OSError, FileProblem):
+                    rel = os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/")
+                    with Folder(root, above(rel)) as place:
+                        os.unlink(place.at(rel))

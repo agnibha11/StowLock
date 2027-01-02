@@ -13,6 +13,7 @@ from datetime import datetime
 
 from . import fsops, moves, system
 from .backup import is_stamp, next_stamp
+from .capitals import Capitals
 from .fsops import Entry, FileProblem, Result
 
 MARKER = fsops.PREFIX + "job"
@@ -28,8 +29,9 @@ class TooManyDeletions(Exception):
 def mark(mount, folder, job_id):
     """Note on the drive whose folder this is. It is saved at once, in case the drive is pulled out."""
     fsops.make_folder(mount, folder)
-    fsops.save(os.path.join(folder, MARKER), job_id.encode())
-    fsops.hide(os.path.join(folder, MARKER))
+    with fsops.Folder(mount, os.path.relpath(folder, mount).replace(os.sep, "/")) as place:
+        fsops.save(place.at(MARKER), job_id.encode())
+        fsops.hide(place.at(MARKER))
 
 
 def check_mark(folder, job_id):
@@ -61,21 +63,25 @@ def claim(mount, folder, job_id, finished):
 
 
 def load_baseline(path):
-    """Returns {name: (computer, drive)}, and the same from before for what the last run may not have finished."""
+    """Returns {name: (computer, drive)}, and the same from before for what the last run may not have finished.
+
+    The third is for Capitals: the folders that have another name on the drive.
+    """
     def pair(raw):
         return raw and (Entry(*raw[0]), Entry(*raw[1]))
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as file:
             raw = json.load(file)
+        odd = set(map(str, raw.pop("", (None, ()))[1]))
         base = {rel: pair(found) for rel, found in raw.items() if found[0]}
-        return base, {rel: pair(found[2]) for rel, found in raw.items() if len(found) > 2}
+        return base, {rel: pair(found[2]) for rel, found in raw.items() if len(found) > 2}, odd
     except FileNotFoundError:
-        return {}, {}
+        return {}, {}, set()
     except (ValueError, TypeError, AttributeError, LookupError, RecursionError):
-        return {}, {}  # damaged: fall back to a merge that deletes nothing
+        return {}, {}, set()  # damaged: fall back to a merge that deletes nothing
 
 
-def save_baseline(path, base, unsure=()):
+def save_baseline(path, base, unsure=(), odd=()):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = path + ".new"
 
@@ -84,6 +90,8 @@ def save_baseline(path, base, unsure=()):
     raw = {rel: pair(found) for rel, found in base.items()}
     for rel in unsure:
         raw[rel] = [*raw.get(rel, (None, None)), unsure[rel] and pair(unsure[rel])]
+    if odd:
+        raw[""] = [None, sorted(odd)]
     with open(temp, "w", encoding="utf-8", errors="surrogateescape") as file:
         json.dump(raw, file)
         file.flush()
@@ -132,7 +140,14 @@ class Syncer:
         for root in self.roots:
             fsops.remove_stale_temps(root)
         scans = [fsops.scan(root, self.patterns) for root in self.roots]
-        base, unsure = load_baseline(self.baseline)
+        can = [fsops.traits(root) for root in self.roots]
+        self.modes = [t.modes for t in can]
+        base, unsure, odd = load_baseline(self.baseline)
+        self.capitals = None
+        if can[1].case_blind and not can[0].case_blind:
+            self.capitals = Capitals(scans[0].files, scans[1].files, {**unsure, **base}, odd)
+            self.capitals.translate(scans[1])
+            odd = self.capitals.odd
         for rel, before in unsure.items():
             # The last run was cut off soon after it changed this file on the drive, which may have forgotten it.
             # That must not be taken for a change that somebody made there.
@@ -147,19 +162,20 @@ class Syncer:
             for bad, why in found.unreadable.items():
                 result.problems.append([system.short(fsops.at(self.roots[side], bad)), why])
 
-        can = [fsops.traits(root) for root in self.roots]
-        self.modes = [t.modes for t in can]
         waiting = self._follow_case(scans, base, can, result) if system.WINDOWS or any(t.case_blind for t in can) else ()
         if self._follow_renames(scans, base, can, waiting, result):
-            save_baseline(self.baseline, base, self.before)
+            save_baseline(self.baseline, base, self.before, odd)
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
                                           or fsops.excluded(n, self.patterns) or waiting and _in(waiting, n))}
         for side in (0, 1):
             if can[side].case_blind:
-                # Only an addition on the other side can clash here.
-                for rel in fsops.case_clashes(set(scans[0].files) | set(scans[1].files)):
-                    if rel in names and rel not in base:
+                # Only an addition on the other side can clash here, and not with a file that is deleted now.
+                going = {rel for rel in base for one in (0, 1)
+                         if rel not in scans[one].files and scans[1 - one].files.get(rel) == base[rel][1 - one]}
+                known = {*base, *(rel for rel in scans[0].files if rel in scans[1].files)}
+                for rel in fsops.case_clashes((set(scans[0].files) | set(scans[1].files)) - going, known):
+                    if rel in names and rel not in known:
                         names.discard(rel)
                         result.problems.append([rel, "another file has the same name apart "
                                                      "from upper/lower case"])
@@ -249,9 +265,11 @@ class Syncer:
             if total:
                 old = fsops.at(*aside)
                 fsops.save_names(drive, *([old] if fsops.exists(old) else ()))
+            if self.capitals:
+                odd = self.capitals.settle(drive, base, scans[1].folders)
             finished = True
         finally:
-            save_baseline(self.baseline, base, unseen if finished else self.before)
+            save_baseline(self.baseline, base, unseen if finished else self.before, odd)
         return result
 
     def _on_drive(self, rel, base):
@@ -276,7 +294,7 @@ class Syncer:
                 old = single.get(fsops.fold(rel), ())
                 if len(old) != 1 or old[0] not in there or rel in there or rel in base and old[0] not in base:
                     continue  # a new file, or it was renamed on the other side, or came along with its folder
-                if _in(waiting, rel):
+                if _in(waiting, rel) or self.capitals and self.capitals.apart(rel, old[0]):
                     continue
                 try:
                     moved = fsops.respell(self.roots[1 - side], old[0], rel, can[1 - side].case_blind)
@@ -341,7 +359,7 @@ class Syncer:
                     result.moved += 1
                 if rel in base:
                     both = base[new] = list(base.pop(rel))
-                    if new in singles and there[new].changed == both[other].changed:  # renaming it touched it
+                    if new in singles and both[other].changed in (None, there[new].changed):  # renaming it touched it
                         now = fsops.entry(self._path(other, new))
                         if now == there[new]:
                             there[new], both[other] = now, dataclasses.replace(now, sum=both[other].sum)

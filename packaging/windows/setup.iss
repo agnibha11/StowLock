@@ -1,4 +1,4 @@
-; The installer. build.sh passes the version: ISCC /DVersion=0.8.0 setup.iss
+; The installer. build.sh passes the version: ISCC /DVersion=0.8.1 setup.iss
 [Setup]
 AppId={{6C1B8F0E-6D0B-4C0C-9E55-5B1A0C7E51C4}
 AppName=StowLock

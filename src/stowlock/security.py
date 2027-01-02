@@ -12,7 +12,7 @@ import stat
 import subprocess
 import time
 
-from . import config, drives, health, prepare
+from . import config, drives, health, prepare, status
 from .opal.drive import OpalDrive, SecurityError, password_bytes
 from .opal.protocol import ProtocolError
 from .opal.transport import SgTransport, TransportError
@@ -82,18 +82,31 @@ def _hold(action, path, device, look):
         return contextlib.nullcontext()
     if "number" in device:
         return volumes.hold(device["number"])
+    return _closed(path, device, look)
+
+
+def _closed(path, device, look):
+    """Close the drive's files and reserve it."""
     for part in reversed(list(drives._walk(device))):
         for folder in drives._mounts(part):
             drives.unmount(part["path"], folder)
-    if any(drives._mounts(part) for part in drives._walk(look())):
+    if _open_parts(look()):
         raise SecurityError("unmount the drive first")
     return _alone(path)
 
 
 @contextlib.contextmanager
 def _alone(path, tries=10):
-    """Reserve the drive, so that nothing opens its files again meanwhile. An opened container on it also counts."""
+    """Reserve the drive, so that nothing opens its files again meanwhile. An opened container on it also counts.
+
+    Gives a function that ends this early.
+    """
     number = None
+
+    def release():
+        nonlocal number
+        if number is not None:
+            number = os.close(number)
     for left in reversed(range(tries)):
         try:
             number = os.open(path, os.O_RDONLY | os.O_EXCL | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -108,10 +121,9 @@ def _alone(path, tries=10):
                                     "open. Close it, then try again") from None
             time.sleep(0.2)
     try:
-        yield
+        yield release
     finally:
-        if number is not None:
-            os.close(number)
+        release()
 
 
 def _look_again(path):
@@ -140,7 +152,10 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
     if request.get("serial") and (device.get("serial") or "").strip() != request["serial"]:
         raise SecurityError("another drive is connected in its place")
     if action == "health":
-        return health.read(path)
+        found = health.read(path)
+        if found.get("blocked") and not (request.get("stay") and _open_parts(device)):
+            return _ask_directly(path, device, lambda: check(path))
+        return found
     model = (device.get("model") or "").strip()
     if action in CHANGES_SETTINGS:
         if not request.get("other_brand"):
@@ -160,6 +175,20 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
         prepare.make_ready(path, device, request["label"])
         info["replug_hint"] = False
     return info
+
+
+def _open_parts(device):
+    return [part for part in drives._walk(device) if drives._mounts(part)]
+
+
+def _ask_directly(path, device, look):
+    """Linux keeps the health of Seagate drives to itself, so it lets go of the drive for a moment."""
+    with _closed(path, device, look) as release:
+        if (look().get("serial") or "") != (device.get("serial") or ""):
+            raise SecurityError("another drive is connected in its place")
+        with contextlib.suppress(OSError), open(path, "rb", buffering=0) as file:
+            os.fsync(file.fileno())  # closing its files has saved everything; this empties the drive's own memory
+        return health.read_directly(path, release)
 
 
 def _carry_out(action, request, path, model, open_transport):
@@ -248,7 +277,11 @@ def _attempt(action, device, **extra):
     Only the helper closes the files, once it has the permission and every check has passed.
     """
     again = not WINDOWS and not _is_root()
-    before = _mounted(device) if again and action in NEEDS_UNMOUNT else {}
+    asks = action == "health" and health.blocked(device)  # then the drive goes away for a moment
+    before = _mounted(device) if again and (asks or action in NEEDS_UNMOUNT) else {}
+    if asks:
+        _not_while_copying(before)
+    serial = drives.serial_of(device) if asks else ""
     done = False
     try:
         answer = _request(action, device, **extra)
@@ -259,11 +292,42 @@ def _attempt(action, device, **extra):
     finally:
         # Also when nothing came of it, such as a wrong PSID: the files must not stay away then.
         if not (done and action in ("lock", "erase")):
-            for path in set(before) - set(_mounted(device) if before else ()):
-                try:
-                    drives.mount(before[path])
-                except (drives.DriveError, OSError, subprocess.SubprocessError):
-                    pass  # it can be mounted from the Files app
+            _open_again(before, 60 if asks and _is_back(serial) else 1)
+
+
+def _not_while_copying(before):
+    uuids, busy = {v.uuid for v in before.values()}, status.running()
+    for job in config.load()["jobs"]:
+        if job["id"] in busy and job["drive"] in uuids:
+            raise SecurityError(f"{job['name']} is still copying. Try again when it is complete")
+
+
+def _is_back(serial):
+    """Wait until the system lists a drive again that went away for a moment."""
+    for _ in range(40):
+        with contextlib.suppress(drives.DriveError, OSError, ValueError, subprocess.SubprocessError):
+            if any(d.serial == serial for d in drives.external()):
+                return True
+        time.sleep(0.25)
+    return False
+
+
+def _open_again(before, looks):
+    """Mount what was closed. A drive that went away for a moment may come back under another name."""
+    missing = {v.uuid or v.path for v in before.values()}
+    while missing and looks:
+        looks -= 1
+        try:
+            listed = [v for d in drives.external() for v in d.volumes if (v.uuid or v.path) in missing]
+        except (drives.DriveError, OSError, ValueError, subprocess.SubprocessError):
+            listed = []
+        for volume in listed:
+            with contextlib.suppress(drives.DriveError, OSError, subprocess.SubprocessError):
+                if not volume.mount:
+                    drives.mount(volume)
+                missing.discard(volume.uuid or volume.path)
+        if missing and looks:  # otherwise it can be mounted from the Files app
+            time.sleep(0.25)
 
 
 def _mounted(device):
@@ -299,7 +363,7 @@ def _request(action, device, **extra):
     if WINDOWS:
         answer = elevate.ask(message)
     elif _is_root():
-        return perform(message)
+        return perform({**message, "stay": True})  # with sudo, files that were closed would stay closed
     else:
         answer = _ask_helper(message)
     if not answer["ok"]:

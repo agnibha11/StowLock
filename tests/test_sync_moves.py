@@ -8,7 +8,8 @@ import shutil
 import pytest
 
 from stowlock import fsops, sync
-from test_files import put_in, tree, ubuntu, write
+from stowlock.capitals import Capitals
+from test_files import on_exfat, put_in, stir, tree, ubuntu, write
 
 PHOTOS = {"Photos/Trip/a.jpg": "sea", "Photos/Trip/b.jpg": "hills", "Photos/c.jpg": "home", "notes/n.txt": "note"}
 
@@ -115,10 +116,13 @@ def test_same_size_and_date_is_not_enough(pair):
 
 
 def test_two_files_with_the_same_content(pair, monkeypatch):
-    put_in(pair.pc, {"a/1": "twin", "a/2": "twin", "x": "x"})
+    for name in "a/1", "a/2":
+        write(pair.pc, name, "twin", 10**9)
+    write(pair.pc, "x", "x")
     pair.run()
-    put_in(pair.pc, {"b/3": "twin", "c/4": "twin"})
     shutil.rmtree(pair.pc / "a")
+    for name in "b/3", "c/4":  # by a program that does not keep their numbers
+        write(pair.pc, name, "twin", 10**9)
     never_copied(monkeypatch)
     assert pair.run().moved == 2 and pair.same() == {"b/3": "twin", "c/4": "twin", "x": "x"}
 
@@ -166,6 +170,20 @@ def test_a_change_with_the_old_date_is_noticed(filled, side):
     path.write_text("HOME")
     os.utime(path, ns=(date, date))
     assert filled.run().copied == 1 and filled.same()["Photos/c.jpg"] == "HOME"
+    assert filled.archived() == ["home"] and not filled.run().changed
+
+
+@ubuntu
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_renamed_file_that_got_other_content_with_the_old_date(filled, side):
+    """It has the number, size and date of the file on the other side, and yet that must not just be renamed."""
+    path = filled.sides[side] / "Photos/c.jpg"
+    date = path.stat().st_mtime_ns
+    path.write_text("HOME")
+    os.utime(path, ns=(date, date))
+    path.rename(path.with_name("new.jpg"))
+    assert not filled.run().problems
+    assert filled.same()["Photos/new.jpg"] == "HOME" and "Photos/c.jpg" not in filled.same()
     assert filled.archived() == ["home"] and not filled.run().changed
 
 
@@ -340,3 +358,128 @@ def test_a_link_in_place_of_the_other_folder(tmp_path, filled):
     filled.run()
     assert sorted(p.name for p in pathlib.Path(tmp_path / "private").iterdir()) == ["c.jpg"]
     assert (filled.pc / "Away/d.jpg").read_text() == "home"
+
+
+def test_two_folders_that_are_one_on_the_drive():
+    """Ubuntu has Others and others. An exFAT drive has one of them, with the files of both."""
+    def told_apart(here, there, known, odd=(), bad=()):
+        scan = fsops.Scan(files={name: fsops.Entry(1, 1) for name in there}, unreadable=dict.fromkeys(bad, "broken"))
+        Capitals(here, there, known, odd).translate(scan)
+        return sorted(scan.unreadable if bad else scan.files)
+    both = ["Others/a", "others/b", "others/Deep/c"]
+    assert told_apart(both, ["Others/a", "Others/b", "Others/Deep/c"], both) == sorted(both)
+    assert told_apart(both, ["OTHERS/a", "OTHERS/b", "OTHERS/Deep/c"], both) == sorted(both), "renamed there, which says nothing"
+    assert told_apart(both, ["Others/a", "Others/B", "Others/new", "Others/Deep/new"], both) == [
+        "Others/a", "Others/new", "others/B", "others/Deep/new"], "what was renamed or added there still shows"
+    assert told_apart(both, ["oTHERS/new"], both) == ["Others/new"], "never a third folder"
+    assert told_apart(both, ["others/new"], both) == ["others/new"]
+    assert told_apart(["Others/a", "others/b"], ["others/a"], ["Others/a"]) == ["Others/a"], "the second one is new"
+    assert told_apart(["Others/a"], ["Others/a", "Others/b"], ["Others/a", "others/b"]) == ["Others/a", "others/b"], "deleted"
+    assert told_apart(both, ["x"], both, bad=["Others/Deep"]) == ["Others/Deep", "others/Deep"], "not gone"
+    # one folder, by another name
+    assert told_apart(["photos/a"], ["Photos/a", "Photos/new"], ["Photos/a"]) == ["Photos/a", "Photos/new"], "renamed on the computer"
+    assert told_apart(["Photos/a"], ["photos/a", "photos/new"], ["Photos/a"]) == ["photos/a", "photos/new"], "renamed on the drive"
+    assert told_apart(["photos/a"], ["Photos/a", "Photos/new"], ["photos/a"], odd=["Photos"]) == ["photos/a", "photos/new"], "as before"
+    assert told_apart(["photos/a"], ["Photos/b"], []) == ["photos/b"], "the first time"
+    assert told_apart(["x/F", "x/f"], ["x/F"], ["x/f"]) == ["x/f"], "two files with one name"
+    assert told_apart(["x/F"], ["x/F"], ["x/f"]) == ["x/F"] and told_apart(["x/F"], ["x/F"], ["x/f"], odd=["x/F"]) == ["x/f"]
+    assert told_apart(["x/F", "x/f"], ["x/f"], []) == ["x/f"]
+    assert told_apart(["x/Ab", "x/aB"], ["x/ab"], []) == ["x/Ab"]
+
+
+@pytest.fixture
+def exfat(tmp_path, request):
+    usb = pathlib.Path(os.environ["BLIND_DRIVE"], request.node.name[:40])
+    shutil.rmtree(usb, ignore_errors=True), usb.mkdir()
+    pair = Pair.__new__(Pair)
+    pair.sides = pair.pc, pair.usb = tmp_path / "pc", usb / "s"
+    pair.archive, pair.memory = usb / "archive", tmp_path / "memory"
+    pair.pc.mkdir(), sync.mark(str(usb), str(pair.usb), "job")
+    yield pair
+    shutil.rmtree(usb)
+
+
+@on_exfat
+def test_a_file_moved_between_two_folders_on_a_drive_that_ignores_the_case(exfat):
+    """The folders are one there. Nothing else in them may be touched for it."""
+    others = {f"Ab/{n}": f"text {n}" for n in range(9)}
+    put_in(exfat.pc, {"Ab/f": "f", **others})
+    exfat.run()
+    (exfat.pc / "ab").mkdir(), (exfat.pc / "Ab/f").rename(exfat.pc / "ab/f")
+    result = exfat.run()
+    assert not result.problems and result.copied + result.removed <= 2
+    assert tree(exfat.pc) == {"ab/f": "f", **others}
+    assert len(tree(exfat.usb)) == 10 and exfat.archived() in ([], ["f"]) and not exfat.run().changed
+
+
+@on_exfat
+def test_a_folder_in_use_on_a_drive_that_ignores_the_case(exfat, monkeypatch):
+    """It cannot get its name from the computer now. That must not look as if someone had renamed it on the drive."""
+    put_in(exfat.pc, {"Ab/f": "f", "ab/g": "g"})
+    exfat.run()
+    assert set(tree(exfat.usb)) == {"Ab/f", "Ab/g"}
+    shutil.rmtree(exfat.pc / "Ab")
+
+    def in_use(*_):
+        raise PermissionError("in use")
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "respell", in_use)
+        for _ in range(2):
+            assert not exfat.run().problems and tree(exfat.pc) == {"ab/g": "g"} and tree(exfat.usb) == {"Ab/g": "g"}
+    exfat.run()
+    assert tree(exfat.pc) == tree(exfat.usb) == {"ab/g": "g"}
+
+
+@on_exfat
+def test_the_same_file_on_both_sides_and_one_more_on_a_drive_that_ignores_the_case(exfat):
+    put_in(exfat.pc, {"x/f": "same", "x/F": "other"}), put_in(exfat.usb, {"x/f": "same"})
+    for _ in range(2):
+        result = exfat.run()
+        assert [name for name, _ in result.problems] == ["x/F"] and not result.changed
+        assert tree(exfat.pc) == {"x/f": "same", "x/F": "other"}
+    (exfat.pc / "x/f").unlink()
+    exfat.run()
+    assert tree(exfat.pc) == {"x/F": "other"} and exfat.archived() == ["same"]
+
+
+@on_exfat
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 20))))
+def test_random_names_on_a_drive_that_ignores_the_case(tmp_path, seed):
+    chance, date = random.Random(seed), 10**9
+    usb = pathlib.Path(os.environ["BLIND_DRIVE"], f"seed{seed}")
+    shutil.rmtree(usb, ignore_errors=True), usb.mkdir()
+    pc, other = tmp_path / "pc", usb / "StowLock/s"
+    pc.mkdir(), sync.mark(str(usb), str(other), "0123abcd")
+
+    def files(top):
+        return {name: text for name, text in tree(top).items() if not name.startswith(sync.MARKER)}
+
+    def change(top):
+        nonlocal date
+        date += 4
+        stir(top, chance, f"{seed} {date}", date)
+
+    def run():
+        with fsops.using(str(usb)):
+            return sync.Syncer("0123abcd", str(pc), str(other), str(usb / "StowLock/archive"), str(tmp_path / "memory")).run(True)
+    for turn in range(12):
+        on_drive = turn % 3 == 2
+        for _ in range(chance.randrange(1, 5)):
+            change(other if on_drive else pc)
+        mine, theirs = files(pc), files(other)
+        result = run()
+        now, there = files(pc), files(other)
+        if not on_drive:
+            assert now == mine, (turn, result)
+        again = run()
+        assert not again.changed, (turn, result, again)
+        assert (files(pc), files(other)) == (now, there), (turn, mine, theirs, result)
+        assert {fsops.fold(n) for n in now} == {fsops.fold(n) for n in there}, (turn, result)
+        folded = {fsops.fold(name): text for name, text in there.items()}
+        for name, text in now.items():
+            twins = [n for n in now if fsops.fold(n) == fsops.fold(name)]
+            assert folded[fsops.fold(name)] in [now[n] for n in twins], (turn, name, result)
+            assert len(twins) == 1 or any(name in p[0] or p[0] in twins for p in again.problems), (turn, twins, again)
+        kept = {*now.values(), *there.values(), *tree(usb / "StowLock/archive").values()}
+        assert {*mine.values(), *theirs.values()} <= kept, (turn, result)
+    shutil.rmtree(usb)

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from stowlock import backup, fsops, importer, sync, system
+from stowlock import backup, config, fsops, importer, sync, system
 from stowlock.backup import BackupSet
 
 on_windows = pytest.mark.skipif(os.name != "nt", reason="Windows' own habits")
@@ -876,6 +876,20 @@ def test_a_file_that_changes_while_it_is_copied_leaves_nothing_behind(tmp_path, 
     assert store.run([str(src)])[1].copied == 1
 
 
+@ubuntu
+def test_a_file_that_changes_while_it_is_copied_and_gets_its_old_date_again(tmp_path, monkeypatch):
+    src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
+    write(src, "a", "first")
+    real = fsops.set_date
+
+    def set_date(path, changed):
+        real(path, changed)
+        write(src, "a", "other"), real(str(src / "a"), changed)
+    monkeypatch.setattr(fsops, "set_date", set_date)
+    _, result = store.run([str(src)])
+    assert not result.copied and "changing while it was copied" in result.problems[0][1]
+
+
 def test_every_last_byte_survives(tmp_path):
     """Windows cuts some bytes off the end of a file that is opened as text."""
     src, usb = tmp_path / "s", tmp_path / "usb"
@@ -1420,6 +1434,7 @@ def test_a_rename_never_replaces_a_file(tmp_path, monkeypatch, modern):
             def renameat2(*_):
                 ctypes.set_errno(errno.EINVAL)
                 return -1
+            statfs = renameat2
         monkeypatch.setattr(ctypes, "CDLL", lambda *_, **__: Old)
     with pytest.raises(FileExistsError):
         fsops.rename(str(tmp_path / "one"), str(tmp_path / "two"))
@@ -1526,7 +1541,7 @@ def test_case_changed_on_an_exfat_drive_reaches_ubuntu(pair, blind_drive):
     s.run()
     for old, new in (("letter.txt", "Letter.TXT"), ("Photos", "photos"), ("Work", "work")):
         os.rename(b / old, b / new)
-    put_in(a, {"Photos/not on the drive yet.jpg": "6", "work/c": "7"})
+    put_in(a, {"Photos/not on the drive yet.jpg": "6", "Work/c": "7"})
     (b / "work/b").unlink()
     number = (a / "letter.txt").stat().st_ino
     assert not s.run().problems and not s.run().problems
@@ -2149,6 +2164,51 @@ on_event = []
 sys.addaudithook(lambda name, _: on_event and name in WATCHED and on_event[0]())
 
 
+def test_a_folder_of_ours_that_is_gone_does_not_come_back_by_itself(tmp_path):
+    """Such as on a drive that was unplugged. Only what a backup makes in its own folder is new."""
+    (tmp_path / "usb/StowLock").mkdir(parents=True)
+    place = str(tmp_path / "usb/StowLock/set")
+    with fsops.using(str(tmp_path / "usb")):
+        for root in (place, os.path.join(place, "current")):
+            with pytest.raises(OSError):
+                fsops.Folder(root, "home/new", make=True)
+        assert not os.listdir(tmp_path / "usb/StowLock")
+        os.mkdir(place)
+        fsops.Folder(place, "home/new", make=True).close()
+    assert (tmp_path / "usb/StowLock/set/home/new").is_dir() and not fsops._ours
+
+
+def test_a_drive_without_lasting_numbers(tmp_path, monkeypatch):
+    """FAT and exFAT give their files new ones each time. By those, a file could be taken for another one."""
+    write(tmp_path, "a", "x")
+    monkeypatch.setattr(fsops, "_numbered", lambda path: False)
+    assert fsops.scan(str(tmp_path)).files["a"].number is None
+
+
+on_exfat = pytest.mark.skipif("BLIND_DRIVE" not in os.environ, reason="needs a folder on a real exFAT drive and Linux")
+
+
+def stir(top, chance, text, date):
+    """One change by a person who uses names that differ only in upper and lower case."""
+    names = sorted(tree(top))
+    folder, what = chance.choice(["Ab", "ab", "AB", "x", "x/Ab", "x/ab", "y/z"]), chance.random()
+    target = top / folder / chance.choice("fFgh")
+    if what < 0.45 or not names:
+        write(top, str(target.relative_to(top)), text, date)
+    elif what < 0.65:
+        (top / chance.choice(names)).unlink()
+    elif what < 0.85:
+        one = chance.choice(names)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (top / one).rename(target)
+    else:
+        one = (top / chance.choice(names)).parent
+        if not (top / folder).exists() and one not in (top / folder).parents and one != top:
+            (top / folder).parent.mkdir(parents=True, exist_ok=True)
+            one.rename(top / folder)
+
+
 def take_its_place(folder, other):
     """Put a link to another folder in place of this one, as anyone may who can change files there."""
     try:
@@ -2222,10 +2282,16 @@ def test_folders_are_closed_again_and_messages_name_the_real_one(tmp_path):
     assert free() == before
 
 
-KEPT = "usb/set/current/FULL/sub"  # FULL stands for the whole path of the folder
-PLACES = {"backup": ("pc/shared/sub", KEPT), "restore": ("pc/shared/sub", KEPT), "rename": ("pc/shared/new", KEPT, KEPT[:-3] + "new"),
-          "damage": ("pc/shared/sub", KEPT, "usb/set/.manifests"), "move": ("usb/set/current/shared/sub", KEPT, "usb/set/manifests"),
-          "sync": ("pc/shared/sub", "usb/s/sub"), "import": ("pc/shared/sub", "usb/photos/day/sub")}
+KEPT = "usb/StowLock/set/current/FULL/sub"  # FULL stands for the whole path of the folder
+# StowLock's own folders on the drive, from the top
+TOP, SET = "usb/StowLock", "usb/StowLock/set"
+OWN = [TOP, SET, SET + "/current", SET + "/versions", SET + "/.manifests"]
+PLACES = {"backup": ["pc/shared/sub", KEPT, *OWN], "restore": ["pc/shared/sub", KEPT, *OWN],
+          "rename": ["pc/shared/new", KEPT, KEPT[:-3] + "new", *OWN], "damage": ["pc/shared/sub", KEPT, *OWN],
+          "move": [SET + "/current/shared/sub", KEPT, SET + "/manifests", *OWN], "prune": [KEPT, *OWN],
+          "sync": ["pc/shared/sub", TOP + "/s/sub", TOP, TOP + "/s", TOP + "/archive"],
+          "import": ["pc/shared/sub", TOP + "/photos/day/sub", TOP, TOP + "/photos", TOP + "/photos/day"],
+          "card": [TOP], "mark": [TOP, TOP + "/s"]}
 
 
 @pytest.mark.parametrize("lasts", [1, 2, 1000])
@@ -2238,19 +2304,20 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
     real_rename, real_lstat = fsops.rename, os.lstat
     for name in "fsync", "fdatasync":  # waiting for the disk hundreds of times proves nothing here
         monkeypatch.setattr(os, name, lambda _: None, raising=False)
-    # Windows needs half an hour for all steps, so these three take turns there.
-    step, pace, reached = (0, 1, True) if os.name != "nt" else ({1: -2, 2: -1, 1000: 0}[lasts], 3, True)
+    # All steps would take half an hour on Windows, so these three take turns there, as they do for the many own folders.
+    pace = 9 if os.name == "nt" and place in OWN else 3 if os.name == "nt" or place in OWN else 1
+    step, reached = {1: 0, 2: -(pace // 3), 1000: -2 * (pace // 3)}[lasts], True
     while reached:
         step += pace
         here = tmp_path / str(step)
-        shared, drive = here / "pc/shared", here / "usb"
+        shared, drive = here / "pc/shared", here / "usb/StowLock"
         folder = str(here / place.replace("FULL", backup.full_label(str(shared))))
         for name in "a", "gone", "same":
             write(shared, f"sub/{name}", f"ours {name}", 10**9 - 5000)
-        drive.mkdir()
+        drive.mkdir(parents=True)
         if job == "sync":
             other, archive = drive / "s", drive / "archive"
-            sync.mark(str(drive), str(other), "job")
+            sync.mark(str(here / "usb"), str(other), "job")
             work = sync.Syncer("job", str(shared), str(other), str(archive), str(here / "memory")).run
             work()
             write(other, "sub/a", "theirs a"), write(other, "sub/new", "theirs new"), (other / "sub/gone").unlink()
@@ -2260,6 +2327,17 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
             def work():
                 importer.run(str(shared), str(drive / "photos"), today="day")
             write(drive, "photos/day/sub/a", "earlier")
+        elif job == "card":
+            def work():
+                config.leave_card(str(here / "usb"))
+            with config.edit() as data:
+                data["profile"] = {"name": "Me", "email": ""}
+            write(drive, "profile.json", '{"name": "Me", "computers": ["Other"]}')
+        elif job == "mark":
+            def work():
+                sync.claim(str(here / "usb"), str(drive / "s"), "0123abcd", False)
+            if step % 2:
+                (drive / "s").mkdir()
         else:
             store, can = BackupSet(str(drive / "set")), fsops.traits(str(drive))
             monkeypatch.setattr(fsops, "traits", lambda _: dataclasses.replace(can, links=False))  # the list keeps them
@@ -2278,11 +2356,14 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
                 (drive / "set/.manifests/checked.json").write_text('{"after": "", "when": 0}')
             elif job == "move":
                 as_before(store, [str(shared)])
+            elif job == "prune":
+                for more in range(3):
+                    write(shared, "sub/a", f"ours {more}"), store.run([str(shared)])
             if job not in ("rename", "damage"):
                 write(shared, "sub/a", "ours newer"), write(shared, "sub/other", "ours other"), (shared / "sub/gone").unlink()
 
             def work():
-                store.restore() if job == "restore" else store.run([str(shared)])
+                store.restore() if job == "restore" else store.run([str(shared)], keep=2 if job == "prune" else 0)
         count, state = 0, "before"
 
         def event():
@@ -2306,7 +2387,8 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
         monkeypatch.setattr(os, "lstat", counted(real_lstat))
         on_event[:] = [event]
         try:
-            work()
+            with fsops.using(str(here / "usb")):
+                work()
         except (OSError, ValueError, fsops.FileProblem, sync.TooManyDeletions):
             pass  # it may give up, as long as it did no harm
         finally:
@@ -2323,7 +2405,7 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
                 path = pathlib.Path(above, name)
                 assert path.is_symlink() or b"PRIVATE" not in path.read_bytes(), (step, path)
         shutil.rmtree(here)
-    assert step > 50
+    assert step > (4 if job in ("card", "mark") else 50)
 
 
 

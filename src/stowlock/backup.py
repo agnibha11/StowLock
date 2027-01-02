@@ -19,6 +19,8 @@ from .fsops import FileProblem, Result
 STAMP = "%Y-%m-%dT%H%M%SZ"
 STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z")
 LIST_ROOM = 1 << 30  # bytes of a backup list, enough for several million files
+LISTS, OLDER = ".manifests", "manifests"  # the second until 0.8.0
+CHECKED = "checked.json"
 MOVED, DROPPED = ".moved.json.gz", ".dropped"
 # What a list says about each file. The last three are new in 0.8.1.
 SIZE, STORED, LINK, DATE, MODE, NUMBER, CHANGED, SUM = range(8)
@@ -120,41 +122,46 @@ class BackupSet:
         self.root = root = system.long(root)
         self.current = os.path.join(root, "current")
         self.versions = os.path.join(root, "versions")
-        self.manifests = os.path.join(root, ".manifests")
-        self.older = os.path.join(root, "manifests")  # until 0.8.0
-        self.checked = os.path.join(self.manifests, "checked.json")
+        self.manifests = os.path.join(root, LISTS)
         self.result = Result()
 
-    def _stamps(self, folder, suffix=""):
+    def _folder(self, name):
+        """One of the set's own folders, held open so that nobody can put a link in its place meanwhile."""
+        return fsops.Folder(self.root, name)
+
+    def _names(self, name):
         try:
-            names = os.listdir(folder)
+            with self._folder(name) as folder:
+                return os.listdir(folder.path)
         except FileNotFoundError:
             return []
-        names = [n[:len(n) - len(suffix)] for n in names if n.endswith(suffix)]
+
+    def _stamps(self, folder, suffix=""):
+        names = [n[:len(n) - len(suffix)] for n in self._names(folder) if n.endswith(suffix)]
         return sorted(filter(is_stamp, names))
 
     def runs(self):
         """Restorable points in time, oldest first."""
-        return sorted({*self._stamps(self.manifests, ".json.gz"), *self._stamps(self.older, ".json.gz")})
+        return sorted({*self._stamps(LISTS, ".json.gz"), *self._stamps(OLDER, ".json.gz")})
 
-    def _list(self, run):
-        paths = [os.path.join(folder, run + ".json.gz") for folder in (self.manifests, self.older)]
-        return paths[not os.path.lexists(paths[0]) and os.path.lexists(paths[1])]
+    def _place(self, run):
+        """The folder that has the list of this run."""
+        name = run + ".json.gz"
+        return self._folder(OLDER if name not in self._names(LISTS) and name in self._names(OLDER) else LISTS)
 
     def _hide_lists(self):
         """People look into the folder of a backup, and need to see only what is theirs there."""
-        fsops.hide(self.manifests)
-        if not os.path.isdir(self.older):
+        with self._folder(LISTS) as new:
+            fsops.hide(new.path)
+        if not os.path.isdir(os.path.join(self.root, OLDER)):
             return
-        with fsops.Folder(self.root, "manifests") as old, fsops.Folder(self.root, ".manifests") as new:
+        with self._folder(OLDER) as old, self._folder(LISTS) as new:
             for name in os.listdir(old.path):
                 if not fsops.exists(new.at(name)):
                     system.patient(fsops.rename, old.at(name), new.at(name))
             fsops.save_names(new.path, old.path)
-        try:
-            os.rmdir(self.older)
-        except OSError:
-            pass  # something else is in it
+        with contextlib.suppress(OSError), self._folder("") as folder:
+            os.rmdir(folder.at(OLDER))  # unless something else is in it
 
     @staticmethod
     def _unpack(path):
@@ -171,15 +178,19 @@ class BackupSet:
         except (gzip.BadGzipFile, EOFError, ValueError, RecursionError, zlib.error):
             return None
 
-    @staticmethod
-    def _pack(path, data):
-        fsops.save(path, gzip.compress(json.dumps(data).encode(errors="surrogateescape"), 6))
+    def _save(self, name, data):
+        with self._folder(LISTS) as folder:
+            fsops.save(folder.at(name), data)
+
+    def _pack(self, name, data):
+        self._save(name, gzip.compress(json.dumps(data).encode(errors="surrogateescape"), 6))
 
     def manifest(self, run):
         """The list of one version. It comes from the drive, so it may be damaged or made by someone else."""
         if not is_stamp(run):
             raise ValueError(f"not a backup version: {run}")
-        found = self._unpack(self._list(run))
+        with self._place(run) as folder:
+            found = self._unpack(folder.at(run + ".json.gz"))
         if not _is_list(found):
             raise ValueError("the list of this backup version is damaged")
         for item in found["files"].values():
@@ -198,22 +209,24 @@ class BackupSet:
                 if not fsops.is_damage(error):
                     raise
                 continue  # the drive may have it again next time
-            path = self._list(run)
-            system.patient(os.replace, path, path + ".damaged")
+            with self._place(run) as folder:
+                path = folder.at(run + ".json.gz")
+                system.patient(os.replace, path, path + ".damaged")
         return "", {}
 
     def _save_manifest(self, run, data):
-        self._pack(os.path.join(self.manifests, run + ".json.gz"), data)
+        self._pack(run + ".json.gz", data)
 
     def _note(self, run, renames, finished=True):
         """Write down what a run renames in the backup, before it does so, and then what it did."""
         renames.finished = finished
-        self._pack(os.path.join(self.manifests, run + MOVED), renames.data())
+        self._pack(run + MOVED, renames.data())
 
     def _renames(self, run):
         """What a run renamed. One that was cut off noted more than it did."""
         try:
-            found = moves.Renames.read(self._unpack(os.path.join(self.manifests, run + MOVED)))
+            with self._folder(LISTS) as folder:
+                found = moves.Renames.read(self._unpack(folder.at(run + MOVED)))
         except (OSError, ValueError) as error:
             if isinstance(error, OSError) and not fsops.is_damage(error):
                 raise
@@ -222,10 +235,10 @@ class BackupSet:
 
     def _renamed_since(self, run):
         """[(run, what it renamed)] for all later ones."""
-        return [(stamp, self._renames(stamp)) for stamp in self._stamps(self.manifests, MOVED) if stamp > run]
+        return [(stamp, self._renames(stamp)) for stamp in self._stamps(LISTS, MOVED) if stamp > run]
 
     def _all_stamps(self):
-        return sorted({*self.runs(), *self._stamps(self.versions), *self._stamps(self.manifests, MOVED)})
+        return sorted({*self.runs(), *self._stamps("versions"), *self._stamps(LISTS, MOVED)})
 
     def _use_full_paths(self, previous, can, now):
         """Until 0.8.0, a backup had Documents where it now has home/asha/Documents. Only its folders change.
@@ -337,14 +350,14 @@ class BackupSet:
         if meter:
             meter({"phase": "look"})
         above, own = os.path.split(self.root)
-        for name in ("current", "versions", ".manifests"):
+        for name in ("current", "versions", LISTS):
             fsops.make_parent(above, f"{own}/{name}/-")
         self._hide_lists()
         fsops.remove_stale_temps(self.current)
         can = fsops.traits(self.current)
         newest, previous = self._newest()
         runs = self.runs()
-        for stamp in self._stamps(self.manifests, MOVED)[-1:]:
+        for stamp in self._stamps(LISTS, MOVED)[-1:]:
             if not (last := self._renames(stamp)).finished:
                 self._note(stamp, last)
         before, known = previous.get("files", {}), previous.get("names", {})
@@ -448,13 +461,14 @@ class BackupSet:
                 result.problems.append([rel, fsops.explain(error)])
         at = {"phase": "copy", "done": 0, "total": needed, "number": 0, "count": len(todo), "name": ""}
         started = 0  # bytes of the files before the next one
+        short = {system.long(source): label for source, label in source_labels(sources).items()}
 
         def start(file):
             nonlocal started
-            at.update(done=started, number=at["number"] + 1, name=file.rel)
+            at.update(done=started, number=at["number"] + 1, name=f"{short[file.source[0]]}/{file.source[1]}")
             started += fsops.room_for(file.item, self.current)
             if progress:
-                progress(at["number"], len(todo), file.rel)
+                progress(at["number"], len(todo), at["name"])
             moved(0)
 
         def moved(amount):
@@ -480,7 +494,7 @@ class BackupSet:
 
         names = {k: v for k, v in {**known, **dict.fromkeys(wanted), **names}.items() if k in state and v not in (None, k)}
         # An earlier run that was cut off may have changed files without saving its list.
-        unlisted = not runs or runs[-1] != newest or set(state) != set(before) or self._all_stamps()[-1] > newest
+        unlisted = not runs or runs[-1] != newest or set(state) != set(before) or max(self._all_stamps(), default="~") > newest
 
         def same(*parts):
             return all(before.get(rel, item)[part] == item[part] for rel, item in state.items() for part in parts)
@@ -526,7 +540,8 @@ class BackupSet:
         """
         now = time.time()
         try:
-            last = json.loads(fsops.load(self.checked, 1 << 20))
+            with self._folder(LISTS) as folder:
+                last = json.loads(fsops.load(folder.at(CHECKED), 1 << 20))
             after, when, half = str(last["after"]), float(last["when"]), last.get("half") or {}
             pieces = [str(piece) for piece in half.get("pieces", ())]
         except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
@@ -553,7 +568,7 @@ class BackupSet:
                 break
             after, pieces = rel, []
         with contextlib.suppress(OSError):
-            fsops.save(self.checked, json.dumps({"after": after, "when": now, "half": half_now}).encode(errors="surrogateescape"))
+            self._save(CHECKED, json.dumps({"after": after, "when": now, "half": half_now}).encode(errors="surrogateescape"))
         return changed
 
     def _check(self, rel, item, found, seen, result, tick):
@@ -599,8 +614,7 @@ class BackupSet:
 
     def prune(self, keep):
         """Keep `keep` versions, see spare(). keep=0 keeps everything. Returns what could not be deleted now."""
-        names = os.listdir(self.manifests) if os.path.isdir(self.manifests) else []
-        for name in names:  # one that an earlier time did not finish
+        for name in self._names(LISTS):  # one that an earlier time did not finish
             if name.endswith(".json.gz" + DROPPED) and is_stamp(name[:-len(".json.gz" + DROPPED)]):
                 self._drop(name[:-len(".json.gz" + DROPPED)])
         runs, problems = self.runs(), []
@@ -609,16 +623,17 @@ class BackupSet:
         while len(runs) > keep:
             out = spare(runs)
             # Manifests go first: a manifest must never outlive the files it needs.
-            path = self._list(out)
-            system.patient(os.replace, path, os.path.join(self.manifests, out + ".json.gz" + DROPPED))
-            fsops.save_names(self.manifests)
+            with self._place(out) as folder, self._folder(LISTS) as new:
+                system.patient(os.replace, folder.at(out + ".json.gz"), new.at(out + ".json.gz" + DROPPED))
+                fsops.save_names(new.path)
             runs.remove(out)
             self._drop(out)
         oldest_kept = runs[0]
-        for run in self._stamps(self.manifests, MOVED):
+        for run in self._stamps(LISTS, MOVED):
             if run <= oldest_kept:
-                fsops.remove(os.path.join(self.manifests, run + MOVED))
-        for run in self._stamps(self.versions):
+                with self._folder(LISTS) as folder:
+                    fsops.remove(folder.at(run + MOVED))
+        for run in self._stamps("versions"):
             if run <= oldest_kept:
                 try:
                     fsops.remove_tree(self.versions, run)
@@ -635,11 +650,12 @@ class BackupSet:
         if earlier and later:
             with contextlib.suppress(ValueError):  # without the list of the one before, everything stays
                 self._clear(earlier[-1], out, later[0])
-        fsops.remove(os.path.join(self.manifests, out + ".json.gz" + DROPPED))
+        with self._folder(LISTS) as folder:
+            fsops.remove(folder.at(out + ".json.gz" + DROPPED))
 
     def _clear(self, before, out, after):
         """Whatever a version needs was there in the one before it too, if that is older than what replaced it."""
-        stamps = [stamp for stamp in self._stamps(self.versions) if before < stamp <= after]
+        stamps = [stamp for stamp in self._stamps("versions") if before < stamp <= after]
         if not any(stamp > out for stamp in stamps):
             return
         key = fsops.fold if fsops.traits(self.current).case_blind else str
@@ -676,7 +692,7 @@ class BackupSet:
 
     def _finder(self, run):
         """locate() for many files of one version."""
-        kept, renames = set(self._stamps(self.versions)), dict(self._renamed_since(run))
+        kept, renames = set(self._stamps("versions")), dict(self._renamed_since(run))
         later = sorted(stamp for stamp in {*kept, *renames} if stamp > run)
 
         def find(rel):

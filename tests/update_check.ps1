@@ -5,7 +5,7 @@ param([string] $setup)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 if (-not $env:GITHUB_ACTIONS) { throw 'only for the test machines of GitHub' }
 $env:MSYSTEM = $null  # people do not have the tools that built it, and with them every program starts twice
-$before, $hash = '0.7.1', 'c9e57005692a30826a4a4a9ef2d7d63446b04ec63d5ac2c48eaab11b8c75b8d2'
+$before, $hash = '0.8.0', '8d6bc6c446e3aee8a99564da393d96ac67d353cc29b2ab75e4bf1ea7dc1c676c'
 $old, $log = "$env:RUNNER_TEMP\old-setup.exe", "$env:RUNNER_TEMP\update.log"
 $exe, $settings = "$env:ProgramFiles\StowLock\StowLock.exe", "$env:LOCALAPPDATA\stowlock"
 Invoke-WebRequest "https://github.com/agnibha11/StowLock/releases/download/v$before/StowLock-$before-setup.exe" -OutFile $old
@@ -32,7 +32,7 @@ if ($version -ne $before) { throw 'not the version before' }
 $null = New-Item -ItemType Directory -Force $settings, "$env:USERPROFILE\Documents"
 $plan = @{id = '918ba9b7'; type = 'backup'; name = 'Docs'; folder = 'Docs'; drive = 'U-1'; drive_label = 'Stick'
   computer = 'test (Windows)'; sources = @("$env:USERPROFILE\Documents"); excludes = @(); last_ok = $null; keep = 30
-  schedule = @{every = 'connect'; at = '18:00'; day = 'monday'}}
+  schedule = @{every = '10min'; at = '18:00'; day = 'monday'; connect = $true}}
 @{profile = @{name = 'Asha'; email = ''}; computer = 'test (Windows)'; jobs = @($plan)} | ConvertTo-Json -Depth 9 |
   Set-Content "$settings\config.json"  # as this version writes it
 Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run StowLock "`"$exe`" --background"
@@ -53,7 +53,7 @@ $third = Running; Show $third
 if ($third.Count -ne 2 -or -not ($third.MainWindowTitle -eq 'StowLock')) { throw 'the window does not open' }
 Get-Content "$settings\background.log" -ErrorAction SilentlyContinue | ForEach-Object { "  log: $_" }
 if (Select-String Traceback "$settings\background.log" -Quiet) { throw 'the background program has a problem' }
-python -c 'from stowlock import config; plan, = config.load()["jobs"]; print(plan); assert plan["schedule"]["connect"] and plan["schedule"]["every"] == "manual" and plan["keep"] == 30'
+python -c 'from stowlock import config; plan, = config.load()["jobs"]; print(plan); assert plan["schedule"]["connect"] and plan["schedule"]["every"] == "10min" and plan["keep"] == 30'
 if ($LASTEXITCODE) { throw 'the plan is not the same' }
 
 Start-Process "$env:ProgramFiles\StowLock\unins000.exe" '/VERYSILENT' -Wait; Start-Sleep 3

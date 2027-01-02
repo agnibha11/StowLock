@@ -181,9 +181,12 @@ def backups(volume, film):
           result.problems)
     first = tree(DOCS)
 
-    def back(name, run=None, only=()):
-        item = next(i for i in jobs.backup_sets() if i["name"] == "Test backup" and i["uuid"] == volume.uuid
+    def on_drive():
+        return next(i for i in jobs.backup_sets() if i["name"] == "Test backup" and i["uuid"] == volume.uuid
                     and i["computer"] == config.load()["computer"])
+
+    def back(name, run=None, only=()):
+        item = on_drive()
         target = os.path.join(HOME, "back", name)
         result = jobs.restore(item, run or item["runs"][-1], only, target)
         check(f"restoring ({name}) reports no problems", not result.problems, result.problems)
@@ -197,15 +200,17 @@ def backups(volume, film):
     write(f"{DOCS}/Folder 1/File 001.txt", b"version two")
     os.unlink(f"{DOCS}/Folder 2/File 002.txt")
     os.rename(f"{DOCS}/Folder 3", f"{DOCS}/Folder three")
-    wanted = [first]
+    wanted = {on_drive()["runs"][-1]: first}
     for text in (b"version two", b"version three", b"version four"):
         write(f"{DOCS}/Folder 1/File 001.txt", text)
         time.sleep(1.1)
         jobs.run("Test backup")
-        wanted.append(tree(DOCS))
+        wanted[on_drive()["runs"][-1]] = tree(DOCS)
     _, item = back("one file", only=["Test documents/Old.doc"])
-    check("only the newest three versions are kept", len(item["runs"]) == 3, item["runs"])
-    for run, want in zip(item["runs"], wanted[1:]):
+    check("only three of four versions are kept, with the newest", len(item["runs"]) == 3 and len(wanted) == 4
+          and item["runs"][-1] == max(wanted), item["runs"])
+    for run in item["runs"]:
+        want = wanted[run]
         found, _ = back("version " + run.replace(":", "-"), run)
         check("an earlier version comes back as it was", not differ(want, found), differ(want, found))
     if WINDOWS:

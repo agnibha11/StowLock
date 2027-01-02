@@ -1,12 +1,15 @@
-"""Drive health from smartctl (smartmontools). Only reads from the drive; needs root."""
+"""Drive health, on Ubuntu from smartctl (smartmontools). Only reads from the drive; needs root."""
 import json
 import os
 import subprocess
 
+from . import smart
 from .system import WINDOWS
 
+if not WINDOWS:
+    from . import usb
+
 TOOL = "/usr/sbin/smartctl"
-BLOCK = "/sys/block"
 # Sector counts that stay at zero on a sound drive.
 BAD_SECTORS = {5: "replaced", 197: "waiting to be replaced", 198: "unreadable"}
 
@@ -26,23 +29,21 @@ def assess(data):
 
 
 def blocked(path):
-    """True for a Seagate USB drive on the kernel's uas driver, which refuses to pass the question on."""
-    folder = os.path.realpath(os.path.join(BLOCK, os.path.basename(path), "device"))
-    fast = False
-    while folder != os.path.dirname(folder):
-        fast = fast or os.path.basename(os.path.realpath(os.path.join(folder, "driver"))) == "uas"
-        try:
-            with open(os.path.join(folder, "idVendor")) as file:
-                return fast and file.read().strip() == "0bc2"
-        except OSError:
-            folder = os.path.dirname(folder)
-    return False
+    """True for a drive that only answers once its files are closed for a moment."""
+    return not WINDOWS and usb.refused(path)
+
+
+def read_directly(path, held):
+    """Ask a blocked drive. Its files must be closed; see usb.directly()."""
+    with usb.directly(path, held) as link:
+        link.wake()
+        return assess(smart.read(link))
 
 
 def read(path, run=subprocess.run):
     """Ask one drive. Many USB cases need to be told that a SATA drive is inside."""
     if WINDOWS:
-        from .windows import smart, transport
+        from .windows import transport
         link = transport.WindowsTransport(path)
         try:
             return assess(smart.read(link))
@@ -68,7 +69,7 @@ def read(path, run=subprocess.run):
 
 def describe(found):
     if found.get("blocked"):
-        return ["Health: Linux cannot read it from Seagate USB drives"]
+        return ["Health: to read it from this drive, run the command without sudo"]
     lines = [{"good": "Health: good",
               "warning": "Health: early signs of damage. Keep a second copy of your files",
               "failing": "Health: FAILING. Copy your files to another drive now",

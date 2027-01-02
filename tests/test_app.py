@@ -2,6 +2,7 @@ import dataclasses
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from stowlock import awake, cli, config, daemon, drives, fsops, jobs, popup, security, status, sync
-from test_files import kept, lead_away
+from test_files import kept, lead_away, write
 
 
 @pytest.fixture
@@ -667,8 +668,9 @@ def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
     assert jobs.restore(found[first], target=str(home / "out")).copied == 1
     (home / "x/StowLock").mkdir(parents=True)
     for broken in ("", "[]", '{"name": "x"}', "{"):
-        (home / "x/StowLock/profile.json").write_text(broken)
-        assert config.read_card(str(home / "x")) is None
+        for name in "profile.json", ".profile.json":
+            (home / "x/StowLock" / name).write_text(broken)
+            assert config.read_card(str(home / "x")) is None
 
 
 def test_paused_jobs_wait_and_resume(pc):
@@ -900,6 +902,7 @@ def test_every_program_can_see_how_far_a_backup_is(pc, monkeypatch):
     states = [found[job["id"]] for found in seen]
     assert states[0]["phase"] == "look" and states[0]["title"] == "B" and states[0]["drive"] == "Stick"
     assert states[-1]["phase"] == "copy" and states[-1]["number"] == states[-1]["count"] == 5
+    assert all(state["name"].startswith("Documents/") for state in states if state.get("name")), "not the whole path"
     # What a program left behind when it crashed counts for nothing.
     left = status.Note(job["id"])
     left.write({"phase": "look"})
@@ -1121,13 +1124,50 @@ def test_every_new_password_must_be_hard_to_guess(pc, monkeypatch, weak):
         cli.new_password()
 
 
+def test_one_bad_backup_does_not_hide_the_others(pc):
+    """Anyone who had the drive may have left something there that cannot be read."""
+    home, plugged = pc
+    write(home, "home/Documents/a", "x")
+    jobs.add_backup("Good", [str(home / "home/Documents")], plugged[0])
+    jobs.run("Good")
+    top = home / "usb/StowLock" / config.load()["computer"] / "Backups"
+    (home / "private").mkdir(), (top / "Bad").mkdir()
+    lead_away(top / "Bad/.manifests", home / "private")
+    write(top, "Worse/.manifests", "no folder")
+    assert [item["name"] for item in jobs.backup_sets()] == ["Good"]
+
+
+def test_the_owner_card_is_hidden(pc):
+    """Up to 0.8.0 it was a file that could be seen. What it says goes into the new one."""
+    home, plugged = pc
+    config.set_profile("Ada", "a@b.c")
+    place, mine = home / "usb/StowLock", config.load()["computer"]
+    write(place, "profile.json", '{"name": "Old", "email": "", "computers": ["Laptop (Windows)"]}')
+    write(place, "profile.txt", "mine")
+    for _ in range(2):  # the second time it only looks
+        config.leave_card(plugged[0].mount)
+        assert sorted(os.listdir(place)) == [".profile.json", "profile.txt"]
+        card = config.read_card(plugged[0].mount)
+        assert (card["name"], card["computers"]) == ("Ada", sorted(["Laptop (Windows)", mine]))
+        if os.name == "nt":
+            assert os.stat(place / ".profile.json").st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+    # another computer still has 0.8.0
+    write(place, "profile.json", '{"name": "Ada", "email": "a@b.c", "computers": ["Desk (Ubuntu)"]}')
+    config.leave_card(plugged[0].mount)
+    assert config.read_card(plugged[0].mount)["computers"] == sorted(["Desk (Ubuntu)", "Laptop (Windows)", mine])
+    assert not (place / "profile.json").exists()
+    write(place, "profile.json", "a file of someone else")
+    config.leave_card(plugged[0].mount)
+    assert (place / "profile.json").read_text() == "a file of someone else"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="only administrators can create such links on Windows")
 def test_the_owner_card_is_not_written_through_a_link(pc):
     home, plugged = pc
     config.set_profile("Ada")
     (home / "mine").write_text("precious")
     (home / "usb/StowLock").mkdir()
-    for name in ("profile.json", "profile.json.new"):
+    for name in ("profile.json", ".profile.json", ".profile.json.new"):
         (home / "usb/StowLock" / name).symlink_to(home / "mine")
     config.leave_card(plugged[0].mount)
     assert (home / "mine").read_text() == "precious"
@@ -1151,7 +1191,7 @@ def test_the_owner_card_is_not_written_through_a_junction(pc):
         config.leave_card(plugged[0].mount)
     (home / "usb/StowLock").rmdir()
     (home / "usb/StowLock").mkdir()
-    for name in ("profile.json", "profile.json.new"):
+    for name in ("profile.json", ".profile.json", ".profile.json.new"):
         lead_away(home / "usb/StowLock" / name, home / "private")
     assert config.read_card(plugged[0].mount) is None
     try:

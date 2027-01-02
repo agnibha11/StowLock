@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
@@ -27,6 +28,7 @@ SERIAL = "SIMULATED001"
 PSID = b"SIMULATED0PSID0FOR0TESTS0ONLY000"
 SID = b"Simu1ate"
 PROPERTIES = 0xFF01
+NEVER = "never"  # a drive that does not answer
 STALL, NO_DATA, UNLINKED = -32, 0, -104
 # sense key, code, qualifier
 GOOD, NOT_SUPPORTED, BAD_FIELD = (0, 0, 0), (5, 0x20, 0), (5, 0x24, 0)
@@ -117,6 +119,8 @@ class Disk:
             self.chip.save()
         self.sense, self.fresh, self.refused, self.log = GOOD, True, 0, []
         self.seen = collections.deque(maxlen=12)
+        self.silent = None  # a command that it never answers in the plain mode
+        self.slow = None  # a command that takes three seconds there
         self.unplug_at = None  # pull the cable after this many more written sectors
         self.unsaved = None  # as a list, the drive forgets what is only in its write cache when the cable goes
 
@@ -312,9 +316,16 @@ class Server:
     DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x0BC2, 0xAB70, 0x1708, 1, 2, 3, 1)
     PARTS = (struct.pack("<BBBBBBBBB", 9, 4, 0, 0, 2, 8, 6, 0x50, 0)
              + struct.pack("<BBBBHB", 7, 5, 0x81, 2, 512, 0) + struct.pack("<BBBBHB", 7, 5, 0x02, 2, 512, 0))
+    # The fast mode (UAS) that a real one also offers: commands, answers, data in and data out on their own ends.
+    FAST = struct.pack("<BBBBBBBBB", 9, 4, 0, 1, 4, 8, 6, 0x62, 0) + b"".join(
+        struct.pack("<BBBBHB", 7, 5, end, 2, 512, 0) + bytes([4, 0x24, number, 0])
+        for number, end in ((1, 0x01), (2, 0x82), (3, 0x83), (4, 0x04)))
     TEXTS = {1: "Seagate", 2: "One Touch w/PW", 3: SERIAL}
 
-    def __init__(self, disk, port=3240):
+    def __init__(self, disk, port=3240, fast=False):
+        self.parts = self.PARTS + (self.FAST if fast else b"")
+        self.setting, self.settings, self.plain = 0, [], []  # what was chosen, and the commands in the plain mode
+        self.risked = []  # how much was not yet saved each time the plain mode was chosen
         self.disk, self.connection, self.attached = disk, None, threading.Event()
         self.error = None
         self.listener = socket.create_server(("127.0.0.1", port))
@@ -383,29 +394,124 @@ class Server:
 
     def _serve(self, connection):
         self.stalled, self.answer, self.status, self.wanted, self.pending = False, b"", None, 0, None
+        self.setting, self.queue, self.said, self.listening = 0, collections.deque(), collections.deque(), []
+        self.data_in, self.data_out, self.fetching = None, None, None
         while True:
             head = self._read(connection, 48)
             command, number, _, inward, endpoint = struct.unpack_from(">IIIII", head)
             if command == 2:
-                connection.sendall(struct.pack(">IIIIIi24x", 4, number, 0, 0, 0, 0))  # it was answered already
+                # Most were answered already. What still waits is given up by the computer.
+                gone = struct.unpack_from(">I", head, 20)[0]
+                waits = [item for item in self.listening if item[0] == gone]
+                self.listening = [item for item in self.listening if item[0] != gone]
+                if self.fetching and self.fetching[0] == gone:
+                    waits, self.fetching = [self.fetching], None
+                connection.sendall(struct.pack(">IIIIIi24x", 4, number, 0, 0, 0, UNLINKED if waits else 0))
                 continue
             size, = struct.unpack_from(">I", head, 24)
             data = b"" if inward else self._read(connection, size)
             if endpoint == 0:
                 status, answer = self._control(head[40:48], size)
+            elif self.setting:
+                self._quickly(connection, number, endpoint, size, data)
+                continue
             elif inward:
                 status, answer = self._inward(size)
             else:
                 status, answer = self._outward(data)
-            connection.sendall(struct.pack(">IIIIIiIIII8x", 3, number, 0, 0, 0, status,
-                                           len(answer) if inward else size, 0, 0xFFFFFFFF, 0)
-                               + (answer if inward else b""))
+            if answer is NEVER:
+                self.fetching = (number, size)
+                continue
+            self._reply(connection, number, status, len(answer) if inward else size, answer if inward else b"")
+
+    @staticmethod
+    def _reply(connection, number, status, size, answer=b""):
+        connection.sendall(struct.pack(">IIIIIiIIII8x", 3, number, 0, 0, 0, status, size, 0, 0xFFFFFFFF, 0) + answer)
+
+    # --- the fast mode ---
+    def _quickly(self, connection, number, endpoint, size, data):
+        if endpoint == 1:
+            self._reply(connection, number, 0, size)
+            self._take(data)
+        elif endpoint == 2:
+            self.listening.append((number, size))
+        elif endpoint == 3:
+            tag, answer, wanted = self.data_in
+            self.data_in = None
+            self._reply(connection, number, 0, min(len(answer), size), answer[:size])
+            self._end(tag, GOOD)
+        else:
+            self._reply(connection, number, 0, size)
+            tag, command, got, wanted = self.data_out
+            got += data
+            if len(got) >= wanted:
+                self.data_out = None
+                worked, _ = self.disk.run(command, wanted, bytes(got))
+                self._end(tag, GOOD if worked else self.disk.sense)
+        self._next()
+        while self.said and self.listening:
+            (wait, room), message = self.listening.pop(0), self.said.popleft()
+            self._reply(connection, wait, 0, len(message), message[:room])
+
+    def _take(self, data):
+        kind, tag = data[0], int.from_bytes(data[2:4], "big")
+        if kind == 1:
+            self.queue.append((tag, data[16:32]))
+        else:  # give something up or start over
+            self.queue.clear()
+            self.data_in = self.data_out = None
+            self.said.append(struct.pack(">BBH4x", 4, 0, tag))
+
+    def _next(self):
+        """The one pair of data ends serves one command after another."""
+        while self.queue and not self.data_in and not self.data_out:
+            tag, command = self.queue.popleft()
+            size = self._size(command)
+            if command[0] in (0x0A, 0x2A, 0x8A, 0xAA) or command[0] == 0xB5:
+                self.data_out = (tag, command, bytearray(), size)
+                self.said.append(struct.pack(">BBH", 7, 0, tag))
+                return
+            worked, answer = self.disk.run(command, size)
+            if worked and answer:
+                self.data_in = (tag, answer[:size], size)
+                self.said.append(struct.pack(">BBH", 6, 0, tag))
+                return
+            self._end(tag, GOOD if worked else self.disk.sense)
+
+    def _end(self, tag, sense):
+        key, asc, ascq = sense
+        self.disk.sense = GOOD
+        more = struct.pack(">BBBIBIBBBBH", 0x70, 0, key, 0, 10, 0, asc, ascq, 0, 0, 0) if key else b""
+        self.said.append(struct.pack(">BBHHB7xH", 3, 0, tag, 0, 2 if key else 0, len(more)) + more)
+
+    @staticmethod
+    def _size(c):
+        """How much a command moves. The plain mode says it beside the command, the fast one does not."""
+        code = c[0]
+        if code in (0x08, 0x0A):
+            return (c[4] or 256) * SECTOR
+        if code in (0x28, 0x2A):
+            return int.from_bytes(c[7:9], "big") * SECTOR
+        if code in (0xA8, 0xAA):
+            return int.from_bytes(c[6:10], "big") * SECTOR
+        if code in (0x88, 0x8A):
+            return int.from_bytes(c[10:14], "big") * SECTOR
+        if code in (0xA2, 0xB5):
+            amount = int.from_bytes(c[6:10], "big")
+            return amount * 512 if c[4] & 0x80 else amount
+        if code in (0x12, 0x5A, 0x23):
+            return int.from_bytes(c[3:5] if code == 0x12 else c[7:9], "big")
+        if code in (0x1A, 0x03):
+            return c[4]
+        if code == 0x9E:
+            return int.from_bytes(c[10:14], "big")
+        return 8 if code == 0x25 else int.from_bytes(c[6:10], "big") if code == 0xA0 else 1 << 16
 
     def _control(self, setup, size):
         kind, request, value, index, length = struct.unpack("<BBHHH", setup)
         if (kind, request) == (0x80, 6):
             what, which = value >> 8, value & 0xFF
-            whole = {1: self.DEVICE, 2: struct.pack("<BBHBBBBB", 9, 2, 9 + len(self.PARTS), 1, 1, 0, 0x80, 250) + self.PARTS,
+            whole = {1: self.DEVICE, 2: struct.pack("<BBHBBBBB", 9, 2, 9 + len(self.parts), 1, 1, 0, 0x80, 250) + self.parts,
                      6: struct.pack("<BBHBBBBBB", 10, 6, 0x200, 0, 0, 0, 64, 1, 0)}.get(what)
             if what == 3:
                 whole = b"\x04\x03\x09\x04" if not which else None
@@ -424,6 +530,14 @@ class Server:
             return 0, b"\0\0"
         if request in (8, 10) and kind & 0x80:
             return 0, b"\1" if request == 8 else b"\0"
+        if request == 11:
+            self.setting = value
+            if not value:
+                self.risked.append(len(self.disk.unsaved or ()))
+            self.settings.append(value)
+            self.stalled, self.answer, self.status, self.wanted, self.pending = False, b"", None, 0, None
+            self.queue.clear(), self.said.clear()
+            self.data_in = self.data_out = None
         return (0, b"") if request in (9, 11, 1, 3) else (STALL, b"")
 
     def _outward(self, data):
@@ -447,6 +561,12 @@ class Server:
         return 0, b""
 
     def _finish(self, command, size, inward, data=b""):
+        self.plain.append(bytes(command))
+        if command[0] == self.disk.silent:
+            self.status = NEVER
+            return
+        if command[0] == self.disk.slow:
+            time.sleep(3)
         worked, answer = self.disk.run(command, size, data)
         answer = answer[:size] if inward else b""
         self.answer, self.wanted = answer, size if inward else 0
@@ -456,6 +576,8 @@ class Server:
             self.wanted = 0
 
     def _inward(self, size):
+        if self.status is NEVER:
+            return 0, NEVER
         if self.stalled:
             return STALL, b""
         if self.wanted:

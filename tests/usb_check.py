@@ -3,9 +3,9 @@
 The drive is simulated by usb_drive.py, but the system attaches it like any other: its own USB,
 disk and file system drivers, drive letters or udisks, and permission step are all in use.
 
-    python tests/usb_check.py PART [--bridge scsi|ata] [--locked denied|unreadable|aborted]
+    python tests/usb_check.py PART [--bridge scsi|ata] [--locked denied|unreadable|aborted] [--fast]
 
-Parts: life, cable, backup, sync, drive-test, other-tools (Ubuntu), make-travel and use-travel (one drive, both systems).
+Parts: life, cable, backup, sync, drive-test, other-tools and health (Ubuntu), make-travel and use-travel (one drive, both systems).
 Meant for a test machine: it needs administrator rights, and on Ubuntu the installed package.
 """
 import argparse
@@ -93,6 +93,7 @@ def explain():
 def attach_here():
     """As root on Linux: hand the connection to the kernel, as `usbip attach` does."""
     with socket.create_connection(("127.0.0.1", 3240)) as link:
+        link.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # otherwise each command waits for 40 ms
         link.sendall(struct.pack(">HHI", 0x111, 0x8003, 0) + b"1-1".ljust(32, b"\0"))
         answer = link.recv(320, socket.MSG_WAITALL)
         bus, number, speed = struct.unpack_from(">III", answer, 8 + 256 + 32)
@@ -585,6 +586,95 @@ def other_tools():
     print("   ", said.strip()[-200:])
 
 
+def ask_directly():
+    """Linux keeps the health of Seagate drives in the fast mode to itself. StowLock asks in the plain one."""
+    from stowlock import health, usb
+    usual, root = {"state": "good", "notes": [], "temperature": 31, "hours": 1234}, volume().mount
+    answer = "Health: good\nTemperature: 31 \u00b0C\nIn use for 1,234 hours\n"
+
+    def back(name, start):
+        """The drive is as it was before."""
+        place = usb.Place(until("the drive", mine).path)
+        check(f"{name}: the system has the drive back in the fast mode", place.driver == "uas" and plug.setting == 1)
+        check(f"{name}: its files are open at the same place", volume().mount == root and same_files())
+        writes = [c.hex() for c in plug.plain[start:] if c[0] not in (0x00, 0x03, 0x85, 0xA1)
+                  or c[0] == 0x85 and (c[14], c[4] & 0xFE) != (0xB0, 0xD0) or c[0] == 0xA1 and (c[9], c[3] & 0xFE) != (0xB0, 0xD0)]
+        check(f"{name}: only questions were sent in the plain mode", not writes, writes)
+
+    place = usb.Place(mine().path)
+    check("the system uses the fast mode", place.driver == "uas" and plug.setting == 1, place.driver)
+    said = call("sudo", "smartctl", "-d", "sat", "-H", "-A", mine().path, ok=False)
+    check("and keeps its health to itself", "1234" not in said and health.blocked(mine().path), said)
+    start = len(plug.plain)
+    for turn in range(3):
+        write(os.path.join(volume().mount, "Files"), FILES)  # some of this is still in the computer and the drive's cache
+        disk.unsaved = []
+        found = ask("health")
+        check("the health is there", found == usual, found)
+        check("the drive had saved everything before", plug.risked[-1] == 0, plug.risked)
+        disk.unsaved = None
+        back(f"round {turn + 1}", start)
+    check("at the terminal", call("stowlock", "health", "--device", mine().path) == answer)
+    back("at the terminal", start)
+    said = call("sudo", "stowlock", "health", "--device", mine().path)
+    check("with sudo, the files stay open", "without sudo" in said and volume().mount == root, said)
+
+    count = len(plug.settings)
+    with open(os.path.join(root, "Files", "plain.txt"), "rb"):
+        check("files in use are not disturbed", refused("", "health") != "it was accepted" and len(plug.settings) == count)
+    back("after a refusal", start)
+
+    print("  a drive that does not answer")
+    for silent in (0x85, 0x00):
+        disk.silent, began = silent, time.monotonic()
+        with contextlib.suppress(SecurityError):
+            found = ask("health")
+            check("it is not taken for good", found["state"] == "unknown", found)
+        check("it does not take forever", time.monotonic() - began < 40, time.monotonic() - began)
+        disk.silent = None
+        back("a silent drive", start)
+    disk.bridge = "none"
+    check("a case that cannot pass it on", ask("health")["state"] == "unknown")
+    disk.bridge = OPTIONS.bridge
+    back("such a case", start)
+
+    print("  someone ends it in the middle")
+    for name in ("INT", "TERM", "HUP"):
+        disk.slow, count = 0x85, len(plug.settings)
+        run = subprocess.Popen(["stowlock", "health", "--device", mine().path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        until("the plain mode", lambda: len(plug.settings) > count and plug.setting == 0)
+        call("sudo", "pkill", "-" + name, "-f", "^/usr/bin/python3 -IS /usr/libexec/stowlock/security-helper")
+        said = run.communicate(timeout=30)[0].decode()
+        check("it ends after that", "Traceback" not in said and said.strip(), said)
+        disk.slow = None
+        back("ended by " + name, start)
+
+    print("  the cable is pulled out in the middle")
+    disk.slow, count = 0x85, len(plug.settings)
+    run = subprocess.Popen(["stowlock", "health", "--device", mine().path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    until("the plain mode", lambda: len(plug.settings) > count and plug.setting == 0)
+    plug.unplug()
+    said = run.communicate(timeout=90)[0]
+    check("it ends with a message", run.returncode and "Traceback" not in said and said.strip(), said)
+    disk.slow = None
+    until("the drive to go away", lambda: not mine())
+    connect()
+    back("connected again", start)
+
+    print("  with a password")
+    ask("enable", sid=SID, password=PASSWORD)
+    check("the health is there", ask("health") == usual)
+    check("it stays open", reads() and same_files())
+    replug()
+    check("it is locked", not reads())
+    check("its health can be read all the same", ask("health") == usual)
+    check("it is still locked", not reads() and not mine().volumes)
+    ask("unlock", password=PASSWORD)
+    check("it opens", same_files())
+    check("and is asked again", ask("health") == usual)
+    back("unlocked", start)
+
+
 def drive_test():
     """drive_check.py, as a person runs it with a real drive. DRIVE_CHECK is the packed program."""
     packed = os.environ.get("DRIVE_CHECK")
@@ -646,6 +736,7 @@ if __name__ == "__main__":
     options.add_argument("--folder", default=os.path.join(tempfile.gettempdir(), "stowlock-usb"))
     options.add_argument("--bridge", default="scsi")
     options.add_argument("--locked", default="denied")
+    options.add_argument("--fast", action="store_true", help="the drive also has the fast USB mode, like a real one")
     OPTIONS = options.parse_args()
     began, travels = time.monotonic(), OPTIONS.part == "use-travel"
     sys.stdout.reconfigure(line_buffering=True)
@@ -655,7 +746,7 @@ if __name__ == "__main__":
     if not travels:
         shutil.rmtree(OPTIONS.folder, ignore_errors=True)
     disk = usb_drive.Disk(OPTIONS.folder, None if travels else 640 << 20, OPTIONS.bridge, OPTIONS.locked)
-    plug = usb_drive.Server(disk)
+    plug = usb_drive.Server(disk, fast=OPTIONS.fast)
     SECRET_AT = 60 << 20
     FILES = {**NAMES, "big.bin": random.Random(1).randbytes(9_000_000)}
     try:
@@ -663,7 +754,7 @@ if __name__ == "__main__":
             connect()
         else:
             write(os.path.join(prepare().mount, "Files"), FILES)
-        {"life": life, "cable": cable, "backup": backup, "sync": sync, "other-tools": other_tools, "make-travel": make_travel, "drive-test": drive_test,
+        {"life": life, "cable": cable, "backup": backup, "sync": sync, "other-tools": other_tools, "health": ask_directly, "make-travel": make_travel, "drive-test": drive_test,
          "use-travel": use_travel}[OPTIONS.part]()
         if plug.error:
             raise plug.error

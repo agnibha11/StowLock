@@ -1,7 +1,7 @@
-"""Ask a drive about its health directly, as Windows has no smartctl. Only reads."""
+"""Ask a drive about its health directly, where there is no smartctl or nothing it could go through. Only reads."""
 import struct
 
-from ..opal.transport import TransportError
+from .opal.transport import TransportError
 
 VALUES, LIMITS = 0xD0, 0xD1
 

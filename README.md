@@ -32,7 +32,9 @@ self-encrypting drives with a password.
 | **Backup plans** | Backs up the folders you choose each time the drive is connected, and from every 10 minutes to every month |
 | **Live progress** | A progress window opens when a backup starts, and a notification confirms when it is complete |
 | **Reports** | The result of every backup, sync, restore and drive action, with the error message if it failed |
-| **Versions** | Earlier versions of changed and deleted files are kept on the drive |
+| **Versions** | Earlier versions of changed and deleted files are kept on the drive, spread over hours, days and months |
+| **Renames** | A renamed or moved folder is renamed on the drive, not copied again |
+| **Checked copies** | Copies are checked for damage a few at a time, and replaced from the original if needed |
 | **Restore** | Everything at once, or the files you choose, to the original folders or another one |
 | **Sync** | Keeps folders identical on your computer and your drive, as files change or when you start it. Deleted files are kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
@@ -66,7 +68,7 @@ and on Ubuntu also ext4. Choose exFAT for a drive that you use on both systems.
 
 ### Windows
 
-1. Download `StowLock-0.8.0-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
+1. Download `StowLock-0.8.1-setup.exe` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest) and open it.
 2. The installer is not signed yet, so Windows may show "Windows protected your PC". Choose **More info**,
    then **Run anyway**.
 3. Open **StowLock** from the Start menu.
@@ -75,12 +77,12 @@ To uninstall, open **Settings**, **Apps**, **Installed apps**. Your backups and 
 
 ### Ubuntu
 
-Download `stowlock_0.8.0_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
+Download `stowlock_0.8.1_all.deb` from the [latest release](https://github.com/agnibha11/StowLock/releases/latest),
 then install it from your Downloads folder:
 
 ```bash
 cd ~/Downloads
-sudo apt install ./stowlock_0.8.0_all.deb
+sudo apt install ./stowlock_0.8.1_all.deb
 ```
 
 Or build it from source:
@@ -89,7 +91,7 @@ Or build it from source:
 git clone https://github.com/agnibha11/StowLock.git
 cd StowLock
 sh packaging/build-deb.sh
-sudo apt install ./dist/stowlock_0.8.0_all.deb
+sudo apt install ./dist/stowlock_0.8.1_all.deb
 ```
 
 To uninstall, run `sudo apt remove stowlock`. Your backups and settings are kept.
@@ -325,15 +327,24 @@ Yes, while files are being copied, unless it is running on battery. Closing the 
 put it to sleep. To turn this off, use the switch on the home page or `stowlock service --keep-awake off`.
 
 **How many versions are kept?**<br>
-The newest 15 for a new plan. With a frequency of 10 minutes, these may cover only a few hours. Change the number when
-you edit the plan, or with `--keep`. Use 0 to keep all versions.
+15 for a new plan. Recent versions are kept close together and older ones further apart, so 15 versions reach back
+several months even with a frequency of 10 minutes. Change the number when you edit the plan, or with `--keep`. Use 0 to
+keep all versions.
 
 **What happens if a file changes in both places?**<br>
 Sync keeps both copies.
 
-**Why is there no health report for my Seagate drive on Ubuntu?**<br>
-Linux blocks health queries to Seagate USB drives. StowLock still warns when the drive is full or
-read-only.
+**Why does my Seagate drive disconnect for a moment when I check its health on Ubuntu?**<br>
+Linux blocks health queries to Seagate USB drives in their fast mode. StowLock closes the files on the drive, asks it
+in its basic USB mode, and connects it again. This takes a few seconds and only reads from the drive. Close any files
+that are open on it first.
+
+**What do I see in the backup folder on the drive?**<br>
+Your files, in the same folders as on the computer, such as `current/home/asha/Documents`. Earlier versions are in
+`versions`. You can open and copy them without StowLock.
+
+**Where is Mirror?**<br>
+It is part of Sync. Existing Mirror folders continue to work.
 
 **What is not supported?**<br>
 RAID setup, LED colours and macOS. Empty folders are not copied. On Windows, files stored only in OneDrive

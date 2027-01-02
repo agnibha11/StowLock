@@ -5,10 +5,12 @@ import io
 import json
 import os
 import random
+import struct
 import subprocess
 
 import pytest
 
+import usb_drive
 from fake_opal import FakeOpal
 from stowlock import drives, health, security
 from stowlock import cli
@@ -403,7 +405,7 @@ def test_drive_health(monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="only Linux has this limit")
-def test_seagate_health_on_linux_says_who_is_in_the_way(monkeypatch, tmp_path):
+def test_seagate_health_on_linux_finds_out_who_is_in_the_way(monkeypatch, tmp_path):
     monkeypatch.setattr(health, "WINDOWS", False)
     monkeypatch.setattr(health, "TOOL", os.devnull)
     silent = lambda *a, **k: subprocess.CompletedProcess(a, 2, "{}", "")
@@ -411,17 +413,300 @@ def test_seagate_health_on_linux_says_who_is_in_the_way(monkeypatch, tmp_path):
         usb = tmp_path / vendor / driver / "4-1"
         disk = usb / "4-1:1.0" / "host0" / "disk"
         disk.mkdir(parents=True)
-        (usb / "idVendor").write_text(vendor + "\n")
+        for name, text in (("idVendor", vendor), ("busnum", "4"), ("devnum", "2"), ("4-1:1.0/bInterfaceNumber", "00")):
+            (usb / name).write_text(text + "\n")
         (usb / "4-1:1.0" / "driver").symlink_to(tmp_path / driver)
         (usb / "driver").symlink_to(tmp_path / "usb")
         block = tmp_path / "block" / (vendor + driver)
         block.mkdir(parents=True)
         (block / "device").symlink_to(disk)
-        monkeypatch.setattr(health, "BLOCK", str(tmp_path / "block"))
+        monkeypatch.setattr(health.usb, "BLOCK", str(tmp_path / "block"))
         found = health.read("/dev/" + vendor + driver, silent)
         assert found["state"] == "unknown" and found.get("blocked", False) is blocked
-        assert ("Linux cannot read" in health.describe(found)[0]) is blocked
+        assert ("without sudo" in health.describe(found)[0]) is blocked
     assert health.read("/dev/gone", silent)["state"] == "unknown"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="only Linux has this limit")
+class TestAskingDirectly:
+    """Linux lets go of a Seagate drive for a moment, and always gets it back. usb_check.py does this with a real system."""
+    ENDS = (0, 0x81, 0x02)
+
+    class Drive:
+        """Speaks the plain USB mode like a real one, and can misbehave."""
+
+        def __init__(self, disk, how=""):
+            self.server = usb_drive.Server.__new__(usb_drive.Server)
+            self.server.disk, self.server.pending, self.server.status = disk, None, None
+            self.server.stalled, self.server.answer, self.server.wanted, self.server.plain = False, b"", 0, []
+            self.how, self.calls, self.disk, self.waits = how, [], disk, 0
+
+        def ioctl(self, number, code, what=0):
+            import ctypes
+            import errno
+            from stowlock import usb
+            self.calls.append(code)
+            if code == usb.BULK:
+                if self.how == "gone":
+                    raise OSError(errno.ENODEV, "No such device")
+                if what.ep & 0x80:
+                    status, answer = self.server._inward(what.len)
+                    if answer is usb_drive.NEVER:
+                        self.waits += 1
+                        raise OSError(errno.ETIMEDOUT, "Connection timed out")
+                    if status:
+                        raise OSError(errno.EPIPE, "Broken pipe")
+                    if len(answer) == 13 and answer[:4] == b"USBS" and self.how:
+                        answer = {"tag": answer[:4] + b"XXXX" + answer[8:], "name": b"ABCD" + answer[4:],
+                                  "short": answer[:9], "phase": answer[:12] + b"\2",
+                                  "failed": answer[:12] + b"\1"}.get(self.how, answer)
+                    elif self.how == "less":
+                        answer = answer[:-2]
+                    ctypes.memmove(what.data, answer, len(answer))
+                    return len(answer)
+                status, _ = self.server._outward(ctypes.string_at(what.data, what.len))
+                if status:
+                    raise OSError(errno.EPIPE, "Broken pipe")
+                return what.len
+            if code == usb.CONTROL:
+                self.server._control(struct.pack("<BBHHH", what.kind, what.request, what.value, what.index, what.length), 0)
+            if code == usb.CLEAR and what.value & 0x80:
+                self.server.stalled = False
+            return 0
+
+    def link(self, monkeypatch, tmp_path, how="", **disk):
+        from stowlock import usb
+        drive = self.Drive(usb_drive.Disk(str(tmp_path), 1 << 20, **disk), how)
+        monkeypatch.setattr(usb.fcntl, "ioctl", drive.ioctl)
+        return usb.Plain(9, 0, self.ENDS), drive, usb
+
+    def test_it_reads_the_health(self, monkeypatch, tmp_path):
+        for bridge in ("scsi", "ata"):
+            link, drive, usb = self.link(monkeypatch, tmp_path, bridge=bridge)
+            link.wake()
+            found = health.assess(health.smart.read(link))
+            assert found == {"state": "good", "notes": [], "temperature": 31, "hours": 1234}
+            # Nothing but "are you ready", "what was wrong" and the two questions about its health.
+            assert {c[0] for c in drive.disk.seen} <= {0x00, 0x03, 0x85, 0xA1}
+            assert all(c[14 if c[0] == 0x85 else 9] == 0xB0 and c[4 if c[0] == 0x85 else 3] in (0xD0, 0xD1)
+                       for c in drive.disk.seen if c[0] in (0x85, 0xA1))
+
+    def test_it_never_writes(self, monkeypatch, tmp_path):
+        link, drive, usb = self.link(monkeypatch, tmp_path)
+        before = len(drive.calls)
+        with pytest.raises(TransportError):
+            link.raw(bytes([0x2A] + [0] * 9), False, bytes(512))
+        assert len(drive.calls) == before
+
+    def test_a_drive_that_says_no(self, monkeypatch, tmp_path):
+        link, drive, usb = self.link(monkeypatch, tmp_path, bridge="none")
+        link.wake()
+        assert health.assess(health.smart.read(link))["state"] == "unknown" and not link.lost
+
+    def test_a_drive_that_answers_nonsense(self, monkeypatch, tmp_path):
+        for how in ("tag", "name", "short", "phase"):
+            link, drive, usb = self.link(monkeypatch, tmp_path, how)
+            assert health.assess(health.smart.read(link))["state"] == "unknown", how
+            assert usb.CONTROL in drive.calls  # it was told to start over
+
+    def test_half_an_answer_is_none(self, monkeypatch, tmp_path):
+        command = next(health.smart._commands(health.smart.VALUES))
+        link, drive, usb = self.link(monkeypatch, tmp_path, bridge="ata")
+        link.wake()
+        assert len(link.raw(command, True, bytes(512))) == 512
+        for how in ("less", "failed"):
+            drive.how = how
+            with pytest.raises(TransportError, match="rejected"):
+                link.raw(command, True, bytes(512))
+            assert not link.lost and usb.CONTROL not in drive.calls
+
+    def test_a_drive_that_never_answers_is_asked_once(self, monkeypatch, tmp_path):
+        for silent in (0x00, 0x85):
+            link, drive, usb = self.link(monkeypatch, tmp_path)
+            drive.disk.silent = silent
+            with contextlib.suppress(TransportError):
+                link.wake()
+            assert link.lost is (silent == 0)
+            assert health.assess(health.smart.read(link))["state"] == "unknown" and link.lost
+            assert sum(c[0] == silent for c in drive.server.plain) == 1
+            assert drive.waits == 1, "it was waited for more than once"
+
+    def test_an_unplugged_drive(self, monkeypatch, tmp_path):
+        link, drive, usb = self.link(monkeypatch, tmp_path, "gone")
+        with pytest.raises(TransportError):
+            link.wake()
+        assert link.lost and health.smart.read(link) == {}
+
+    def test_the_description_of_a_drive_is_not_trusted(self):
+        from stowlock import usb
+        head = struct.pack("<BBHBBBBB", 9, 2, 99, 1, 1, 0, 0x80, 250)
+        whole = head + usb_drive.Server.PARTS + usb_drive.Server.FAST
+        assert usb.plain_ends(whole, 0) == self.ENDS
+        assert usb.plain_ends(head + usb_drive.Server.FAST + usb_drive.Server.PARTS, 0) == self.ENDS
+        for bad in (b"", head, head + usb_drive.Server.FAST, head + usb_drive.Server.PARTS[:-7], whole.replace(b"\x50", b"\x51")):
+            with pytest.raises(TransportError):
+                usb.plain_ends(bad, 0)
+        with pytest.raises(TransportError):
+            usb.plain_ends(whole, 1)  # the files are on another part of the device
+        chance = random.Random(4)
+        for _ in range(20000):  # whatever it says, this comes to an end with two ends of the right kind, or refuses
+            raw = bytearray(whole)
+            for _ in range(chance.randrange(1, 6)):
+                raw[chance.randrange(len(raw))] = chance.choice((0, 1, 2, 4, 5, 7, 9, 255, chance.randrange(256)))
+            try:
+                setting, into, out = usb.plain_ends(bytes(raw[:chance.randrange(len(raw) + 1)]), 0)
+            except TransportError:
+                continue
+            assert into & 0x80 and not out & 0x80
+
+    def system(self, monkeypatch, tmp_path, **how):
+        """A made-up system that notes what is asked of it."""
+        from stowlock import usb
+        device = tmp_path / "sys/4-1"
+        part = device / "4-1:1.0"
+        (part / "host0/target/block/sdx").mkdir(parents=True)
+        (tmp_path / "block/sdx").mkdir(parents=True)
+        (tmp_path / "block/sdx/device").symlink_to(part / "host0/target")
+        (tmp_path / "uas").mkdir()
+        (part / "driver").symlink_to(tmp_path / "uas")
+        node = tmp_path / "nodes/004/002"
+        node.parent.mkdir(parents=True)
+        node.write_bytes(bytes(18) + struct.pack("<BBHBBBBB", 9, 2, 99, 1, 1, 0, 0x80, 250) + usb_drive.Server.PARTS)
+        made = os.stat(node).st_rdev
+        for name, text in {"idVendor": "0bc2", "busnum": "4", "devnum": "2", "4-1:1.0/bInterfaceNumber": "00",
+                           "dev": f"{os.major(made)}:{os.minor(made)}", **how}.items():
+            (device / name).write_text(text + "\n")
+        monkeypatch.setattr(usb, "BLOCK", str(tmp_path / "block"))
+        monkeypatch.setattr(usb, "NODES", str(tmp_path / "nodes"))
+        monkeypatch.setattr(usb, "PROBE", str(tmp_path / "probe"))
+        monkeypatch.setattr(usb.time, "sleep", lambda seconds: None)
+        calls = []
+
+        def ioctl(number, code, what=0):
+            calls.append(code)
+            if code == usb.CLAIM:
+                assert what.driver == b"uas" and what.flags == 1 and what.interface == 0  # only from this driver
+                (part / "driver").unlink()
+            if code == usb.DRIVER and what.code == usb.CONNECT:
+                (part / "driver").symlink_to(tmp_path / "uas")
+            return 0
+        monkeypatch.setattr(usb.fcntl, "ioctl", ioctl)
+        return usb, calls, device, part
+
+    def test_the_system_always_gets_the_drive_back(self, monkeypatch, tmp_path):
+        import signal
+        usb, calls, device, part = self.system(monkeypatch, tmp_path)
+        let_go = []
+        for problem in (None, TransportError("x"), KeyboardInterrupt(), OSError("y")):
+            del calls[:]
+            with contextlib.suppress(TransportError, KeyboardInterrupt, OSError):
+                with usb.directly("/dev/sdx", lambda: let_go.append(1)):
+                    assert calls[0] == usb.CLAIM and len(let_go) == 1
+                    assert set(usb.ENDED) <= signal.pthread_sigmask(signal.SIG_BLOCK, ())
+                    if problem:
+                        raise problem
+            assert calls[-2:] == [usb.RELEASE, usb.DRIVER] and os.path.exists(part / "driver"), problem
+            assert not set(usb.ENDED) & signal.pthread_sigmask(signal.SIG_BLOCK, ())
+            let_go.clear()
+        del calls[:]  # also when the other hold on the drive cannot be ended
+        with pytest.raises(OSError):
+            with usb.directly("/dev/sdx", lambda: (_ for _ in ()).throw(OSError("held"))):
+                pass
+        assert calls[-1] == usb.DRIVER
+
+    def test_it_says_when_the_drive_does_not_come_back(self, monkeypatch, tmp_path):
+        usb, calls, device, part = self.system(monkeypatch, tmp_path)
+        real = usb.fcntl.ioctl
+
+        def ioctl(number, code, what=0):
+            if code == usb.DRIVER:
+                raise OSError("refused")
+            return real(number, code, what)
+        monkeypatch.setattr(usb.fcntl, "ioctl", ioctl)
+        with pytest.raises(TransportError, match="unplug the drive"):
+            with usb.directly("/dev/sdx", lambda: None):
+                pass
+        assert (tmp_path / "probe").read_text() == "4-1:1.0"  # the other way was tried too
+
+    def test_another_drive_in_its_place_is_left_alone(self, monkeypatch, tmp_path):
+        for number, how in enumerate(({"dev": "189:99"}, {"devnum": "3"})):
+            usb, calls, device, part = self.system(monkeypatch, tmp_path / str(number), **how)
+            with pytest.raises(OSError):
+                with usb.directly("/dev/sdx", lambda: None):
+                    raise AssertionError("must not get here")
+            assert not calls
+        usb, calls, device, part = self.system(monkeypatch, tmp_path / "late")
+        real = os.open
+
+        def late(path, flags, *more):  # unplugged and connected again at this moment
+            (device / "devnum").write_text("3\n")
+            return real(path, flags, *more)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", late)
+            with pytest.raises(OSError, match="unplugged"):
+                with usb.directly("/dev/sdx", lambda: None):
+                    raise AssertionError("must not get here")
+        assert not calls
+        usb, calls, device, part = self.system(monkeypatch, tmp_path / "link")
+        node = tmp_path / "link/nodes/004/002"
+        node.rename(tmp_path / "other")
+        node.symlink_to(tmp_path / "other")
+        with pytest.raises(OSError):
+            with usb.directly("/dev/sdx", lambda: None):
+                raise AssertionError("must not get here")
+        assert not calls
+
+    def test_the_helper_checks_everything_first(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(health, "read", lambda path: {"state": "unknown", "blocked": True})
+        monkeypatch.setattr(health, "read_directly", lambda path, held: done.append(path) or held() or {"state": "good"})
+        done, drive = [], {"path": "/dev/sdx", "serial": "A", "tran": "usb", "children": [
+            {"path": "/dev/sdx1", "mountpoint": "/media/x"}]}
+        monkeypatch.setattr(security, "_alone", lambda path: contextlib.nullcontext(lambda: done.append("let go")))
+        closed = []
+        monkeypatch.setattr(drives, "unmount", lambda path, folder: closed.append(path) or drive["children"][0].update(mountpoint=None))
+        ask = {"action": "health", "device": "/dev/sdx", "serial": "A"}
+        assert security.perform({**ask, "stay": True}, None, lambda p: drive)["blocked"] and not closed  # with sudo
+        assert security.perform(ask, None, lambda p: drive) == {"state": "good"} and closed == ["/dev/sdx1"]
+        assert done == ["/dev/sdx", "let go"]
+        answers = [drive, drive, {**drive, "serial": "B"}]  # swapped at the last moment
+        del done[:]
+        with pytest.raises(SecurityError, match="another drive"):
+            security.perform(ask, None, lambda p: answers.pop(0))
+        assert not done
+
+        def busy(path, folder):
+            raise drives.DriveError("busy")
+        drive["children"][0]["mountpoint"] = "/media/x"
+        monkeypatch.setattr(drives, "unmount", busy)
+        with pytest.raises(drives.DriveError):
+            security.perform(ask, None, lambda p: drive)
+        assert not done
+        for path in ("/dev/../sys/x", "/dev/sda1", "/dev/sdx/../sda", "../dev/sda", "/dev/bus/usb/001/001", ["/dev/sda"], None):
+            with pytest.raises(SecurityError):
+                security.perform({"action": "health", "device": path})
+
+    def test_it_waits_for_a_backup_and_opens_the_files_again(self, monkeypatch):
+        volume = drives.Volume("/dev/sdx1", "U1", "One", "exfat", 10, 5, "/media/x")
+        back = drives.Volume("/dev/sdy1", "U1", "One", "exfat", 10, 5, None)  # under another name
+        # Two looks for the first try and two before the second; then it is away, there without its files, and back.
+        looks = [[volume]] * 3 + [None, [], [], [back]]
+        monkeypatch.setattr(drives, "external", lambda: [
+            drives.Drive("/dev/sdx", "S", "s", 10, True, now) for now in [looks.pop(0)] if now is not None])
+        monkeypatch.setattr(health, "blocked", lambda path: True)
+        monkeypatch.setattr(security, "_is_root", lambda: False)
+        monkeypatch.setattr(security.time, "sleep", lambda s: None)
+        asked, opened = [], []
+        monkeypatch.setattr(security, "_request", lambda *a, **k: asked.append(a) or {"state": "good"})
+        monkeypatch.setattr(drives, "mount", lambda v: opened.append(v.path))
+        monkeypatch.setattr(security.config, "load", lambda: {"jobs": [{"id": "j", "name": "My backup", "drive": "U1"}]})
+        monkeypatch.setattr(security.status, "running", lambda: {"j": {}})
+        monkeypatch.setattr(security.config, "report", lambda *a, **k: None)
+        with pytest.raises(SecurityError, match="My backup is still copying"):
+            security.request("health", "/dev/sdx")
+        assert not asked
+        monkeypatch.setattr(security.status, "running", lambda: {})
+        assert security.request("health", "/dev/sdx") == {"state": "good"}
+        assert opened == ["/dev/sdy1"] and not looks
 
 
 def test_recovery_codes_catch_typing_mistakes():
@@ -607,7 +892,7 @@ def test_the_drive_is_unmounted_and_mounted_again(monkeypatch):
 
     def external():
         return [drives.Drive("/dev/sdx", "Seagate", "s", 10, True, [
-            drives.Volume(p, "U", "Photos", "exfat", 10, 5, "/media/x" if p in mounted else None)
+            drives.Volume(p, "U" + p[-1], "Photos", "exfat", 10, 5, "/media/x" if p in mounted else None)
             for p in ("/dev/sdx1", "/dev/sdx2", "/dev/sdx3")])]
 
     def udisks(what, _, path):

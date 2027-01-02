@@ -120,10 +120,11 @@ def leave_card(mount):
     card = {**data["profile"], "computers": sorted({*known, data["computer"]})}
     if card != found:
         fsops.make_folder(mount, os.path.dirname(_card(mount)))
-        fsops.save(_card(mount), json.dumps(card, indent=2).encode())
-    fsops.hide(_card(mount))
-    if old:
-        with fsops.Folder(mount, "StowLock") as folder:
+    with fsops.Folder(mount, "StowLock") as folder:
+        if card != found:
+            fsops.save(folder.at(".profile.json"), json.dumps(card, indent=2).encode())
+        fsops.hide(folder.at(".profile.json"))
+        if old:
             fsops.remove(folder.at("profile.json"))
 
 

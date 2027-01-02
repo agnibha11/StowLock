@@ -12,9 +12,9 @@ import uuid
 
 import pytest
 
-from stowlock import drives, fsops, health, jobs, prepare, security, system
+from stowlock import drives, fsops, health, jobs, prepare, security, smart, system
 from stowlock.backup import BackupSet
-from stowlock.windows import smart, volumes, watch
+from stowlock.windows import volumes, watch
 from test_files import kept
 
 windows = pytest.mark.skipif(os.name != "nt", reason="needs Windows")

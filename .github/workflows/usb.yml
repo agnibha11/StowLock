@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
-        check: [life, life --bridge ata --locked aborted, cable, backup --locked unreadable, sync]
+        check: [life, life --bridge ata --locked aborted, life --fast, health --fast, cable, backup --locked unreadable --fast, sync]
         include:
           - {os: ubuntu-26.04, check: other-tools, tools: sedutil}  # only there is it a package
           - {os: ubuntu-24.04, check: drive-test}  # on Windows it runs with the installer

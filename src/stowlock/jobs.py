@@ -333,7 +333,7 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=.
         why = away(job, volumes)
         raise DriveAway(f"{job['name']} was {why}. For this drive, make a new one" if why.startswith("made") else
                         f"{job['drive_label']} is not connected. {job['name']} will wait for it")
-    with _exclusive(job["id"]), awake(job["name"]):
+    with _exclusive(job["id"]), awake(job["name"]), fsops.using(mount):
         job, whole = get(job["id"]), fsops.Result()  # it may have been edited a moment ago
         if last is not ... and job.get("last_ok") != last:
             raise Busy("this job has just run")
@@ -364,7 +364,7 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=.
                 raise error
             if not quiet or _news(job, whole):
                 config.report(job["id"], (_now(job) or job)["name"], whole)
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, fsops.FileProblem):
         config.leave_card(mount)  # also for drives set up with an earlier version
     return whole
 
@@ -414,7 +414,7 @@ def run_import(source, volume, progress=None):
         raise JobError("the card and the destination are the same drive")
     place = os.path.join(volume.mount, "StowLock", config.load()["computer"], "Imports",
                          config.safe_name(source.label, "Card"))
-    with _exclusive("import"), awake("Import"):
+    with _exclusive("import"), awake("Import"), fsops.using(volume.mount):
         try:
             fsops.make_folder(volume.mount, place)
             result = importer.run(source.mount, place, progress=progress)
@@ -443,10 +443,13 @@ def backup_sets():
         for computer in _folders(top):
             for name in _folders(os.path.join(top, computer, "Backups")):
                 store = BackupSet(os.path.join(top, computer, "Backups", name))
-                runs = store.runs()
+                try:
+                    runs = store.runs()
+                except (OSError, fsops.FileProblem):  # damaged, or not ours; the others can still be restored
+                    continue
                 if runs:
                     found.append({"name": name, "computer": computer, "drive": volume.label,
-                                  "uuid": volume.uuid, "runs": runs, "store": store})
+                                  "uuid": volume.uuid, "runs": runs, "store": store, "mount": volume.mount})
     return found
 
 
@@ -475,12 +478,12 @@ def restore(item, run_name=None, only=(), target=None, progress=None):
         raise JobError("this backup was made on another computer; choose a folder to restore into")
     target = os.path.abspath(os.path.expanduser(target)) if target else None
     try:
-        with awake("Restore"):
+        with awake("Restore"), fsops.using(item["mount"]):
             about = {"id": "restore", "name": item["name"], "drive_label": item["drive"]}
             with status.sharing(about, doing="Restoring") as share:
                 _, result = item["store"].restore(run_name, only, target, progress, _own_folders(), share)
-    except OSError as error:
+    except (OSError, fsops.FileProblem) as error:
         config.report("restore", f"Restore {item['name']}", error=error)
-        raise
+        raise OSError(str(error)) if isinstance(error, fsops.FileProblem) else error
     config.report("restore", f"Restore {item['name']}", result)
     return result

@@ -1,5 +1,6 @@
 """Backups that follow renamed folders, find damaged copies and spread their versions."""
 import contextlib
+import gzip
 import json
 import os
 import pathlib
@@ -11,7 +12,7 @@ import pytest
 
 from stowlock import backup, fsops, moves, system
 from stowlock.backup import BackupSet, full_label, moment
-from test_files import as_before, kept, lead_away, put_in, tree, ubuntu, write
+from test_files import as_before, kept, lead_away, on_exfat, put_in, stir, tree, ubuntu, write
 
 START = datetime(2027, 1, 1, tzinfo=timezone.utc)
 
@@ -181,6 +182,44 @@ def test_a_drive_that_ignores_case(tmp_path, made, monkeypatch):
     assert not result.problems and not result.copied
     assert comes_back(store, second, tmp_path / "out", "pc") == {"PICTURES/trip/a": "1", "PICTURES/b": "2"}
     assert comes_back(store, first, tmp_path / "out", "pc") == {"Photos/Trip/a": "1", "Photos/b": "2"}
+
+
+def test_what_a_file_was_called_on_a_drive_that_ignores_case():
+    for blind in (True, False):
+        renames = moves.Renames({"Photos": "Pictures"}, {"notes/A.txt": "b.txt"}, blind)
+        assert renames.now("Photos/x") == "Pictures/x" and renames.now("notes/A.txt") == "b.txt"
+        assert renames.now("photos/x") == ("Pictures/x" if blind else "photos/x")
+        assert renames.now("Notes/a.txt") == ("b.txt" if blind else "Notes/a.txt")
+
+
+@on_exfat
+@pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 20))))
+def test_random_names_on_a_drive_that_ignores_the_case(tmp_path, seed):
+    """Every version comes back with the names of then, apart from files that the drive cannot have both."""
+    chance, date, keep = random.Random(seed), 10**9, random.Random(seed).choice([0, 3])
+    usb = pathlib.Path(os.environ["BLIND_DRIVE"], f"backup{seed}")
+    shutil.rmtree(usb, ignore_errors=True), usb.mkdir()
+    src, store, versions = tmp_path / "pc", BackupSet(str(usb / "StowLock/set")), {}
+    src.mkdir(), (usb / "StowLock").mkdir()
+    for turn in range(10):
+        for _ in range(chance.randrange(1, 5)):
+            date += 4
+            stir(src, chance, f"{seed} {date}", date)
+        with fsops.using(str(usb)):
+            run, result = store.run([str(src)], keep=keep)
+        there, left = tree(src), {os.path.relpath(path, src) for path, _ in result.problems}
+        folded = [fsops.fold(name) for name in there]
+        assert all(folded.count(fsops.fold(name)) > 1 for name in left), (turn, result)
+        assert len(there) - len(left) == len(set(folded)), (turn, result)
+        versions[run] = {name: text for name, text in there.items() if name not in left}
+        assert not keep or len(store.runs()) <= keep
+        for number, one in enumerate(store.runs()):
+            assert not store.restore(one, target=str(tmp_path / f"out{number}"))[1].problems
+            assert tree(tmp_path / f"out{number}/pc") == versions[one], (turn, one, run)
+            shutil.rmtree(tmp_path / f"out{number}", ignore_errors=True)  # not there for a version without files
+        with fsops.using(str(usb)):
+            assert not store.run([str(src)], keep=keep)[1].changed, turn
+    shutil.rmtree(usb)
 
 
 # ---------- backups from before 0.8.1 ----------
@@ -455,7 +494,7 @@ def test_a_damaged_copy_is_replaced(tmp_path, made, monkeypatch):
     run, result = store.run([str(src)])
     (path, why), = result.problems
     assert pathlib.Path(path).name == "c.jpg" and why == backup.REPLACED and run == first
-    assert tree(kept(store.root, src)) == tree(src) and not store._stamps(store.versions)
+    assert tree(kept(store.root, src)) == tree(src) and not store._stamps("versions")
     later(monkeypatch)
     assert not store.run([str(src)])[1].problems
     assert comes_back(store, None, tmp_path / "out", "pc") == tree(src)
@@ -552,7 +591,7 @@ def test_a_large_file_is_checked_in_several_goes(made, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(backup.time, "monotonic", lambda: next(clock))
             assert not store.run([str(src)])[1].problems
-        if json.loads((pathlib.Path(store.checked)).read_text())["after"].endswith("/film"):
+        if json.loads((pathlib.Path(os.path.join(store.manifests, backup.CHECKED))).read_text())["after"].endswith("/film"):
             break
     assert 4 <= turn <= 7 and sum(read) < 7 << 20, (turn, sum(read))
 
@@ -594,6 +633,30 @@ def test_a_damaged_copy_is_only_replaced_by_the_same_file(made, monkeypatch):
     monkeypatch.setattr(fsops, "content_sum", real)
     _, result = store.run([str(src)])
     assert result.copied == 1 and place.read_text() == "newer"
+
+
+def test_a_copy_without_a_checksum_is_not_compared_with_an_edited_file(made, monkeypatch):
+    """Without one, a copy counts as damaged if it differs from the original, unless that was edited just now."""
+    src, store = made
+    put_in(src, {"a": "good"})
+    store.run([str(src)])
+    as_before(store, [str(src)])
+    store.run([str(src)])
+    later(monkeypatch)
+    real = fsops.content_sum
+
+    def content_sum(path, *args):
+        if "usb" in path:
+            write(src, "a", "newer", 2_000_000_000)
+        return real(path, *args)
+    monkeypatch.setattr(fsops, "content_sum", content_sum)
+    _, result = store.run([str(src)])
+    assert not result.problems and tree(kept(store.root, src)) == {"a": "good"}
+    monkeypatch.setattr(fsops, "content_sum", real)
+    first = store.runs()[-1]
+    second, result = store.run([str(src)])
+    assert result.copied == 1 and second != first and tree(kept(store.root, src)) == {"a": "newer"}
+    assert "good" in tree(pathlib.Path(store.versions)).values()
 
 
 # ---------- which renames are made ----------
@@ -641,7 +704,8 @@ def test_forged_sources_of_an_earlier_backup(tmp_path, made, label, source):
     as_before(store, [str(src)])
     data = store.manifest(run)
     data["sources"] = {label: source}
-    store._pack(store._list(run), data)
+    with gzip.open(os.path.join(store.root, "manifests", run + ".json.gz"), "wt") as file:
+        json.dump(data, file)
     before = sorted(str(p) for p in tmp_path.rglob("*") if "set" not in p.parts)
     store.run([str(src)])
     assert tree(kept(store.root, src)) == {"a": "mine"}
@@ -678,7 +742,7 @@ def test_a_forged_note_of_renames_leads_nowhere(tmp_path, made, bad, part, finis
     old, new = (f"{top}/Photos", bad) if part == "folders" else (f"{top}/Photos/a", bad)
     for pair in ({old: new}, {new: old}):
         data = {"folders": {}, "files": {}, "blind": False, "finished": finished, part: pair}
-        store._pack(os.path.join(store.manifests, "2040-01-01T000000Z" + backup.MOVED), data)
+        store._pack("2040-01-01T000000Z" + backup.MOVED, data)
         store.restore(run, target=str(tmp_path / "out"))
         assert "PRIVATE" not in tree(tmp_path / "out").values()
         store.run([str(src)], now=START)
@@ -693,8 +757,9 @@ def test_a_damaged_note_of_renames_stops_nothing(tmp_path, made, note):
     src, store = made
     put_in(src, {"a": "1"})
     store.run([str(src)])
-    path = os.path.join(store.manifests, "2030-01-01T000000Z" + backup.MOVED)
-    store._pack(path, note)
+    name = "2030-01-01T000000Z" + backup.MOVED
+    path = os.path.join(store.manifests, name)
+    store._pack(name, note)
     assert comes_back(store, None, tmp_path / "out", "pc") == {"a": "1"}
     write(src, "b", "2")
     assert not store.run([str(src)])[1].problems
@@ -737,10 +802,10 @@ def test_a_damaged_note_of_what_was_checked_stops_nothing(made, text):
     src, store = made
     put_in(src, PHOTOS)
     store.run([str(src)])
-    pathlib.Path(store.checked).write_bytes(text)
+    pathlib.Path(os.path.join(store.manifests, backup.CHECKED)).write_bytes(text)
     _, result = store.run([str(src)])
     assert not result.problems and not result.changed
-    assert json.loads(pathlib.Path(store.checked).read_text())["when"] > 1e9
+    assert json.loads(pathlib.Path(os.path.join(store.manifests, backup.CHECKED)).read_text())["when"] > 1e9
 
 
 def test_a_number_of_a_file_cannot_bring_in_another_one(tmp_path, made):

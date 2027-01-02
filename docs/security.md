@@ -26,13 +26,17 @@ This page describes how StowLock protects your drive and your computer, and the 
   drive health checks and preparing a drive after a reset. The system asks for permission each time.
 - The helper checks every request again, works only on external USB drives, and ignores settings and
   libraries that other programs could have tampered with.
+- To read the health of a Seagate drive on Ubuntu, the helper takes over the drive from the system for a few seconds.
+  It does so only after all files on the drive are closed, sends only questions that read, and always returns the
+  drive, even if it is interrupted.
 - On Windows, the request goes through a private channel that only the helper can open.
 
 ## Files on a drive
 
 StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
 restore never follow links that lead out of their own folders, even if a folder is replaced by a link while it is
-being copied. A damaged or forged backup list is
+being copied. This also applies to StowLock's own folders on the drive. The notes about renamed folders and the
+checksums are treated in the same way: a forged note cannot rename or read anything outside the backup. A damaged or forged backup list is
 set aside, and the next backup continues without it. This includes lists designed to exhaust the computer's memory
 or to run endlessly. File names that Windows does not support are reported and skipped. Restoring puts files back only
 into folders that are in your settings, or into one that you choose. Restored files never receive special
