@@ -410,9 +410,10 @@ def script():
             yield 200
             page = window.pages[-1]
             assert isinstance(page, gui.SecurityPage)
-            assert not any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
+            offered = any(isinstance(w, Gtk.Button) and w.get_label() == "Forgot password?" for w in walk(page))
+            assert offered == gui.google.available()  # only in a package with a key for it
             kept = []
-            gui.google.available = lambda: True  # a copy built from source has no key for it
+            gui.google.available = lambda: True
             gui.google.save = lambda code, psid, serial: kept.append((code, psid, serial))
             gui.google.fetch = lambda psid, serial: kept[0][0]
             page.fill()
