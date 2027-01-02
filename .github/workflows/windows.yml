@@ -8,6 +8,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]  # the same systems underneath as Windows 10 and 11
+        part: [app, moves, files, links]  # side by side, since Windows takes long for thousands of small files
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -33,20 +34,26 @@ jobs:
         shell: pwsh
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
+          $tests = @{
+            app = 'windows', 'security', 'google', 'app'
+            moves = 'moves', 'sync_moves'
+            files = , 'files'
+            links = , 'files'
+          }['${{ matrix.part }}']
+          $how = @{ app = @(); moves = '-n', '4'; files = '-n', '4', '-k', 'not turns_into_a_link'; links = '-n', '4', '-k', 'turns_into_a_link' }['${{ matrix.part }}']
           $bad = 0
-          foreach ($part in 'windows', 'files', 'moves', 'sync_moves', 'security', 'google', 'app') {
-            $side = if ($part -in 'files', 'moves', 'sync_moves') { '-n', '4' } else { @() }
-            python -m pytest -q -rs --tb=short --durations=8 -W error::pytest.PytestUnhandledThreadExceptionWarning @side "tests/test_$part.py"; if ($LASTEXITCODE) { $bad = 1 }
+          foreach ($test in $tests) {
+            python -m pytest -q -rs --tb=short --durations=8 -W error::pytest.PytestUnhandledThreadExceptionWarning @how "tests/test_$test.py"; if ($LASTEXITCODE) { $bad = 1 }
           }
           exit $bad
       - name: Window check
-        if: success() || failure()
+        if: (success() || failure()) && matrix.part == 'app'
         shell: pwsh
         run: |
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           $env:PYTHONPATH = 'src'; python tests/gui_check.py shots; exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        if: always()
+        if: always() && matrix.part == 'app'
         with:
           name: shots-${{ matrix.os }}
           path: shots

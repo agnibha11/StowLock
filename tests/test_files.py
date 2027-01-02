@@ -1021,6 +1021,13 @@ def new_drive(path):
     return disk
 
 
+def no_waiting(monkeypatch):
+    """Windows writes out the whole disk to have a name on it. Hundreds of times, that takes an hour and proves nothing."""
+    if system.WINDOWS:
+        from stowlock.windows import api
+        monkeypatch.setattr(api, "save_names", lambda _: True)
+
+
 def every_step(monkeypatch, drive, start, work, Cable=Cable, part=0, parts=1):
     """Call start() and then work() with the cable pulled one step later each time. Yields after each."""
     for at in range(part, 10_000, parts):
@@ -1041,6 +1048,7 @@ def every_step(monkeypatch, drive, start, work, Cable=Cable, part=0, parts=1):
 @pytest.mark.parametrize("fault", [Cable, Hiccup])
 @pytest.mark.parametrize("part", range(4))  # each takes every fourth step, so that they can run at the same time
 def test_backup_survives_the_cable_at_every_step(tmp_path, monkeypatch, seed, fault, part):
+    no_waiting(monkeypatch)
     rng = random.Random(seed)
     home, src, drive = tmp_path / "home", tmp_path / "home" / "s", tmp_path / "usb"
     ready, truth = tmp_path / "ready", {}
@@ -1821,14 +1829,14 @@ def test_write_protected_and_hidden_files(tmp_path, pair):
         assert s.run().problems == [] and every_file(a) == every_file(b)
         for name in marks:
             mark(b / name, 1)
-    assert store.runs() == runs[1:] and sorted(os.listdir(tmp_path / "d" / "versions")) == [runs[2]]
+    assert store.runs() == [runs[0], runs[2]] and os.listdir(tmp_path / "d" / "versions") == [runs[1]]
     (b / "hidden").chmod(0o666)
     (b / "hidden").unlink()
     (a / "fixed").rename(a / "renamed")
     result = s.run()
     assert not result.problems and every_file(a) == every_file(b) == {"renamed": "xxx", "system": "xxx"}
-    _, result = store.restore(runs[1])  # over protected files
-    assert not result.problems and (a / "fixed").read_text() == (a / "system").read_text() == "xx"
+    _, result = store.restore(runs[0])  # over protected files
+    assert not result.problems and (a / "fixed").read_text() == (a / "system").read_text() == "x"
 
 
 @on_windows
@@ -1855,14 +1863,14 @@ def test_an_old_version_that_someone_looks_at_does_not_stop_the_backup(tmp_path)
     for turn in range(3):
         put_in(src, {"f": "x" * turn, f"new {turn}": "1"})
         store.run([str(src)], keep=2)
-    (kept,) = os.listdir(tmp_path / "d/versions")
+    (old,) = os.listdir(tmp_path / "d/versions")
     put_in(src, {"f": "newest"})
-    with api.Device(str(tmp_path / "d/versions" / kept / "s/f"), api.READ, share=1):
+    with api.Device(str(tmp_path / "d/versions" / old / backup.full_label(str(src)) / "f"), api.READ, share=1):
         for _ in range(2):
             run, result = store.run([str(src)], keep=1)
             (path, why), = result.problems
-            assert path.endswith(kept) and "another program is using this file" in why
-    assert result.copied == 0 and every_file(tmp_path / "d/current")["s/f"] == "newest"
+            assert path.endswith(old) and "another program is using this file" in why
+    assert result.copied == 0 and every_file(kept(tmp_path / "d", src))["f"] == "newest"
     assert not store.run([str(src)], keep=1)[1].problems
     assert store.runs() == [run] and not os.listdir(tmp_path / "d/versions")
 
@@ -2258,6 +2266,33 @@ def test_windows_renames_and_deletes_only_what_is_really_there(tmp_path):
         assert api.delete(chosen.at("b")) and not private.exists()
 
 
+@on_windows
+@pytest.mark.parametrize("rel", ["own/sub", "own/sub/new", "own/sub/new/deeper"])
+def test_a_link_that_is_only_there_while_windows_opens_a_folder(tmp_path, monkeypatch, rel):
+    """It is gone again when the folder is looked at, and could come back right after that."""
+    from stowlock.windows import api
+    for name in "home/own/sub/a", "private/sub/a":
+        write(tmp_path, name, name)
+    real, own, swaps = api.Device, str(tmp_path / "home/own"), []
+
+    def device(path, *args, **more):
+        if not path.endswith("sub") or swaps:
+            return real(path, *args, **more)
+        swaps.append(path)
+        assert take_its_place(own, str(tmp_path / "private"))
+        try:
+            return real(path, *args, **more)
+        finally:
+            give_it_back(own)
+    monkeypatch.setattr(api, "Device", device)
+    with pytest.raises(fsops.FileProblem):
+        fsops.Folder(str(tmp_path / "home"), rel, make=True)
+    assert swaps and every_file(tmp_path / "private") == {"sub/a": "private/sub/a"}
+    assert folders(tmp_path / "private") == ["sub"]
+    with fsops.Folder(str(tmp_path / "home"), rel, make=True) as folder:  # and without it, all is well
+        assert os.path.isdir(folder.path) and not (tmp_path / "private/sub/new").exists()
+
+
 def test_folders_are_closed_again_and_messages_name_the_real_one(tmp_path):
     def free():
         number = os.open(os.devnull, os.O_RDONLY)
@@ -2305,6 +2340,7 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
     real_rename, real_lstat = fsops.rename, os.lstat
     for name in "fsync", "fdatasync":  # waiting for the disk hundreds of times proves nothing here
         monkeypatch.setattr(os, name, lambda _: None, raising=False)
+    no_waiting(monkeypatch)
     # All steps would take half an hour on Windows, so these three take turns there, as they do for the many own folders.
     pace = 9 if os.name == "nt" and place in OWN else 3 if os.name == "nt" or place in OWN else 1
     step, reached = {1: 0, 2: -(pace // 3), 1000: -2 * (pace // 3)}[lasts], True

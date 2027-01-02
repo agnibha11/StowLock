@@ -153,6 +153,13 @@ def in_place(handle, path):
     return not inside or not where or where.rpartition("\\")[0].casefold() == inside.rstrip("\\").casefold()
 
 
+def is_below(handle, root, parts):
+    """Whether an open folder is the one that root and parts name, with no link on the way down from root."""
+    with Device(root, 0x80, 0x02000000, share=7) as folder:
+        top, where = _name_of(folder.handle), _name_of(handle)
+    return not top or not where or where.casefold() == "\\".join([top.rstrip("\\"), *parts]).casefold()
+
+
 def rename(old, new):
     """os.rename(), or False when the file is not in the folder that its path says."""
     name = new.encode("utf-16-le", "surrogatepass")

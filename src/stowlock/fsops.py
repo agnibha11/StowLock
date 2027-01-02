@@ -229,12 +229,23 @@ class Folder:
         parts = rel.split("/") if rel else []
         if "." in parts or ".." in parts:
             raise FileProblem(f"this is not the path of a file: {rel!r}")
-        fixed = []
+        top, fixed = root, []
         for mount in _ours:
             if system.long(root).startswith(mount + "StowLock"):
-                root, fixed = mount, system.long(root)[len(mount):].split(os.sep)
+                top, fixed = mount, system.long(root)[len(mount):].split(os.sep)
                 break
-        (self._hold if WINDOWS else self._walk)(root, fixed, parts, make)
+        if not WINDOWS:
+            self._walk(top, fixed, parts, make)
+            return
+        try:
+            self._hold(top, fixed + parts)
+        except FileNotFoundError:
+            if not make or not parts:
+                raise
+            with Folder(root, above(rel), make=True) as folder:  # nobody can exchange it while the new one is made
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(folder.at(rel))
+                self._hold(top, fixed + parts)
 
     def _walk(self, root, fixed, parts, make):
         flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
@@ -260,21 +271,10 @@ class Folder:
             raise
         self.path = f"/proc/self/fd/{self.number}"
 
-    def _hold(self, root, fixed, parts, make):
+    def _hold(self, root, parts):
         from .windows import api
-        given, parts = len(fixed), fixed + parts
         if not parts and not _own(os.lstat(root)):
             self.path = api.leads_to(root)  # someone keeps the whole folder in another place, which is fine
-        paths = [at(root, "/".join(parts[:end])) for end in range(1, len(parts) + 1)]
-
-        def check(path):
-            if not _own(os.lstat(path)):
-                raise FileProblem(f"a file is in the way of the folder {os.path.basename(path)!r}")
-        for path in paths[given:] if make else ():
-            try:
-                os.mkdir(path)
-            except FileExistsError:
-                check(path)
         try:  # the right to list it, without sharing the right to rename or delete it
             self.device = api.Device(self.path, 1, 0x02200000, share=3)
         except OSError as error:
@@ -283,8 +283,11 @@ class Folder:
                 raise
             self.device = patient(api.Device, self.path, 1, 0x02200000, 3)
         try:
-            for path in paths:  # from now on, none of them can change
-                check(path)
+            for end in range(1, len(parts) + 1):  # from now on, none of them can change
+                if not _own(os.lstat(at(root, "/".join(parts[:end])))):
+                    raise FileProblem(f"a file is in the way of the folder {parts[end - 1]!r}")
+            if parts and not api.is_below(self.device.handle, root, parts):  # a link was there for a moment
+                raise FileProblem(f"a file is in the way of the folder {parts[-1]!r}")
         except BaseException:
             self.device.close()
             raise
