@@ -1027,8 +1027,7 @@ def test_a_folder_that_never_reached_the_drive_is_made_again(pc, lost):
         elif lost == "the note":
             os.unlink(note)
         else:
-            with open(note, "w") as file:
-                file.write(job["id"][:4] if lost == "half the note" else "")
+            fsops.save(note, job["id"][:4].encode() if lost == "half the note" else b"")
     assert jobs.run("Docs").copied
     jobs.run("Mirror")
     assert os.listdir(mirror["path"]) == ["one"]  # not taken for a deleted file
@@ -1039,8 +1038,7 @@ def test_a_folder_of_another_job_is_left_alone(pc):
     home, plugged = pc
     job = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
     place = jobs.folder(job, plugged[0].mount)
-    with open(os.path.join(place, sync.MARKER), "w") as file:
-        file.write("0123abcd")
+    fsops.save(os.path.join(place, sync.MARKER), b"0123abcd")
     with pytest.raises(OSError, match="belongs to another job"):
         jobs.run("Docs")
     assert os.listdir(place) == [sync.MARKER]
