@@ -81,6 +81,24 @@ def test_a_failed_save_keeps_the_older_copy(account):
     assert account.files["1"] and not any(method == "DELETE" for method, _ in account.calls)
 
 
+def test_the_page_after_signing_in(account):
+    """It looks like StowLock, and nothing from the address gets into it."""
+    for deny, title in ((False, "You are signed in"), (True, "Sign-in cancelled")):
+        account.deny = deny
+        try:
+            google.Account(open_browser=account.browser)
+        except google.GoogleError as error:
+            assert deny and "cancelled" in str(error)
+        account.visit.join(5)
+        (status, head, page), forged = account.pages.pop(), account.pages.pop()
+        assert status == 200 and head["Content-Type"] == "text/html; charset=utf-8"
+        assert title in page and "prefers-color-scheme: dark" in page
+        assert int(head["Content-Length"]) == len(page.encode()) and head["Referrer-Policy"] == "no-referrer"
+        assert head["Cache-Control"] == "no-store" and head["Content-Security-Policy"].startswith("default-src 'none'")
+        assert "good" not in page and "access_denied" not in page and "http" not in page
+        assert forged[0] == 404 and forged[2] == "Not found"
+
+
 def test_sign_in_problems(account, monkeypatch):
     opened = []
     for code, psid in (("AAAAA", PSID), (recovery.new(), "1234")):

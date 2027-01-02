@@ -218,7 +218,7 @@ class OpalDrive:
         with self._session(p.ADMIN_SP) as session:
             msid = session.get(p.PIN_MSID, PIN_COLUMN, PIN_COLUMN).get(PIN_COLUMN)
         if not isinstance(msid, bytes) or not msid:
-            raise SecurityError("the drive did not give its built-in ID, so nothing was changed")
+            raise SecurityError("the drive did not give its built-in ID")
         return msid
 
     def _key(self, secret):
@@ -227,7 +227,7 @@ class OpalDrive:
             # Read twice: a password set with a misread ID could never be used again.
             first, again = self._msid(), self._msid()
             if first != again:
-                raise SecurityError("the drive gave two different IDs, so nothing was changed. "
+                raise SecurityError("the drive gave two different IDs. "
                                     "Try another cable or USB port")
             self._id = first
         return drive_key(secret, self._id)
@@ -253,9 +253,8 @@ class OpalDrive:
             found = session.authenticate_any(p.ADMIN1, known)
             if found is None:
                 raise SecurityError(
-                    "this drive already has a password. If it was made with StowLock, change it instead. If it was "
-                    "made with other software, such as Seagate Toolkit, even if it was turned off there, copy your "
-                    "files off the drive and reset it once with Switch to StowLock. Nothing was changed")
+                    "this drive already has a password, or had one from other software such as Seagate Toolkit. "
+                    "Change it, or copy your files and reset the drive once with Switch to StowLock")
             if found != secret:
                 session.set(p.PIN_ADMIN1, {PIN_COLUMN: secret})
             session.set(self.range, {READ_ENABLED: 1, WRITE_ENABLED: 1, READ_LOCKED: 0,

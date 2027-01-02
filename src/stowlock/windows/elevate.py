@@ -107,7 +107,7 @@ def ask(message):
         client = w.DWORD()
         if not kernel32.GetNamedPipeClientProcessId(pipe, ctypes.byref(client)) or \
                 client.value != kernel32.GetProcessId(process):
-            raise SecurityError("another program answered instead of StowLock. Nothing was sent")
+            raise SecurityError("another program answered instead of StowLock")
         data = json.dumps(message).encode()
         _finish(pipe, process, lambda state: kernel32.WriteFile(pipe, data, len(data), None, state), 10_000)
         answer = ctypes.create_string_buffer(ROOM)

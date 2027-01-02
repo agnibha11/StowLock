@@ -164,7 +164,7 @@ class ScheduleRows:
         self.every = Adw.ComboRow(title="When", model=Gtk.StringList.new(
             [jobs.EVERY_TEXT.get(e, e).capitalize() for e in jobs.EVERY]))
         self.every.set_selected(jobs.EVERY.index(plan["every"]))
-        self.at = EntryRow(title="Time (24-hour, such as 18:00)", text=plan["at"])
+        self.at = EntryRow(title="Time (24-hour)", text=plan["at"])
         self.day = Adw.ComboRow(title="Day", model=Gtk.StringList.new(
             [d.capitalize() for d in jobs.DAYS]))
         self.day.set_selected(jobs.DAYS.index(plan["day"]))
@@ -216,22 +216,21 @@ class HomePage(Page):
                     item.add_suffix(button("Mount", run=lambda v=volume: window.mount(v)))
                 group.add(item)
             if not drive.volumes:
-                item = row(drive.name, "No readable files. The drive may be locked",
+                item = row(drive.name, "Locked or not readable",
                            "drive-harddisk-usb-symbolic")
                 item.add_suffix(button("Unlock", run=lambda: window.open(SecurityPage)))
                 group.add(item)
         if not window.drives:
-            group.add(row("No external drive connected", "Plug one in and it appears here",
-                          "drive-harddisk-usb-symbolic"))
+            group.add(row("No external drive connected", icon="drive-harddisk-usb-symbolic"))
 
         group = self.group("Activities")
         for title, text, icon, page in (
-                ("Backup plan", "Choose folders to back up when the drive is connected", "document-save-symbolic", NewBackupPage),
-                ("Restore", "Get files back from a backup", "document-revert-symbolic", RestorePage),
-                ("Mirror", "One folder kept the same on both sides", "view-dual-symbolic", MirrorPage),
-                ("Sync", "Keep folders of your choice the same", "view-refresh-symbolic", NewSyncPage),
-                ("Import", "Copy from a card or USB stick", "media-flash-symbolic", ImportPage),
-                ("Security", "Password for self-encrypting drives", "system-lock-screen-symbolic", SecurityPage)):
+                ("Backup plan", "Back up folders automatically", "document-save-symbolic", NewBackupPage),
+                ("Restore", "Get files back", "document-revert-symbolic", RestorePage),
+                ("Mirror", "One folder, the same on both sides", "view-dual-symbolic", MirrorPage),
+                ("Sync", "Keep any folder the same on both sides", "view-refresh-symbolic", NewSyncPage),
+                ("Import", "From a card or USB stick", "media-flash-symbolic", ImportPage),
+                ("Security", "Drive password and recovery", "system-lock-screen-symbolic", SecurityPage)):
             item = row(title, text, icon)
             item.set_activatable(True)
             item.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
@@ -242,7 +241,7 @@ class HomePage(Page):
         for job in data["jobs"]:
             group.add(self.job_row(job))
         if not data["jobs"]:
-            group.add(row("Nothing set up yet", "Choose Backup, Mirror or Sync above"))
+            group.add(row("No jobs yet"))
 
         group = self.group("This computer")
         profile = data["profile"] or {"name": "No profile", "email": ""}
@@ -250,20 +249,19 @@ class HomePage(Page):
         item.add_suffix(button("Set up", run=window.setup))
         group.add(item)
         switch = SwitchRow(title="Run jobs in the background",
-                               subtitle="Needed for backup plans and live syncing",
+                               subtitle="For backup plans and live sync",
                                active=window.service == "active")
         switch.on_change(window.switch_service)
         group.add(switch)
-        bar = SwitchRow(title="Show backup progress", subtitle="A small window during background backups",
-                        active=data["progress"])
+        bar = SwitchRow(title="Show backup progress", active=data["progress"])
         bar.on_change(window.switch_progress)
         group.add(bar)
         awake = SwitchRow(title="Keep the computer awake while copying",
-                          subtitle="Except when running on battery", active=data["keep_awake"])
+                          subtitle="Except on battery", active=data["keep_awake"])
         awake.on_change(window.switch_keep_awake)
         group.add(awake)
         opener = SwitchRow(title="Open when a protected drive is connected",
-                           subtitle="For drives with a password. Needs background jobs turned on",
+                           subtitle="Needs background jobs",
                            active=data["auto_open"])
         opener.on_change(window.switch_auto_open)
         group.add(opener)
@@ -325,7 +323,7 @@ class FormPage(Page):
     def build(self):
         mounted = [v for v in self.window.volumes() if v.mount]
         if not mounted:
-            self.group().add(row("Connect and mount a drive first", "Then come back to this page"))
+            self.group().add(row("Connect and mount a drive first"))
             return
         self.drive = DriveChoice(mounted)
         self.form()
@@ -345,9 +343,9 @@ class NewBackupPage(FormPage):
     heading, action = "New backup plan", "Create and start"
 
     def form(self):
-        group = self.group(text="Older versions of changed and deleted files are kept on the drive.")
+        group = self.group(text="Older versions are kept on the drive.")
         self.name = EntryRow(title="Name", text="My backup")
-        self.keep = NumberRow("Versions to keep", "0 keeps every version", 30, 1000)
+        self.keep = NumberRow("Versions to keep", "0 keeps all", 30, 1000)
         group.add(self.name)
         group.add(self.drive)
         self.times = ScheduleRows(group)
@@ -373,14 +371,13 @@ class EditPage(Page):
 
     def build(self):
         job, backup = self.job, self.job["type"] == "backup"
-        group = self.group(text="Folders you take out are kept on the drive as an older version." if backup else
-                           "A new folder is merged with the one on the drive. Nothing is deleted, and the old "
-                           "folder stays on this computer.")
+        group = self.group(text="Removed folders stay on the drive as an older version." if backup else
+                           "A new folder is merged with the one on the drive.")
         self.name = EntryRow(title="Name", text=job["name"])
         group.add(self.name)
         if backup:
             self.times = ScheduleRows(group, job["schedule"])
-            self.keep = NumberRow("Versions to keep", "0 keeps every version", job["keep"], 1000)
+            self.keep = NumberRow("Versions to keep", "0 keeps all", job["keep"], 1000)
             group.add(self.keep)
         else:
             self.live = SwitchRow(title="Sync as files change", active=job["live"])
@@ -410,8 +407,7 @@ class MirrorPage(FormPage):
     heading = "Mirror"
 
     def form(self):
-        group = self.group(text="Files you add, change or delete in the Mirror folder change on the "
-                                "other side too. Deleted files are kept in the Archive folder on the drive.")
+        group = self.group(text="Changes and deletions apply to both sides. Deleted files go to Archive on the drive.")
         group.add(self.drive)
         self.folder = EntryRow(title="Folder on this computer", text=os.path.normpath(os.path.expanduser("~/Mirror")))
         group.add(self.folder)
@@ -426,7 +422,7 @@ class NewSyncPage(FormPage):
     heading = "New sync"
 
     def form(self):
-        group = self.group(text="Deleted and replaced files are kept in the Archive folder on the drive.")
+        group = self.group(text="Deleted and replaced files go to Archive on the drive.")
         self.name = EntryRow(title="Name", text="My sync")
         self.live = SwitchRow(title="Sync as files change", active=True)
         for item in (self.name, self.drive, self.live):
@@ -448,12 +444,12 @@ class ImportPage(FormPage):
 
     def form(self):
         mounted = self.drive.volumes
-        group = self.group(text="The card is never changed, and files imported before are skipped.")
+        group = self.group(text="Only new files are copied.")
         self.source = DriveChoice(mounted, "From")
         self.drive.set_title("To")
         if len(mounted) > 1:
             self.drive.set_selected(1)
-        self.auto = SwitchRow(title="Always import from this card when it is connected")
+        self.auto = SwitchRow(title="Import from this card automatically")
         for item in (self.source, self.drive, self.auto):
             group.add(item)
 
@@ -471,7 +467,7 @@ class RestorePage(Page):
         super().__init__(window, "Restore")
 
     def build(self):
-        group = self.group(text="Backups on the connected drives")
+        group = self.group("Backups")
         waiting = loading("Looking for backups")
         group.add(waiting)
 
@@ -479,10 +475,10 @@ class RestorePage(Page):
             group.remove(waiting)
             if error or not found:
                 group.add(row("No backups found", said(error) if error else
-                              "Connect the drive that holds your backup"))
+                              "Connect the drive with your backup"))
                 return
             for item in found:
-                line = row(item["name"], f"From {item['computer']}, on {item['drive']} · "
+                line = row(item["name"], f"{item['computer']} · {item['drive']} · "
                                          f"{len(item['runs'])} versions")
                 line.set_activatable(True)
                 line.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
@@ -503,7 +499,7 @@ class RestoreVersionPage(Page):
         self.search = EntryRow(title="Find a file or folder")
         group.add(self.version)
         group.add(self.search)
-        self.files = self.group("Files", "Tick what you need, or nothing to restore everything.")
+        self.files = self.group("Files")
         self.rows, self.ticked, self.names = [], set(), []
         self.version.connect("notify::selected", lambda *_: self.load())
         self.search.on_change(self.show_files)
@@ -532,8 +528,7 @@ class RestoreVersionPage(Page):
             self.ticked = set()
             self.names = data or []
             self.files.set_description(GLib.markup_escape_text(clean(said(error))) if error else
-                                       f"{len(self.names)} files. Tick what you need, or nothing "
-                                       "to restore everything.")
+                                       f"{len(self.names)} files. Select none to restore all.")
             self.show_files()
         background(lambda: self.item["store"].files(wanted), done)
 
@@ -553,7 +548,7 @@ class RestoreVersionPage(Page):
             line.set_activatable_widget(tick)
             self.rows.append(line)
         if len(found) > 100:
-            self.rows.append(row(f"{len(found) - 100} more", "Type above to narrow the list"))
+            self.rows.append(row(f"{len(found) - 100} more", "Search to narrow the list"))
         for line in self.rows:
             self.files.add(line)
 
@@ -585,8 +580,7 @@ class SecurityPage(Page):
     def build(self):
         found = [d for d in self.window.drives if d.usb]
         self.shown = self.connected()
-        group = self.group(text="For drives that encrypt themselves, such as One Touch with Password. "
-                                "Checking a drive only reads from it.")
+        group = self.group(text="For self-encrypting drives, such as One Touch with Password.")
         if not found:
             group.add(row("No USB drive connected"))
         for drive in found:
@@ -596,40 +590,37 @@ class SecurityPage(Page):
                                    run=lambda d=drive: self.password("Unlock", d, "unlock")))
             group.add(item)
         if found:
-            group = self.group("Forgot the password?", "The recovery code you saved when the password was set opens "
-                               "the drive. Without the password or the code, nobody can get the files back.")
+            group = self.group("Forgot the password?", "Without the password or the recovery code, the files are lost "
+                               "for good.")
             for drive in found:
-                item = row(drive.name, "Choose a new password", "dialog-password-symbolic")
+                item = row(drive.name, icon="dialog-password-symbolic")
                 item.add_suffix(button("Use recovery code", run=lambda d=drive: self.recover(d)))
                 group.add(item)
         if found and google.available():
-            group = self.group("Google recovery", "Keeps your recovery code in your own Google account, locked with "
-                               "the PSID from the drive's label. You need both to use it.")
+            group = self.group("Google recovery", "Your recovery code in your own Google account, locked with the PSID.")
             for drive in found:
-                item = row(drive.name, "Sign-in opens in your browser", "dialog-password-symbolic")
+                item = row(drive.name, icon="dialog-password-symbolic")
                 item.add_suffix(button("Save", run=lambda d=drive: self.google_save(d)))
                 item.add_suffix(button("Forgot password?", run=lambda d=drive: self.google_recover(d)))
                 item.add_suffix(button(icon="user-trash-symbolic", tip=f"Delete the copy for {clean(drive.name)}",
                                        style="flat", run=lambda d=drive: self.google_delete(d)))
                 group.add(item)
         for drive in found:
-            group = self.group(f"Password of {clean(drive.name)}", "Your files stay when you set, change or remove it.")
+            group = self.group(f"Password of {clean(drive.name)}")
             if not security.supported(drive.name):
-                group.add(row("This drive cannot have a password", "It is not on the list of drives that encrypt "
-                              "themselves. Backup, restore, Mirror, sync, import and everything else work on it"))
+                group.add(row("Not a self-encrypting drive", "Everything except the password works"))
                 continue
             for title, text, label, run in (
-                    ("Set a password", "The drive asks for it each time it is connected", "Set", self.set_password),
-                    ("Change the password", "You need the current one", "Change", self.change_password),
-                    ("New recovery code", "Replaces the code you have now", "Create", self.new_code),
+                    ("Set a password", "", "Set", self.set_password),
+                    ("Change the password", "", "Change", self.change_password),
+                    ("New recovery code", "Replaces the current code", "Create", self.new_code),
                     ("Remove the password", "Anyone can then open the drive", "Remove", self.remove_password)):
                 item = row(title, text)
                 item.add_suffix(button(label, run=lambda r=run, d=drive: r(d)))
                 group.add(item)
-            group = self.group("Coming from Seagate Toolkit?", "A password made in Toolkit works only in Toolkit, even "
-                               "after it was turned off there. Reset the drive once to use StowLock's instead. Drives "
-                               "that never had a Toolkit password do not need this.")
-            item = row("Switch to StowLock", "Erases the drive, so copy your files first")
+            group = self.group("Coming from Seagate Toolkit?", "Only for drives that ever had a Toolkit password. They "
+                               "need one reset first.")
+            item = row("Switch to StowLock", "Erases everything on the drive")
             item.add_suffix(button("Start", run=lambda d=drive: self.window.push(SwitchPage(self.window, d, self))))
             group.add(item)
 
@@ -640,12 +631,12 @@ class SecurityPage(Page):
         def go():
             secret = entry.get_text()
             entry.set_text("")
-            if secret:
-                self.ask(action, drive, password=secret)
-        ask(self.window, f"{title} {drive.name}", "A drive accepts only a few wrong passwords "
-            "before it must be unplugged.", title, go, extra=entry)
+            self.ask(action, drive, password=secret)
+        ask(self.window, f"{title} {drive.name}", "After a few wrong tries, the drive must be unplugged first.", title,
+            go, extra=entry, check=lambda: "" if entry.get_text() else "Type the password")
 
     def form(self, title, text, action, names, go, code="", copy=False):
+        """Ask for these texts. go() checks them and returns what to do; until they are right, the form stays."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         if code:
             box.append(Gtk.Label(label=code, selectable=True, css_classes=["heading", "monospace"]))
@@ -659,52 +650,60 @@ class SecurityPage(Page):
         if copy:
             box.append(tick)
 
-        def send():
-            typed = [f.get_text() for f in fields]
-            for field in fields:
-                field.set_text("")
+        ready = []
+
+        def check():
             try:
                 if copy and not tick.get_active():
-                    raise ValueError("copy your files somewhere else first, then tick the box. Nothing was changed")
-                go(*typed)
+                    raise ValueError("tick the box once your files are also somewhere else")
+                ready[:] = [go(*(f.get_text() for f in fields))]
             except (ValueError, SecurityError, google.GoogleError) as error:
-                self.window.tell("Please check", said(error))
-        ask(self.window, title, text, action, send, extra=box)
+                return said(error)
+
+        def send():
+            for field in fields:
+                field.set_text("")
+            ready.pop()()
+        ask(self.window, title, text, action, send, extra=box, check=check)
 
     def recover(self, drive):
         def go(code, new, again):
             code = recovery.parse(code)
             security.check_new(new, again)
-            self.ask("recover", drive, recovery_code=code, new_password=new)
-        self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
-                  "stay.", "Recover", ("Recovery code", "New password", "Repeat the new password"), go)
+            return lambda: self.ask("recover", drive, recovery_code=code, new_password=new)
+        self.form(f"Recover {drive.name}", "", "Recover", ("Recovery code", "New password", "Repeat the new password"), go)
 
     def set_password(self, drive):
         def go(sid, new, again):
             security.check_new(new, again)
             if sid:
                 sid_bytes(sid)
-            self.show_code(drive, lambda code: self.change("enable", drive, sid=sid, password=new,
-                                                           recovery_code=code))
-        self.form(f"Set a password for {drive.name}", security.UNTESTED + "\n\nSeagate and LaCie drives have a secure "
-                  "code (SID) on the label: 8 characters, the same as the start of the PSID.", "Next",
-                  ("Secure code (SID), if the label has one", "New password", "Repeat the new password"), go, copy=True)
+            return lambda: self.show_code(drive, lambda code: self.change(
+                "enable", drive, sid=sid, password=new, recovery_code=code))
+        self.form(f"Set a password for {drive.name}", security.UNTESTED, "Next", (
+            "8-character SID, if the label has one", "New password", "Repeat the new password"), go, copy=True)
 
     def change_password(self, drive):
         def go(old, new, again):
+            security.password_bytes(old)
             security.check_new(new, again)
-            self.change("change", drive, password=old, new_password=new)
+            return lambda: self.change("change", drive, password=old, new_password=new)
         self.form(f"Change the password of {drive.name}", security.UNTESTED, "Change",
                   ("Current password", "New password", "Repeat the new password"), go, copy=True)
 
     def new_code(self, drive):
-        self.form(f"New recovery code for {drive.name}", security.UNTESTED, "Next", ("Current password",),
-                  lambda old: self.show_code(drive, lambda code: self.change(
-                      "recovery-code", drive, password=old, recovery_code=code)), copy=True)
+        def go(old):
+            security.password_bytes(old)
+            return lambda: self.show_code(drive, lambda code: self.change(
+                "recovery-code", drive, password=old, recovery_code=code))
+        self.form(f"New recovery code for {drive.name}", security.UNTESTED, "Next", ("Current password",), go, copy=True)
 
     def remove_password(self, drive):
-        self.form(f"Remove the password of {drive.name}", security.UNTESTED, "Remove", ("Current password",),
-                  lambda old: self.change("disable", drive, password=old), copy=True)
+        def go(old):
+            security.password_bytes(old)
+            return lambda: self.change("disable", drive, password=old)
+        self.form(f"Remove the password of {drive.name}", security.UNTESTED, "Remove", ("Current password",), go,
+                  copy=True)
 
     def show_code(self, drive, go):
         """Show a code and make sure it was saved, before the drive is touched."""
@@ -712,11 +711,10 @@ class SecurityPage(Page):
 
         def check(typed):
             if typed.strip().upper() != code[-5:]:
-                raise ValueError("that does not match the code. Nothing was changed")
-            go(code)
-        self.form("Save your recovery code", "If you forget the password, this code opens the drive. Write it down and "
-                  "keep it away from the drive. It is shown only now. Without the password or this code, your files "
-                  "are gone for good.", "I saved it", ("Last five characters of the code",), check, code=code)
+                raise ValueError("these are not the last five characters")
+            return lambda: go(code)
+        self.form("Save your recovery code", "Write it down now, and keep it away from the drive. "
+                  "Without the password or this code, your files are lost for good.", "I saved it", ("Last five characters of the code",), check, code=code)
 
     def change(self, action, drive, **extra):
         self.ask(action, drive, has_copy=True, **extra)
@@ -725,35 +723,38 @@ class SecurityPage(Page):
         def go(code, psid, again):
             code, psid = recovery.parse(code), google.clean_psid(psid)
             if google.clean_psid(again) != psid:
-                raise ValueError("the two PSIDs differ")
-            self.window.toast("Sign in to Google in your browser")
-            background(lambda: google.save(code, psid, drive.serial), lambda _, error: self.window.tell(
-                "That did not work" if error else "Saved to your Google account",
-                said(error) if error else "To use it you need this account and the PSID, so keep a copy of the PSID "
-                "away from the drive. Keep the recovery code on paper too: removing StowLock from your Google "
-                "account also deletes this copy."))
-        self.form(f"Save recovery for {drive.name}", "The code is locked with the PSID before it leaves this computer.",
+                raise ValueError("the two PSIDs do not match")
+
+            def save():
+                self.window.toast("Sign in to Google in your browser")
+                background(lambda: google.save(code, psid, drive.serial), lambda _, error: self.window.tell(
+                    "That did not work" if error else "Saved to your Google account",
+                    said(error) if error else "You need the PSID to use it, so keep a copy on paper."))
+            return save
+        self.form(f"Save recovery for {drive.name}", "Encrypted with the PSID before it leaves this computer.",
                   "Sign in to Google", ("Recovery code", "PSID from the label", "Repeat the PSID"), go)
 
     def google_recover(self, drive):
         def go(psid, new, again):
             psid = google.clean_psid(psid)
             security.check_new(new, again)
-            self.window.toast("Sign in to Google in your browser")
-            background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
-                "That did not work", said(error)) if error else self.ask(
-                    "recover", drive, recovery_code=code, new_password=new))
-        self.form(f"Recover {drive.name}", "This unlocks the drive and replaces the forgotten password. Your files "
-                  "stay.", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
+
+            def fetch():
+                self.window.toast("Sign in to Google in your browser")
+                background(lambda: google.fetch(psid, drive.serial), lambda code, error: self.window.tell(
+                    "That did not work", said(error)) if error else self.ask(
+                        "recover", drive, recovery_code=code, new_password=new))
+            return fetch
+        self.form(f"Recover {drive.name}", "", "Sign in to Google", ("PSID from the label", "New password", "Repeat the new password"), go)
 
     def google_delete(self, drive):
         def go():
             self.window.toast("Sign in to Google in your browser")
             background(lambda: google.forget(drive.serial), lambda found, error: self.window.tell(
                 "That did not work" if error else "The copy is deleted" if found else "There was no copy for this drive",
-                said(error) if error else "The recovery code itself still opens the drive, so keep it."))
-        self.window.confirm("Delete the copy in your Google account?", "After this, only the recovery code you wrote "
-                            "down helps if you forget the password.", "Delete", go)
+                said(error) if error else "Your recovery code still works."))
+        self.window.confirm("Delete the copy in your Google account?", "If you forget the password, only the recovery "
+                            "code you wrote down will help.", "Delete", go)
 
     def ask(self, action, drive, **extra):
         def done(info, error):
@@ -789,21 +790,19 @@ class SwitchPage(Page):
 
     def build(self):
         if self.ready:
-            group = self.group("3. Set your new password", "The drive is empty and ready for files. It works on both "
-                               "Ubuntu and Windows.")
-            item = row(self.drive.name, "You also get a recovery code", "object-select-symbolic")
+            group = self.group("3. Set your new password")
+            item = row(self.drive.name, icon="object-select-symbolic")
             item.add_suffix(button("Set a password", style="suggested-action", run=self.set_password))
             group.add(item)
-            group = self.group("4. Copy your files back", "Then make a new backup plan on the first page. Plans "
-                               "and synced folders from before the reset no longer run, so delete them there.")
+            group = self.group("4. Copy your files back", "Old backup plans and syncs no longer run, so make "
+                               "new ones.")
             group.add(button("Done", run=lambda: self.window.back("You are all set")))
             return
-        group = self.group("1. Copy your files off the drive", "Resetting erases everything on it. "
-                           "If it is locked, unlock it with Toolkit first.")
+        group = self.group("1. Copy your files off the drive", "The reset erases everything. "
+                           "If the drive is locked, unlock it in Toolkit first.")
         self.copied = SwitchRow(title="I have a copy of everything I need", subtitle=self.on_it())
         group.add(self.copied)
-        group = self.group("2. Reset the drive once", "The PSID is the code of 32 letters and numbers on the drive's "
-                           "label. It proves that the drive is in your hands.")
+        group = self.group("2. Reset the drive once", "The PSID is the 32-character code on the drive's label.")
         self.psid = EntryRow(title="PSID")
         name = next((v.label for v in self.drive.volumes), "") or "StowLock"
         self.label = EntryRow(title="Name for the empty drive", text="".join(
@@ -816,7 +815,7 @@ class SwitchPage(Page):
         psid, label = self.psid.get_text(), self.label.get_text().strip()
         try:
             if not self.copied.get_active():
-                raise ValueError("copy your files first, then turn on the switch. Nothing was changed")
+                raise ValueError("copy your files first, then turn on the switch")
             google.clean_psid(psid)
             prepare.check(label)
         except (ValueError, drives.DriveError, google.GoogleError) as error:
@@ -824,9 +823,10 @@ class SwitchPage(Page):
             return
         entry = Gtk.Entry(activates_default=True, placeholder_text="ERASE")
         entry.update_property([Gtk.AccessibleProperty.LABEL], ["Type ERASE"])
-        ask(self.window, f"Erase {self.drive.name}?", f"{self.on_it()}. Every file on it is destroyed and cannot be "
-            "brought back. Type ERASE to go on.", "Erase everything", lambda: self.reset(psid, label, entry.get_text().strip()),
-            danger=True, extra=entry)
+        ask(self.window, f"Erase {self.drive.name}?", f"{self.on_it()}. Every file on it is destroyed for good. "
+            "Type ERASE to go on.", "Erase everything", lambda: self.reset(psid, label, entry.get_text().strip()),
+            danger=True, extra=entry, check=lambda: "" if entry.get_text().strip() == "ERASE" else
+            "Type ERASE in capital letters")
 
     def reset(self, psid, label, word):
         def done(_, error):
@@ -836,9 +836,6 @@ class SwitchPage(Page):
                 return
             self.ready = True
             self.fill()
-        if word != "ERASE":
-            self.window.toast("Nothing was erased")
-            return
         self.window.wait("Resetting the drive. Do not unplug it", lambda: security.request(
             "erase", self.drive.path, serial=self.drive.serial, psid=psid, label=label, confirm=word), done)
 
@@ -862,10 +859,8 @@ class SetupPage(Page):
         old = mine or card or {"name": "" if known == "Unknown" else known, "email": ""}
         if card:
             group = self.group(f"Welcome back, {clean(card['name'])}", "Your drive is already set up on "
-                               f"{clean(' and '.join(card['computers']))}. This system gets its own backup plan, and "
-                               "its backups are kept apart on the drive. Your drive password is the same on both.")
-        group = self.group("About you", "Kept on this computer and on the drives you back up to, never online. "
-                           "There is no account to sign in to.")
+                               f"{clean(' and '.join(card['computers']))}. This system gets its own backups.")
+        group = self.group("About you", "Kept on this computer and your drives, never online.")
         self.name = EntryRow(title="Name", text=old["name"])
         self.email = EntryRow(title="Email (optional)", text=old["email"])
         group.add(self.name)
@@ -875,8 +870,7 @@ class SetupPage(Page):
             group = self.group("Your drive")
             self.drive = DriveChoice(mounted)
             self.backup = SwitchRow(title="Back up my folders", active=True)
-            self.mirror = SwitchRow(title="Create a Mirror folder",
-                                        subtitle="A folder in your home kept the same on the drive")
+            self.mirror = SwitchRow(title="Create a Mirror folder")
             group.add(self.drive)
             group.add(self.backup)
             group.add(self.mirror)
@@ -887,7 +881,7 @@ class SetupPage(Page):
             self.body.add(self.folders)
         else:
             group = self.group("Your drive")
-            item = row("No drive connected", "Plug one in now, or finish and add it later")
+            item = row("No drive connected", "You can add one later")
             item.add_suffix(button("Look again", run=lambda: self.window.refresh(self.fill)))
             group.add(item)
         self.group().add(button("Finish", style="suggested-action", run=self.finish))
@@ -958,7 +952,7 @@ class Window(Adw.ApplicationWindow):
     def _closing(self, _):
         if self.running:
             self.confirm("Stop the work in progress?",
-                         "Files already copied are safe and the rest is copied next time.",
+                         "The rest is copied next time.",
                          "Close", self.destroy)
             return True
         GLib.source_remove(self.timer)
@@ -1087,8 +1081,8 @@ class Window(Adw.ApplicationWindow):
                 return True
             if isinstance(error, sync.TooManyDeletions):
                 self.confirm("Delete these files on the other side too?",
-                             f"{error.count} files are missing from the {error.side}. If you go on, "
-                             "the other copies move to the Archive folder on the drive.",
+                             f"{error.count} files are missing from the {error.side}. The other copies "
+                             "move to Archive on the drive.",
                              "Delete", lambda: self.run_job(job, True))
                 return True
             return False
@@ -1109,7 +1103,7 @@ class Window(Adw.ApplicationWindow):
         def go():
             jobs.remove(job["id"])
             self.refresh()
-        self.confirm(f"Remove {job['name']}?", "The job stops. No files are deleted.", "Remove", go)
+        self.confirm(f"Remove {job['name']}?", "No files are deleted.", "Remove", go)
 
     def switch_theme(self, name):
         apply_theme(name)

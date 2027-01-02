@@ -37,9 +37,8 @@ OPENS = ("unlock", "recover", "erase")  # the files can be read afterwards
 SUPPORTED = re.compile(r"(seagate|lacie)\b|.*\bMQ01ABU\d{3}B?W\b", re.I)
 # Models on which changing settings has been tried on real hardware.
 TESTED_MODELS = ()
-UNTESTED = ("StowLock's password features have been tested on a simulated drive, but not yet on a real one of "
-            "this model. In the worst case the drive becomes unusable and its files are lost, so go on only "
-            "if you have a copy of them somewhere else.")
+UNTESTED = ("Not yet tested on a real drive of this model. In the worst case the drive and its files are lost, "
+            "so keep a copy somewhere else.")
 BLKRRPART = 0x125F
 
 
@@ -136,7 +135,7 @@ def perform(request, open_transport=WindowsTransport if WINDOWS else SgTransport
     path = request.get("device")
     device = check(path)
     if request.get("serial") and (device.get("serial") or "").strip() != request["serial"]:
-        raise SecurityError("another drive is connected in its place. Nothing was changed")
+        raise SecurityError("another drive is connected in its place")
     if action == "health":
         return health.read(path)
     model = (device.get("model") or "").strip()
@@ -312,7 +311,7 @@ def _ask_helper(message):
 def check_new(password, again):
     """Refuse a new password that is mistyped, too long or easy to guess, before the drive is touched."""
     if password != again:
-        raise ValueError("the two new passwords are different")
+        raise ValueError("the two new passwords do not match")
     password_bytes(password)
     score, tip = strength(password)
     if score < 2:

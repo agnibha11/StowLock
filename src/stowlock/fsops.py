@@ -274,8 +274,7 @@ def no_links(root, *paths):
         for name in os.path.relpath(path, root).split(os.sep):
             part = os.path.join(part, name)
             if exists(part) and not _own(os.lstat(part)):
-                raise NotADirectoryError(f"{part} is a link or a file, where StowLock keeps a folder. "
-                                         "Nothing was changed")
+                raise NotADirectoryError(f"{part} is a link or a file, where StowLock keeps a folder")
 
 
 def load(path, room):

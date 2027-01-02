@@ -94,7 +94,7 @@ def new_recovery_code():
           "It is shown only now. Anyone who has it can open the drive.\n"
           "If you lose both the password and this code, the files are gone for good.\n")
     if ask("Type the last five characters of the code you saved").upper() != code[-5:]:
-        raise SecurityError("that does not match the code; nothing was changed")
+        raise SecurityError("that does not match the code")
     return code
 
 
@@ -342,13 +342,12 @@ def cmd_service(args):
 FINISHED = {  # what to say after each step that worked
     "unlock": ("The drive is unlocked", "It stays open until you unplug it."),
     "lock": ("The drive is locked", "It opens with the password or the recovery code."),
-    "recover": ("Your new password is set", "The drive is unlocked. The recovery code still works, so keep it."),
+    "recover": ("Your new password is set", "The drive is unlocked. Your recovery code still works."),
     "recovery-code": ("The new recovery code works", "The old one no longer opens the drive."),
-    "enable": ("The password is set", "The drive asks for it the next time it is connected. Unlock it with StowLock. "
-                                      "Seagate's own software may not accept a password set here."),
-    "change": ("The password is changed", "The drive asks for the new one the next time it is connected. "
-                                          "The recovery code still works, so keep it."),
-    "disable": ("The password is removed", "The drive no longer asks for one. Your files stay.")}
+    "enable": ("The password is set", "The drive asks for it the next time it is connected. Unlock it with StowLock, "
+                                      "not with Seagate's software."),
+    "change": ("The password is changed", "Your recovery code still works."),
+    "disable": ("The password is removed",)}
 
 
 def describe(info, action="status"):
@@ -363,9 +362,9 @@ def describe(info, action="status"):
                                           else "on, unless you have removed the password"),
                  "Right now: " + ("locked" if info["locked"] else "unlocked")]
         if not info["tested"]:
-            lines.append("StowLock's password features have not been tested on a real drive of this model yet.")
+            lines.append("Not yet tested on a real drive of this model.")
     if info.get("replug_hint"):
-        lines.append("It can take a few seconds until the files appear.")
+        lines.append("Your files appear in a few seconds.")
     return lines
 
 
@@ -387,7 +386,7 @@ def cmd_google(args, device):
         code = recovery.parse(read_password("Recovery code: "))
         psid = google.clean_psid(ask("PSID from the drive's label"))
         if google.clean_psid(ask("Type the PSID again")) != psid:
-            raise SecurityError("the two PSIDs differ; nothing was saved")
+            raise SecurityError("the two PSIDs do not match")
         print("Sign in to Google in your browser to go on.")
         google.save(code, psid, serial)
         print("Saved. To use it you need this Google account and the PSID, so keep a copy of the PSID\n"
@@ -417,7 +416,7 @@ def cmd_security(args):
         if args.action != "erase":
             show(security.UNTESTED)
             if ask("Type I HAVE A COPY to go on") != "I HAVE A COPY":
-                raise SecurityError("stopped; nothing was changed")
+                raise SecurityError("stopped")
             extra["has_copy"] = True
     if args.action in ("unlock", "lock"):
         extra["password"] = read_password()
@@ -440,7 +439,7 @@ def cmd_security(args):
         extra["psid"] = ask("PSID")
         extra["confirm"] = ask("Type ERASE to destroy all files on the drive")
         if extra["confirm"] != "ERASE":
-            raise SecurityError("stopped; nothing was erased")
+            raise SecurityError("stopped")
         extra["label"] = ask("Name for the empty drive, up to 11 letters", "StowLock")
     elif args.action == "change":
         extra["password"] = read_password("Current drive password: ")

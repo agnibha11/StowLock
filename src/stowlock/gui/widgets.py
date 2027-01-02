@@ -272,29 +272,39 @@ class NumberRow(Adw.ActionRow):
         return self.number.get_value()
 
 
-def ask(parent, title, text, action=None, run=None, danger=False, extra=None):
-    """A message with OK, or a question with Cancel and an action button."""
+def ask(parent, title, text, action=None, run=None, danger=False, extra=None, check=None):
+    """A message with OK, or a question with Cancel and an action button.
+
+    check() may return what is wrong with the typed text. The question then stays open and shows it.
+    """
     dialog = Gtk.Window(transient_for=parent, modal=True, resizable=False, title=clean(title))
     dialog.set_titlebar(Gtk.Box(visible=False))
     dialog.add_css_class("message")
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24,
                   margin_bottom=24, margin_start=24, margin_end=24, css_classes=["rise"])
-    for words, style in ((title, "title-3"), (text, None)):
+    for words, style in filter(all, ((title, "title-3"), (text, "body"))):
         label = Gtk.Label(label=clean(words), wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44,
-                          selectable=not style, justify=Gtk.Justification.CENTER, focusable=False)
+                          selectable=style == "body", justify=Gtk.Justification.CENTER, focusable=False)
         label.set_attributes(NO_HYPHENS)
-        if style:
-            label.add_css_class(style)
-        elif sum(1 + len(line) // 44 for line in words.splitlines()) > 16:  # the buttons must stay on the screen
+        label.add_css_class(style)
+        if style == "body" and sum(1 + len(line) // 44 for line in words.splitlines()) > 16:  # the buttons must stay on the screen
             label = Gtk.ScrolledWindow(child=label, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                        propagate_natural_width=True, min_content_height=340)
         box.append(label)
     if extra:
         box.append(extra)
 
+    wrong = Gtk.Label(wrap=True, max_width_chars=44, justify=Gtk.Justification.CENTER, visible=False,
+                      css_classes=["error"], accessible_role=Gtk.AccessibleRole.ALERT)
+    box.append(wrong)
+
     def go():
-        dialog.close()
-        run()
+        problem = check() if check else ""
+        wrong.set_label(clean(problem))
+        wrong.set_visible(bool(problem))
+        if not problem:
+            dialog.close()
+            run()
     buttons = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, homogeneous=True)
     buttons.append(button("Cancel" if action else "OK", run=dialog.close))
     if action:

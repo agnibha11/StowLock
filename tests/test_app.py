@@ -659,7 +659,7 @@ def test_every_new_password_must_be_hard_to_guess(pc, monkeypatch, weak):
     """Also after a forgotten one, and from the terminal."""
     with pytest.raises((ValueError, security.SecurityError)):
         security.check_new(weak, weak)
-    with pytest.raises(ValueError, match="different"):
+    with pytest.raises(ValueError, match="do not match"):
         security.check_new("correct horse battery", "correct horse batterz")
     security.check_new("correct horse battery", "correct horse battery")
     monkeypatch.setattr(cli, "read_password", lambda *_: weak)

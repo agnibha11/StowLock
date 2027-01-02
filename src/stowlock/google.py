@@ -19,6 +19,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from . import signin
 from .opal import recovery
 
 
@@ -135,15 +136,17 @@ class _Back(BaseHTTPRequestHandler):
 
     def do_GET(self):
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
-        ours = hmac.compare_digest(query.get("state", "").encode(), self.server.state.encode())
-        if ours and ("code" in query or "error" in query):
+        ours = hmac.compare_digest(query.get("state", "").encode(), self.server.state.encode()) \
+            and ("code" in query or "error" in query)
+        if ours:
             self.server.answer = query
-        text = "You can close this page and go back to StowLock." if ours else "Not found"
+        headers, body = signin.page("code" in query) if ours else ({"Content-Type": "text/plain"}, b"Not found")
         self.send_response(200 if ours else 404)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in {**headers, "Content-Length": len(body), "Referrer-Policy": "no-referrer",
+                            "X-Content-Type-Options": "nosniff"}.items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(text.encode())
+        self.wfile.write(body)
 
     def log_message(self, *_):
         pass  # the address holds a sign-in code
@@ -169,7 +172,7 @@ class Account:
             end = time.monotonic() + wait
             while server.answer is None:
                 if time.monotonic() > end:
-                    raise GoogleError("signing in took too long. Nothing was changed")
+                    raise GoogleError("signing in took too long")
                 server.handle_request()
         if "code" not in server.answer:
             raise GoogleError("signing in to Google was cancelled")

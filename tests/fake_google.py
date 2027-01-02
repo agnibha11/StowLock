@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class FakeGoogle:
     def __init__(self, google, patch):
-        self.files, self.deny, self.damage, self.calls, self.number = {}, False, False, [], 0
+        self.files, self.deny, self.damage, self.calls, self.number, self.pages = {}, False, False, [], 0, []
         self.challenge = self.back = None
         outer = self
 
@@ -46,10 +46,13 @@ class FakeGoogle:
             for query in ({"state": "forged", "code": "evil"}, {"state": asked["state"], **(
                     {"error": "access_denied"} if self.deny else {"code": "good"})}):
                 try:
-                    urllib.request.urlopen(f"{self.back}/?{urllib.parse.urlencode(query)}", timeout=5).read()
+                    came = urllib.request.urlopen(f"{self.back}/?{urllib.parse.urlencode(query)}", timeout=5)
                 except urllib.error.HTTPError as error:
                     assert error.code == 404 and query["state"] == "forged"
-        threading.Thread(target=visit, daemon=True).start()
+                    came = error
+                self.pages.append((came.getcode(), came.headers, came.read().decode()))
+        self.visit = threading.Thread(target=visit, daemon=True)
+        self.visit.start()
         return True
 
     def answer(self, method, path, headers, body):

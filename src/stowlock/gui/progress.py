@@ -39,7 +39,7 @@ class ProgressWindow(Adw.Window):
         self.bar = Gtk.ProgressBar(show_text=True, text="", pulse_step=0.02)
         self.smooth, self.logo = Smooth(self.bar), Loader(44)
         self.bar.update_property([Gtk.AccessibleProperty.LABEL], ["Backup progress"])
-        self.amount = Gtk.Label(label=clean(f"Looking through your folders for changes on {drive}"), **long)
+        self.amount = Gtk.Label(label=clean("Looking for changes"), **long)
         self.file = Gtk.Label(label="", xalign=0, ellipsize=2, max_width_chars=44)  # 2: in the middle
         self.file.add_css_class("dim-label")
         self.close_button = button("Hide", run=self.close)

@@ -20,7 +20,7 @@ MARKER = fsops.PREFIX + "job"
 class TooManyDeletions(Exception):
     def __init__(self, count, side):
         self.count, self.side = count, side
-        super().__init__(f"{count} files are missing from the {side}. Nothing was changed. "
+        super().__init__(f"{count} files are missing from the {side}. "
                          "If you deleted them on purpose, confirm the deletion")
 
 
@@ -40,7 +40,7 @@ def check_mark(folder, job_id):
     except (FileNotFoundError, NotADirectoryError):
         owner = ""
     if owner != job_id and re.fullmatch("[0-9a-f]{8}", owner):  # not what a cut-off write leaves behind
-        raise FileExistsError(f"the folder {system.short(folder)} belongs to another job. Nothing was changed")
+        raise FileExistsError(f"the folder {system.short(folder)} belongs to another job")
     return owner == job_id
 
 
@@ -53,7 +53,7 @@ def claim(mount, folder, job_id, finished):
     if check_mark(folder, job_id):
         return False
     if finished:
-        raise FileNotFoundError(f"the folder {system.short(folder)} is missing. Nothing was changed")
+        raise FileNotFoundError(f"the folder {system.short(folder)} is missing")
     mark(mount, folder, job_id)
     return True
 
@@ -121,9 +121,9 @@ class Syncer:
     def run(self, allow_deletes=False, progress=None, now=None):
         computer, drive = self.roots
         if not os.path.isdir(computer):
-            raise FileNotFoundError(f"the folder {system.short(computer)} is missing. Nothing was changed")
+            raise FileNotFoundError(f"the folder {system.short(computer)} is missing")
         if not check_mark(drive, self.job_id):
-            raise FileNotFoundError(f"the folder {system.short(drive)} is missing. Nothing was changed")
+            raise FileNotFoundError(f"the folder {system.short(drive)} is missing")
         for root in self.roots:
             fsops.remove_stale_temps(root)
         scans = [fsops.scan(root, self.patterns) for root in self.roots]

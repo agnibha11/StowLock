@@ -557,7 +557,7 @@ def test_each_step_says_what_it_did():
     info = dict(supported=True, locking_enabled=True, locked=False, tested=True)
     for action in security.ACTIONS:
         first, *rest = cli.describe(info, action)
-        assert rest and ("unless" in first) == (action in ("status", "erase")), action
+        assert bool(rest) == (action != "disable") and ("unless" in first) == (action in ("status", "erase")), action
     assert "few seconds" in cli.describe({**info, "replug_hint": True}, "unlock")[-1]
     assert len(cli.describe({**info, "supported": False}, "unlock")) == 1
 

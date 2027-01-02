@@ -112,6 +112,15 @@ def dialog():
     return [w for w in Gtk.Window.list_toplevels() if w.get_modal() and w.get_visible()][-1]
 
 
+def stays_open(box, texts, words):
+    """A typing mistake is explained in the question itself, which keeps what was typed."""
+    assert dialog() is box, "the question stays open"
+    assert [w.get_text() for w in walk(box) if isinstance(w, (Gtk.PasswordEntry, Gtk.Entry))] == list(texts)
+    shown, = (w.get_label() for w in walk(box) if isinstance(w, Gtk.Label) and w.has_css_class("error") and w.get_mapped())
+    assert words in shown, shown
+    press("Cancel", box)
+
+
 def progress():
     return [w for w in Gtk.Window.list_toplevels() if isinstance(w, ProgressWindow) and w.get_visible()]
 
@@ -267,29 +276,43 @@ def script():
             yield 300
             assert asked == [("unlock", {"password": "secret"})], asked
             press("OK", dialog())
-            for typed, sent in (("nonsense", 1), (recovery.new(), 2)):
+            press("Unlock")
+            yield 300
+            press("Unlock", dialog())
+            yield 200
+            stays_open(dialog(), [""], "Type the password")
+            yield 200
+            code = recovery.new()
+            for typed, again, wrong in (("nonsense", strong, "not a complete recovery code"),
+                                        (code, strong + "r", "do not match"), (code, strong, None)):
                 press("Use recovery code")
                 yield 300
                 box = dialog()
                 shoot("5-recover")
                 fields = [w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)]
-                for field, text in zip(fields, (typed, strong, strong)):
+                for field, text in zip(fields, (typed, strong, again)):
                     field.set_text(text)
                 press("Recover", box)
                 yield 300
-                assert len(asked) == sent, asked
-                press("OK", dialog())
+                assert len(asked) == (1 if wrong else 2), asked
+                if wrong:
+                    shoot("5-recover-mistyped")
+                    stays_open(box, (typed, strong, again), wrong)
+                else:
+                    press("OK", dialog())
                 yield 200
             assert asked[1] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": strong})
             page = window.pages[-1]
             del asked[2:]
             new = strong
             for name, texts, ticked, action, sent in (
-                    ("Set", ("aB3dE6g8", new, new), False, "Next", None),
-                    ("Set", ("x" * 33, new, new), True, "Next", None),
-                    ("Set", ("aB3dE6g8", "abc", "abc"), True, "Next", None),
+                    ("Set", ("aB3dE6g8", new, new), False, "Next", "Tick the box"),
+                    ("Set", ("x" * 33, new, new), True, "Next", "secure code (SID)"),
+                    ("Set", ("aB3dE6g8", "abc", "abc"), True, "Next", "too easy to guess"),
+                    ("Set", ("aB3dE6g8", new, new + "s"), True, "Next", "do not match"),
                     ("Set", ("aB3dE6g8", new, new), True, "Next", ("enable", dict(sid="aB3dE6g8", password=new))),
-                    ("Change", ("old", "12345678", "12345678"), True, "Change", None),
+                    ("Change", ("old", "12345678", "12345678"), True, "Change", "too easy to guess"),
+                    ("Change", ("", new, new), True, "Change", "password is empty"),
                     ("Change", ("old", new, new), True, "Change", ("change", dict(password="old", new_password=new))),
                     ("Create", ("old",), True, "Next", ("recovery-code", dict(password="old"))),
                     ("Remove", ("old",), True, "Remove", ("disable", dict(password="old")))):
@@ -303,27 +326,36 @@ def script():
                 next(w for w in walk(box) if isinstance(w, Gtk.CheckButton)).set_active(ticked)
                 press(action, box)
                 yield 400
-                if sent and action == "Next":
+                if isinstance(sent, str):
+                    stays_open(box, texts, sent)
+                    yield 200
+                    assert not asked[2:], asked
+                    continue
+                if action == "Next":
                     box = dialog()
                     shoot("5-code")
                     code = next(w.get_label() for w in walk(box) if isinstance(w, Gtk.Label) and w.get_selectable()
                                 and w.get_label().count("-") == 4)
                     sent[1]["recovery_code"] = code
-                    next(w for w in walk(box) if isinstance(w, Gtk.PasswordEntry)).set_text(code[-5:].lower())
+                    last = next(w for w in walk(box) if isinstance(w, Gtk.PasswordEntry))
+                    last.set_text("WRONG")
+                    press("I saved it", box)
+                    yield 200
+                    assert dialog() is box and not asked[2:], "the code stays on the screen until it was typed"
+                    last.set_text(code[-5:].lower())
                     press("I saved it", box)
                     yield 400
                 press("OK", dialog())
                 yield 200
-                if sent:
-                    sent[1]["has_copy"] = True
-                assert asked[2:] == ([sent] if sent else []), (name, asked)
+                sent[1]["has_copy"] = True
+                assert asked[2:] == [sent], (name, asked)
                 del asked[2:]
             one, window.drives = window.drives, [drives.Drive("/dev/sdy", "SanDisk Ultra", "y", 10**10, True, [volume])]
             page.drives_changed()  # the page follows when drives are swapped while it is open
             yield 300
             shoot("5-other-drive")
             labels = [w.get_label() for w in walk(page.body) if isinstance(w, Gtk.Label)]
-            assert "This drive cannot have a password" in labels
+            assert "Not a self-encrypting drive" in labels
             assert not {"Set", "Change", "Start"} & {w.get_label() for w in walk(page.body) if isinstance(w, Gtk.Button)}
             window.drives = one
             page.fill()
@@ -353,9 +385,13 @@ def script():
                 if word:
                     shoot("5-switch-confirm")
                     assert dialog().get_focus().get_ancestor(Gtk.Entry)
-                    next(w for w in walk(dialog()) if isinstance(w, Gtk.Entry)).set_text(word)
-                    press("Erase everything", dialog())
+                    box = dialog()
+                    next(w for w in walk(box) if isinstance(w, Gtk.Entry)).set_text(word)
+                    press("Erase everything", box)
                     yield 500
+                    if not count:
+                        stays_open(box, [word], "Type ERASE")
+                        yield 200
                 else:
                     press("OK", dialog())
                     yield 200
@@ -377,8 +413,12 @@ def script():
             yield 300
             shoot("5-google")
             psid = "ABCD1234EFGH5678JKLM9012NPQR3456"
-            for name, texts, count in (("Save", (typed, psid, "1234"), 0), ("Save", (typed, psid.lower(), psid), 1),
-                                       ("Forgot password?", (psid, strong, strong), 1)):
+            for name, texts, count, wrong in (
+                    ("Save", (typed, psid, "1234"), 0, "PSID is 32 letters"),
+                    ("Save", (typed, psid, psid[:-1] + "7"), 0, "do not match"),
+                    ("Save", (typed, psid.lower(), psid), 1, None),
+                    ("Forgot password?", (psid, strong, strong + "r"), 1, "do not match"),
+                    ("Forgot password?", (psid, strong, strong), 1, None)):
                 press(name, page)
                 yield 300
                 box = dialog()
@@ -388,7 +428,11 @@ def script():
                 press("Sign in to Google", box)
                 yield 400
                 assert len(kept) == count, (name, kept)
-                press("OK", dialog())
+                if wrong:
+                    shoot("5-google-mistyped")
+                    stays_open(box, texts, wrong)
+                else:
+                    press("OK", dialog())
                 yield 200
             assert kept == [(recovery.parse(typed), psid, "x")], kept
             assert asked[2] == ("recover", {"recovery_code": recovery.parse(typed), "new_password": strong}), asked
