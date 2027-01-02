@@ -172,7 +172,7 @@ class ProgressWindow(Adw.Window):
 
 
 def main(name, drive):
-    if not Gtk.init_check():
+    if not Gtk.init_check() or not Gdk.Display.get_default():  # only the first call would tell, and the import makes it
         return NO_WINDOW
     Adw.init()
     animate_windows()

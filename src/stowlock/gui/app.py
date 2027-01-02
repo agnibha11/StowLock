@@ -1416,6 +1416,8 @@ class App(Adw.Application):
 
 
 def main(arrived=False):
+    if not Gtk.init_check() or not Gdk.Display.get_default():
+        raise jobs.JobError("the window needs a desktop. All commands work without it")
     app = App()
     if WINDOWS:
         if not own.when_shown(lambda: GLib.idle_add(lambda: app.activate() and False)):

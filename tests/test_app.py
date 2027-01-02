@@ -277,6 +277,18 @@ def test_exit_stops_a_backup_in_progress(pc, monkeypatch):
     assert cli.main(["run", "B"]) == 0, "someone asked for this one"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="there is always a screen")
+def test_without_a_screen_the_windows_say_so(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env.update(GDK_BACKEND="x11", XDG_CONFIG_HOME=str(tmp_path), XDG_STATE_HOME=str(tmp_path),
+               PYTHONPATH=os.path.join(os.path.dirname(__file__), "..", "src"))
+    done = subprocess.run([sys.executable, "-m", "stowlock.gui.progress", "A", "Stick"], env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == popup.NO_WINDOW, done.stderr
+    done = subprocess.run([sys.executable, "-m", "stowlock", "gui"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "All commands work without it" in done.stderr
+
+
 def test_a_new_progress_window_replaces_the_one_before(monkeypatch):
     real = popup.subprocess.Popen
     monkeypatch.setattr(popup.subprocess, "Popen", lambda args, **more: real(
