@@ -1155,7 +1155,7 @@ class Window(Adw.ApplicationWindow):
     def _show(self):
         """Backups that start while nobody can see this window show their progress in a small one."""
         surface = self.get_surface()
-        if not surface:
+        if not surface or not self.get_mapped():
             return  # it is closing
         hidden = Gdk.ToplevelState.MINIMIZED | getattr(Gdk.ToplevelState, "SUSPENDED", 0)
         self.notice.show(not surface.get_state() & hidden)

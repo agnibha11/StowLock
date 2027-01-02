@@ -512,6 +512,7 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
+    yield from until(lambda: page.sizes)
     assert len(page.runs) == 3 and len(page.sizes) == 122, (page.runs, page.sizes)
     assert page.whole.get_subtitle() == "122 files (142 B), to the original folders", page.whole.get_subtitle()
     shoot("6-restore")
@@ -532,6 +533,7 @@ def script():
     assert not page.ticked and not page.original.get_sensitive()
     page.version.set_selected(1)
     yield 500
+    yield from until(lambda: page.sizes)
     page.search.entry.set_text("note")
     yield 200
     assert len(page.rows) == 1
@@ -550,9 +552,11 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
+    yield from until(lambda: page.sizes)
     os.unlink(slow := docs + "/Slow/7")
     page.version.set_selected(1)
     yield 500
+    yield from until(lambda: page.sizes)
     press("Restore everything", page)
     yield 300
     shoot("6-restore-everything")
@@ -570,6 +574,7 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
+    yield from until(lambda: page.sizes)
     shoot("6-restore-elsewhere")
     assert "not in a backup plan" in page.whole.get_subtitle() and not page.everything.get_sensitive()
     page.all.set_active(True)
