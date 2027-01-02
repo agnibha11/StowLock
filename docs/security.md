@@ -31,7 +31,8 @@ This page describes how StowLock protects your drive and your computer, and the 
 ## Files on a drive
 
 StowLock treats everything on a drive as untrusted, as someone else may have changed it. Backups, sync and
-restore never follow links that lead out of their own folders. A damaged or forged backup list is
+restore never follow links that lead out of their own folders, even if a folder is replaced by a link while it is
+being copied. A damaged or forged backup list is
 set aside, and the next backup continues without it. This includes lists designed to exhaust the computer's memory
 or to run endlessly. File names that Windows does not support are reported and skipped. Restoring puts files back only
 into folders that are in your settings, or into one that you choose. Restored files never receive special
@@ -54,8 +55,11 @@ StowLock is checked against published flaws of drive and backup software:
 | A background service with an unquoted path starts another program | [CVE-2025-9043](https://www.cve.org/CVERecord?id=CVE-2025-9043), Seagate Toolkit | There is no such service, and every path is quoted |
 | Keys are derived from passwords with a weak method | [CVE-2021-36750](https://www.cve.org/CVERecord?id=CVE-2021-36750), ENC DataVault, sold with USB drives of several brands | scrypt, with a different result on every drive |
 | Links cause a restore to write outside its folder | [CVE-2025-8612](https://www.cve.org/CVERecord?id=CVE-2025-8612), AOMEI Backupper | Such links are refused, and restoring runs without administrator rights |
+| A folder that is replaced by a link during a copy leads to other files | [CVE-2026-53797](https://www.cve.org/CVERecord?id=CVE-2026-53797), rsync | Each folder stays open while it is used, and links in its place are refused. A test replaces a folder at every step |
 | OpenSSL reads settings from a folder that any user can create | [CVE-2020-10138](https://www.cve.org/CVERecord?id=CVE-2020-10138), Acronis Cyber Backup | It looks only in StowLock's own folder |
 | A privileged service reads commands from a file that any user can change | [CVE-2026-1995](https://www.cve.org/CVERecord?id=CVE-2026-1995), IDrive | There is no such service, and the helper takes its request only through the private channel |
+| The unpacked installer can be replaced before it receives administrator rights | [CVE-2026-100282](https://www.cve.org/CVERecord?id=CVE-2026-100282), WD Drive Utilities and WD Security | Only administrators can change the unpacked installer, which a test confirms |
+| One permission is reused for other requests | [CVE-2026-41048](https://www.cve.org/CVERecord?id=CVE-2026-41048), qSnapper | The system asks again for each request |
 | A packed program loads code from a folder chosen by another program | [GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr), PyInstaller | StowLock uses a packaging mode that is not affected, which a test confirms |
 | In a custom installation folder, other users can change a program that runs with full rights | [CVE-2026-16157](https://www.cve.org/CVERecord?id=CVE-2026-16157), Duplicati | The installer accepts only Windows' protected folder for programs |
 | A drive's name that starts with a dash is interpreted as a command | [CVE-2026-111581](https://www.cve.org/CVERecord?id=CVE-2026-111581), libblockdev, which Ubuntu uses for drives | Such names are refused |

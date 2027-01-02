@@ -1,4 +1,5 @@
 # Put libraries next to the installer, as a careless download folder could have them, and see that none is used.
+# Then see that only administrators can change what it has unpacked and runs.
 #   installer_check.ps1 SETUP
 param([string] $setup)
 $ErrorActionPreference = 'Stop'
@@ -43,4 +44,14 @@ $careless = @(Libraries "$folder\careless.exe" | Where-Object { $_ -like "$folde
 "another program took: $careless"
 if (-not $careless) { throw 'the trap itself does not work' }
 if ($taken) { throw 'the installer used a planted library' }
+$null = Start-Process $setup
+Start-Sleep 6
+$unpacked = @(Get-Process | Where-Object { $_.Path -like '*\is-*.tmp\*.tmp' })
+if (-not $unpacked) { throw 'the installer did not unpack itself' }
+$rules = @($unpacked | ForEach-Object { (Get-Acl (Split-Path $_.Path)).Access } | Where-Object { $_.AccessControlType -eq 'Allow' })
+$unpacked | Stop-Process -Force
+$rules | ForEach-Object { "  $($_.IdentityReference): $($_.FileSystemRights)" }
+$open = @($rules | Where-Object { ($_.FileSystemRights.value__ -band 0x500D0156) -and  # write, delete, change who may do that
+  $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-32-544', 'S-1-5-18' })
+if ($open) { throw 'others can change the unpacked installer' }
 'PASSED'

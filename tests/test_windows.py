@@ -270,6 +270,42 @@ def test_watching_never_stands_in_the_way(disk, tmp_path):
 
 
 @windows
+def test_a_drive_that_is_mounted_in_a_folder(disk, tmp_path):
+    mount, place, docs = current(disk).volumes[0].mount, tmp_path / "mounted", tmp_path / "docs"
+    place.mkdir()
+    (docs / "sub").mkdir(parents=True)
+    for name in "one.txt", "sub/two.txt":
+        (docs / name).write_text(name)
+    volume = subprocess.run(["mountvol", mount, "/L"], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["mountvol", str(place), volume], check=True, capture_output=True)
+    try:
+        for root in str(place), mount, mount.rstrip("\\") + "\\", volume:  # files directly in the top folder too
+            source, name = (str(docs), "one.txt"), "top.txt"
+            assert fsops.put(source, root, name)
+            assert fsops.put((root, name), root, "deep/er/" + name)
+            (docs / "one.txt").write_text("changed " + root)
+            assert fsops.put(source, root, name)
+            with open(mount + name) as file:
+                assert file.read() == "changed " + root
+            assert not [n for n in os.listdir(mount) if n.startswith(".stowlock-tmp")]
+            fsops.remove_tree(root, "deep")
+            fsops.remove(mount + name)
+            assert not {"deep", name} & set(os.listdir(mount))
+            with pytest.raises(FileNotFoundError) as error, fsops.Folder(root) as folder:
+                os.rmdir(folder.at("none"))
+            assert error.value.filename == os.path.join(root, "none")
+        back = tmp_path / "back"
+        store = BackupSet(str(place / "set"))
+        store.run([str(docs)])
+        assert store.restore(target=str(back)).copied == 2
+        assert (back / "docs/sub/two.txt").read_text() == "sub/two.txt"
+        fsops.remove_tree(str(place), "set")
+    finally:
+        subprocess.run(["mountvol", str(place), "/D"], check=True, capture_output=True)
+    assert "set" not in os.listdir(mount) and not os.listdir(place)
+
+
+@windows
 def test_backup_sync_and_restore_on_a_windows_drive(disk, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))

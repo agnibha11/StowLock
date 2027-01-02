@@ -201,7 +201,7 @@ class Syncer:
         existing = list(filter(is_stamp, os.listdir(self.archive))) if os.path.isdir(self.archive) else []
         aside = self.base, f"{self.place}/{next_stamp(existing, now)}"
         total, number, finished = len(deletes) + len(copies) + len(clashes), 0, False
-        new = [fsops.Copy(rel, self._path(0, rel), now_[0], None, self._mode(0, None))
+        new = [fsops.Copy(rel, (computer, rel), now_[0], None, self._mode(0, None))
                for rel, source, now_ in copies if source == 0 and now_[1] is None]
         fresh = {file.rel for file in new}
         copies = [item for item in copies if item[0] not in fresh]
@@ -269,7 +269,7 @@ class Syncer:
                     continue
                 try:
                     moved = fsops.respell(self.roots[1 - side], old[0], rel, can[1 - side].case_blind)
-                except OSError as error:
+                except (OSError, FileProblem) as error:
                     fsops.stop_if_fatal(error, self.roots[1])
                     if can[1 - side].case_blind:
                         parts = old[0].split("/")
@@ -315,7 +315,7 @@ class Syncer:
 
     def _copy(self, item, base, aside, result, names):
         rel, source, now_ = item
-        copied, placed = fsops.put(self._path(source, rel), self.roots[1 - source], rel,
+        copied, placed = fsops.put((self.roots[source], rel), self.roots[1 - source], rel,
                                    aside, expect=now_[1 - source],
                                    mode=self._mode(source, now_[1 - source]), moved=self.moved)
         if source == 0:
@@ -340,9 +340,10 @@ class Syncer:
             spare = conflict_name(rel, self.SIDES[loser], names)
             names.add(spare)
             # Copy rather than rename, so a failure halfway leaves both originals.
-            first, second = fsops.put(self._path(loser, rel), self.roots[winner], spare, expect=None,
+            mine = self.roots[loser], rel
+            first, second = fsops.put(mine, self.roots[winner], spare, expect=None,
                                       mode=self._mode(loser, now_[winner]), moved=self.moved)
-            kept, twin = fsops.put(self._path(loser, rel), self.roots[loser], spare, expect=None, moved=self.moved)
+            kept, twin = fsops.put(mine, self.roots[loser], spare, expect=None, moved=self.moved)
             self._on_drive(spare, base)
             base[spare] = (second, twin) if winner == 0 else (twin, second)
         self._copy((rel, winner, now_), base, aside, result, names)
