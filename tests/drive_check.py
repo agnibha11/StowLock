@@ -237,11 +237,11 @@ def backups(volume, film):
         time.sleep(0.01)
     run.kill()
     run.wait()
-    there = os.path.lexists(os.path.join(top, "current", full_label(DOCS), "Second film.mkv"))
+    there = os.path.lexists(fsops.at(top, f"current/{full_label(DOCS)}/Second film.mkv"))
     check("it was stopped before the copy was finished", leftovers(top) and not there, (leftovers(top), there))
     result = jobs.run("Test backup")
     check("the next run finishes it, and no half-copied files stay", not result.problems and not leftovers(top), result)
-    found = tree(os.path.join(top, "current", full_label(DOCS)))
+    found = tree(fsops.at(top, f"current/{full_label(DOCS)}"))
     check("the backup on the drive is the same as the folder", not differ(tree(DOCS), found), differ(tree(DOCS), found))
 
 
@@ -372,7 +372,7 @@ def plugged_in(volume):
         done = until(finished, 600)
         check(f"the backup ran by itself and was done {time.time() - seen:.0f} s after the drive was back",
               done and done["ok"] and done["copied"] == 201 and not done["problems"], config.history(3))
-        place = os.path.join(jobs.folder(jobs.get("Test backup"), volume.mount), "current", full_label(DOCS))
+        place = fsops.at(jobs.folder(jobs.get("Test backup"), volume.mount), f"current/{full_label(DOCS)}")
         check("everything on the drive is whole, also what was copied before", not differ(tree(DOCS), tree(place)),
               differ(tree(DOCS), tree(place)))
         write(f"{MIRROR}/live.txt", b"copied by itself")

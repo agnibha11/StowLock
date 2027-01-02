@@ -443,6 +443,21 @@ def test_the_same_file_on_both_sides_and_one_more_on_a_drive_that_ignores_the_ca
 
 
 @on_exfat
+def test_a_deleted_file_leaves_its_name_to_another_on_a_drive_that_ignores_the_case(exfat):
+    """The drive calls it F too. That name must not go back to f once f is gone."""
+    put_in(exfat.pc, {"x/f": "one"})
+    exfat.run()
+    write(exfat.pc, "x/F", "other"), fsops.respell(str(exfat.usb), "x/f", "x/F")
+    for _ in range(2):
+        assert [name for name, _ in exfat.run().problems] == ["x/F"]
+        assert tree(exfat.pc) == {"x/f": "one", "x/F": "other"} and tree(exfat.usb) == {"x/F": "one"}
+    (exfat.pc / "x/f").unlink()
+    for _ in range(3):
+        assert not exfat.run().problems
+        assert tree(exfat.pc) == tree(exfat.usb) == {"x/F": "other"} and exfat.archived() == ["one"]
+
+
+@on_exfat
 @pytest.mark.parametrize("seed", range(int(os.environ.get("SEEDS", 20))))
 def test_random_names_on_a_drive_that_ignores_the_case(tmp_path, seed):
     chance, date = random.Random(seed), 10**9
