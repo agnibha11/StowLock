@@ -33,6 +33,41 @@ def write(root, rel, text, mtime=None):
     return path
 
 
+def kept(store, src):
+    """Where a backup keeps the files of a source: below its whole path."""
+    return pathlib.Path(store) / "current" / backup.full_label(str(src))
+
+
+def as_before(store, sources):
+    """Turn a new backup into one as StowLock 0.8.0 left it."""
+    short = backup.source_labels(sources)
+    root = pathlib.Path(store.root)
+    names = {backup.full_label(source): label for source, label in short.items()}
+
+    def old(rel):
+        label = next(label for label in names if rel.startswith(label + "/"))
+        return names[label] + rel[len(label):]
+    for run in store.runs():
+        data = store.manifest(run)
+        data["files"] = {old(rel): item[:5] for rel, item in data["files"].items()}
+        data["links"] = {old(rel): link for rel, link in data["links"].items()}
+        data["names"] = {old(rel): old(name) for rel, name in data["names"].items()}
+        data["sources"] = {names[label]: source for label, source in data["sources"].items()}
+        store._save_manifest(run, data)
+    for base in (root / "current", *(root / "versions").iterdir()):
+        there = {name: root / f"between {name}" for label, name in names.items() if (base / label).exists()}
+        for label, name in names.items():
+            if name in there:
+                os.rename(base / label, there[name])
+        for label in names:
+            shutil.rmtree(base / label.partition("/")[0], ignore_errors=True)
+        for name, place in there.items():
+            os.rename(place, base / name)
+    os.rename(root / ".manifests", root / "manifests")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(root / "manifests/checked.json")
+
+
 def tree(root):
     found = fsops.scan(str(root), ())
     return {rel: (root / rel).read_text() if e.link is None else ("link", e.link)
@@ -77,7 +112,7 @@ def test_prune_keeps_remaining_versions_restorable(tmp_path):
         if n:
             (src / f"only{n-1}").unlink()
         truth[store.run([str(src)], keep=3)[0]] = tree(src)
-    assert store.runs() == sorted(truth)[-3:]
+    assert len(store.runs()) == 3 and {min(truth), max(truth)} < set(store.runs())
     for run in store.runs():
         out = tmp_path / run
         store.restore(run, target=str(out))
@@ -99,7 +134,7 @@ def test_missing_source_keeps_its_backup(tmp_path):
     os.rename(src, tmp_path / "elsewhere")
     _, result = store.run([str(src)])
     assert result.problems and result.removed == 0
-    assert tree(tmp_path / "d" / "current") == {"s/f": "precious"}
+    assert tree(kept(tmp_path / "d", src)) == {"f": "precious"}
 
 
 def test_interrupted_run_does_not_damage_older_versions(tmp_path, monkeypatch):
@@ -162,7 +197,7 @@ def test_a_damaged_list_does_not_stop_backups(tmp_path, damage):
     first, _ = store.run([str(src)])
     write(src, "f", "22")
     second, _ = store.run([str(src)])
-    path = tmp_path / "d" / "manifests" / f"{second}.json.gz"
+    path = tmp_path / "d" / ".manifests" / f"{second}.json.gz"
     whole = path.read_bytes()
     path.write_bytes({b"half": whole[:len(whole) // 2], b"deep": gzip.compress(b"[" * 200_000)}.get(
         damage, gzip.compress(damage) if damage[:1] in (b"{", b"[") else damage))
@@ -186,7 +221,9 @@ def test_a_forged_backup_cannot_reach_other_folders(tmp_path, name, kept):
     (tmp_path / "drive").mkdir()
     run, _ = store.run([str(src)])
     data = store.manifest(run)
-    data["files"], data["names"] = {kept: data["files"]["s/f"]}, {kept: name}
+    label = backup.full_label(str(src))
+    name, kept = (label + text[1:] if text[0] == "s" else text for text in (name, kept))
+    data["files"], data["names"] = {kept: data["files"][label + "/f"]}, {kept: name}
     store._save_manifest(run, data)
     out = tmp_path / "in" / "out"
     _, result = store.restore(run, target=str(out))
@@ -209,8 +246,8 @@ def test_a_restored_file_gets_no_special_rights(tmp_path, mode, kept):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "x")
     run, _ = store.run([str(src)])
-    item = store.manifest(run)["files"]["s/f"]
-    change_list(store, run, files={"s/f": [*item[:4], mode]})
+    (name, item), = store.manifest(run)["files"].items()
+    change_list(store, run, files={name: [*item[:4], mode]})
     _, result = store.restore(target=str(tmp_path / "out"))
     assert not result.problems and (tmp_path / "out/s/f").stat().st_mode & 0o7777 == kept
 
@@ -219,8 +256,8 @@ def test_one_impossible_name_does_not_stop_a_restore(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "x")
     run, _ = store.run([str(src)])
-    item = store.manifest(run)["files"]["s/f"]
-    change_list(store, run, files={"s/f": item, "s/\0": item}, links={"s/a\0b": "x", "s/c": "x\0y"})
+    (name, item), = store.manifest(run)["files"].items()
+    change_list(store, run, files={name: item, name + "\0": item}, links={name + "a\0b": "x", name + "c": "x\0y"})
     _, result = store.restore(target=str(tmp_path / "out"))
     assert tree(tmp_path / "out") == {"s/f": "x"} and len(result.problems) == 3
 
@@ -231,8 +268,8 @@ def test_a_list_that_unpacks_without_end_is_refused(tmp_path, monkeypatch):
     write(src, "f", "x")
     first, _ = store.run([str(src)])
     monkeypatch.setattr(backup, "LIST_ROOM", 1 << 20)
-    path = tmp_path / "d/manifests/2030-01-01T000000Z.json.gz"
-    whole = gzip.decompress((tmp_path / f"d/manifests/{first}.json.gz").read_bytes())
+    path = tmp_path / "d/.manifests/2030-01-01T000000Z.json.gz"
+    whole = gzip.decompress((tmp_path / f"d/.manifests/{first}.json.gz").read_bytes())
     path.write_bytes(gzip.compress(whole + b" " * (3 << 20)))
     with pytest.raises(ValueError, match="damaged"):
         store.manifest("2030-01-01T000000Z")
@@ -246,8 +283,8 @@ def test_a_list_that_is_not_a_file_is_refused(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "x")
     first, _ = store.run([str(src)])
-    os.mkfifo(tmp_path / "d/manifests/2030-01-01T000000Z.json.gz")
-    os.symlink(tmp_path / f"d/manifests/{first}.json.gz", tmp_path / "d/manifests/2030-01-01T000001Z.json.gz")
+    os.mkfifo(tmp_path / "d/.manifests/2030-01-01T000000Z.json.gz")
+    os.symlink(tmp_path / f"d/.manifests/{first}.json.gz", tmp_path / "d/.manifests/2030-01-01T000001Z.json.gz")
     for run in store.runs()[1:]:
         with pytest.raises(ValueError, match="damaged"):
             store.manifest(run)
@@ -262,7 +299,7 @@ def test_an_impossible_date_on_the_drive_does_not_stop_backups(tmp_path, name):
     write(src, "f", "1")
     first, _ = store.run([str(src)])
     (tmp_path / "d/versions" / name).mkdir()
-    (tmp_path / "d/manifests" / f"{name}.json.gz").write_bytes(b"x")
+    (tmp_path / "d/.manifests" / f"{name}.json.gz").write_bytes(b"x")
     write(src, "f", "22")
     last, result = store.run([str(src)])
     assert not result.problems and store.runs() == [first, last] and last < "2100"
@@ -340,7 +377,7 @@ def test_restore_reads_nothing_through_a_link_on_the_drive(tmp_path):
     write(src, "b/f", "not led away")
     write(tmp_path, "private/f", "my secret")
     store.run([str(src)])
-    lead_away(tmp_path / "drive/d/current/s/a", tmp_path / "private")
+    lead_away(kept(tmp_path / "drive/d", src) / "a", tmp_path / "private")
     _, result = store.restore(target=str(tmp_path / "out"))
     assert tree(tmp_path / "out") == {"s/b/f": "not led away"}
     (name, why), = result.problems
@@ -395,7 +432,7 @@ def test_original_folders_are_only_those_in_the_settings(tmp_path):
     write(src, "g", "y")
     run, _ = store.run([str(src)])
     data = store.manifest(run)
-    data["sources"] = {"s": str(tmp_path / "autostart")}
+    data["sources"] = {backup.full_label(str(src)): str(tmp_path / "autostart")}
     store._save_manifest(run, data)
     _, result = store.restore(known={os.path.normcase(str(src))})
     problem, = result.problems  # one for the whole folder
@@ -440,7 +477,8 @@ def test_choosing_every_one_of_many_files_is_quick(tmp_path):
     write(src, "f", "x")
     run, _ = store.run([str(src)])
     data = store.manifest(run)
-    data["files"] = {f"s/missing {n}": data["files"]["s/f"] for n in range(30000)}
+    (name, item), = data["files"].items()
+    data["files"] = {f"{name} missing {n}": item for n in range(30000)}
     store._save_manifest(run, data)
     chosen = [name for name in store.files(run) if not name.endswith(" 7")]
     began = time.monotonic()
@@ -654,8 +692,7 @@ def test_names_links_and_permissions_survive_a_limited_drive(tmp_path, monkeypat
     (src / "link").symlink_to("key")
     first, result = store.run([str(src)])
     assert not result.problems
-    stored = tree(tmp_path / "d" / "current")
-    assert set(stored) == {"s/a%3Ab%3F/c.%20", "s/a%3Ab", "s/key"}
+    assert set(tree(kept(tmp_path / "d", src))) == {"a%3Ab%3F/c.%20", "a%3Ab", "key"}
     for path in (tmp_path / "d/current").rglob("*"):
         path.chmod(0o777)
     assert store.run([str(src)])[0] == first  # nothing new to save
@@ -718,7 +755,7 @@ def test_many_small_files_wait_for_the_drive_together(tmp_path, monkeypatch):
     _, result = store.run([str(src)], meter=meters.append)
     assert result.copied == 450 and not result.problems
     assert len(waits) <= 90  # 10 groups, 7 folders
-    assert tree(usb / "set" / "current") == {f"s/{k}": v for k, v in tree(src).items()}
+    assert tree(kept(usb / "set", src)) == tree(src)
     copies = [m for m in meters if m["phase"] == "copy"]
     assert [m["done"] for m in copies] == sorted(m["done"] for m in copies) and copies[-1]["number"] == 450
     assert copies[-1]["done"] == copies[-1]["total"] == result.bytes
@@ -788,7 +825,7 @@ def test_a_loose_cable_still_gets_on(tmp_path, monkeypatch):
             pass
         before, there = there, len(tree(tmp_path / "d" / "current"))
         assert there >= min(300, before + 8)
-    assert tree(tmp_path / "d" / "current") == {f"s/{k}": v for k, v in tree(src).items()}
+    assert tree(kept(tmp_path / "d", src)) == tree(src)
 
 
 def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
@@ -804,7 +841,7 @@ def test_one_bad_file_does_not_stop_its_group(tmp_path, monkeypatch):
     monkeypatch.setattr(fsops, "reading", reading)
     _, result = store.run([str(src)])
     assert result.copied == 8 and [os.path.basename(p) for p, _ in result.problems] == ["4"]
-    assert "s/4" not in tree(tmp_path / "d" / "current")
+    assert "4" not in tree(kept(tmp_path / "d", src))
     monkeypatch.setattr(fsops, "reading", real)
     monkeypatch.setattr(fsops, "_settle", lambda files: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")))
     write(src, "late", "x")
@@ -849,7 +886,7 @@ def test_every_last_byte_survives(tmp_path):
         (src / name).write_bytes(data)
     store = BackupSet(str(usb / "set"))
     assert not store.run([str(src)])[1].problems
-    assert {p.name: p.read_bytes() for p in (usb / "set" / "current" / "s").iterdir()} == wanted
+    assert {p.name: p.read_bytes() for p in kept(usb / "set", src).iterdir()} == wanted
     assert not store.restore(target=str(tmp_path / "out"))[1].problems
     assert {p.name: p.read_bytes() for p in (tmp_path / "out" / "s").iterdir()} == wanted
 
@@ -868,7 +905,7 @@ def test_dates_survive_every_way_of_copying(tmp_path, monkeypatch):
         monkeypatch.setattr(fsops, "SMALL", limit)
         store = BackupSet(str(usb / name))
         store.run([str(src)])
-        assert seen(usb / name / "current" / "s") == dates
+        assert seen(kept(usb / name, src)) == dates
         store.restore(target=str(tmp_path / "back" / name))
         assert seen(tmp_path / "back" / name / "s") == dates
         importer.run(str(src), str(usb / ("Imports " + name)), today="day")
@@ -1172,9 +1209,9 @@ def test_a_restore_says_when_another_version_took_the_place(tmp_path):
     shutil.rmtree(tmp_path / "set/versions")  # the old copy is lost, and the new one has the same size
     result = store.restore(first, target=str(tmp_path / "out 2"))[1]
     assert [p[0] for p in result.problems] == ["s/a"] and "another version" in result.problems[0][1]
-    os.utime(store.locate("s/b", first), ns=(1, 1_000_000_000 - 7200 * 10**9))  # only the clock of a FAT drive
+    os.utime(store.locate(backup.full_label(str(src)) + "/b", first), ns=(1, 1_000_000_000 - 7200 * 10**9))  # only the clock of a FAT drive
     data = store.manifest(first)
-    data["files"]["s/b"][1] = 1_000_000_000
+    data["files"][backup.full_label(str(src)) + "/b"][1] = 1_000_000_000
     store._save_manifest(first, data)
     assert [p[0] for p in store.restore(first, target=str(tmp_path / "out 3"))[1].problems] == ["s/a"]
 
@@ -1289,7 +1326,7 @@ def test_a_bad_spot_on_the_drive_costs_one_file_when_restoring(tmp_path, bad_spo
     for name in "abc":
         write(src, name, f"edited {name}", 1_500_000_000)
     (src / "d").unlink()
-    bad_spots.add(tmp_path / "set/current/s/a")
+    bad_spots.add(kept(tmp_path / "set", src) / "a")
     _, result = store.restore()
     assert [p[0] for p in result.problems] == ["s/a"] and "disk may be failing" in result.problems[0][1]
     now = tree(src)
@@ -1789,8 +1826,8 @@ def test_old_versions_are_deleted_without_following_a_junction(tmp_path):
         for version in os.listdir(tmp_path / "d" / "versions"):
             if not (tmp_path / "d" / "versions" / version / "away").exists():
                 lead_away(tmp_path / "d" / "versions" / version / "away", tmp_path / "private")
-        if not (tmp_path / "d/current/s/away").exists():
-            lead_away(tmp_path / "d/current/s/away", tmp_path / "private")
+        if not (kept(tmp_path / "d", src) / "away").exists():
+            lead_away(kept(tmp_path / "d", src) / "away", tmp_path / "private")
     assert len(store.runs()) == 3
     assert sorted(os.listdir(tmp_path / "private")) == [".stowlock-tmp-1", "diary"]
 
@@ -1878,7 +1915,7 @@ def test_a_copy_that_a_program_holds_is_not_written_again_and_again(tmp_path, pa
     put_in(a, {"films/film": "another cut"})
     copied, real = [], fsops._write_temp
     monkeypatch.setattr(fsops, "_write_temp", lambda *args, **more: copied.append(args) or real(*args, **more))
-    with api.Device(str(b / "films/film"), api.READ, share=1), api.Device(str(tmp_path / "d/current/pc/films/film"), api.READ, share=1):
+    with api.Device(str(b / "films/film"), api.READ, share=1), api.Device(str(kept(tmp_path / "d", a) / "films/film"), api.READ, share=1):
         for result in (s.run(), store.run([str(a)])[1]):
             assert [why for _, why in result.problems] == ["another program is using this file"]
     assert not copied
@@ -1961,7 +1998,7 @@ def test_excluding_names_ignores_case(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     put_in(src, {"Film.ISO": "1", "film2.iso": "2", "Cache/x": "3", "$Recycle.Bin/y": "4", "DESKTOP.INI": "5", "kept": "6"})
     assert store.run([str(src)], (*fsops.DEFAULT_EXCLUDES, "*.iso", "cache"))[1].copied == 1
-    assert every_file(tmp_path / "d" / "current") == {"s/kept": "6"}
+    assert every_file(kept(tmp_path / "d", src)) == {"kept": "6"}
 
 
 def test_patterns_mean_what_they_did():
@@ -1993,7 +2030,7 @@ def test_dates_that_the_drive_cannot_hold(tmp_path, monkeypatch, pair):
     for turn in range(2):
         for result in (s.run(), store.run([str(a)])[1]):
             assert not result.problems and result.copied == (0 if turn else 4)
-    assert every_file(b) == every_file(a) == every_file(tmp_path / "d/current/pc")
+    assert every_file(b) == every_file(a) == every_file(kept(tmp_path / "d", a))
     assert int((b / "usual").stat().st_mtime) == 1_500_000_000
 
 
@@ -2009,14 +2046,14 @@ def test_restored_files_get_their_exact_date_back(tmp_path, monkeypatch):
         patch.setattr(fsops, "set_date", lambda path, date: real(path, -(-date // step) * step))
         store = BackupSet(str(drive))
         run, _ = store.run([str(src)])
-    assert (drive / "current/s/a").stat().st_mtime_ns == 1_798_806_510 * 10**9
-    real(str(drive / "current/s/b"), (1_700_000_002 + 5 * 3600 + 1800) * 10**9)  # the clock is now in another zone
-    real(str(drive / "current/s/d"), 1_500_000_000 * 10**9)  # not the copy that the list means
+    assert (kept(drive, src) / "a").stat().st_mtime_ns == 1_798_806_510 * 10**9
+    real(str(kept(drive, src) / "b"), (1_700_000_002 + 5 * 3600 + 1800) * 10**9)  # the clock is now in another zone
+    real(str(kept(drive, src) / "d"), 1_500_000_000 * 10**9)  # not the copy that the list means
 
     def restored(**forged):
         list_ = store.manifest(run)
         for name, date in forged.items():
-            list_["files"]["s/" + name][3] = date
+            list_["files"][f"{backup.full_label(str(src))}/{name}"][3] = date
         store._save_manifest(run, list_)
         shutil.rmtree(tmp_path / "out", ignore_errors=True)
         result = store.restore(run, target=str(tmp_path / "out"))[1]
@@ -2085,15 +2122,15 @@ def test_a_changed_time_zone_copies_nothing_again(tmp_path, monkeypatch):
     put_in(src, {"a": "1", "b": "2", "c": "3"})
     store.run([str(src)])
     for name, hours in (("a", 1), ("b", -5.5), ("c", 1)):
-        path = tmp_path / "d/current/s" / name
+        path = kept(tmp_path / "d", src) / name
         os.utime(path, (path.stat().st_mtime + hours * 3600,) * 2)
-    put_in(tmp_path / "d/current/s", {"c": "?"})  # and this one is damaged
+    put_in(kept(tmp_path / "d", src), {"c": "?"})  # and this one is damaged
     moment = (src / "c").stat().st_mtime + 3600
-    os.utime(tmp_path / "d/current/s/c", (moment, moment))
+    os.utime(kept(tmp_path / "d", src) / "c", (moment, moment))
     _, result = store.run([str(src)])
-    assert result.copied == 1 and every_file(tmp_path / "d/current") == {"s/a": "1", "s/b": "2", "s/c": "3"}
+    assert result.copied == 1 and every_file(kept(tmp_path / "d", src)) == {"a": "1", "b": "2", "c": "3"}
     for name in "abc":  # and back, with nothing to copy this time
-        path = tmp_path / "d/current/s" / name
+        path = kept(tmp_path / "d", src) / name
         os.utime(path, (path.stat().st_mtime - 3600,) * 2)
     assert not store.run([str(src)])[1].changed
     compared = []
@@ -2185,7 +2222,9 @@ def test_folders_are_closed_again_and_messages_name_the_real_one(tmp_path):
     assert free() == before
 
 
-PLACES = {"backup": ("pc/shared/sub", "usb/set/current/shared/sub"), "restore": ("pc/shared/sub", "usb/set/current/shared/sub"),
+KEPT = "usb/set/current/FULL/sub"  # FULL stands for the whole path of the folder
+PLACES = {"backup": ("pc/shared/sub", KEPT), "restore": ("pc/shared/sub", KEPT), "rename": ("pc/shared/new", KEPT, KEPT[:-3] + "new"),
+          "damage": ("pc/shared/sub", KEPT, "usb/set/.manifests"), "move": ("usb/set/current/shared/sub", KEPT, "usb/set/manifests"),
           "sync": ("pc/shared/sub", "usb/s/sub"), "import": ("pc/shared/sub", "usb/photos/day/sub")}
 
 
@@ -2204,7 +2243,8 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
     while reached:
         step += pace
         here = tmp_path / str(step)
-        shared, drive, folder = here / "pc/shared", here / "usb", str(here / place)
+        shared, drive = here / "pc/shared", here / "usb"
+        folder = str(here / place.replace("FULL", backup.full_label(str(shared))))
         for name in "a", "gone", "same":
             write(shared, f"sub/{name}", f"ours {name}", 10**9 - 5000)
         drive.mkdir()
@@ -2227,7 +2267,19 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
                 (shared / "sub/lead").symlink_to("somewhere")
             store.run([str(shared)])
             (shared / "sub/lead").unlink(missing_ok=True)
-            write(shared, "sub/a", "ours newer"), write(shared, "sub/other", "ours other"), (shared / "sub/gone").unlink()
+            if job == "rename":
+                (shared / "sub").rename(shared / "new")
+                (shared / "new/a").rename(shared / "new/other")
+            elif job == "damage":  # size and date stay, the content does not
+                for bad in kept(store.root, shared).glob("sub/a"):
+                    date = bad.stat().st_mtime_ns
+                    bad.write_text("ours A")
+                    fsops.set_date(str(bad), date)
+                (drive / "set/.manifests/checked.json").write_text('{"after": "", "when": 0}')
+            elif job == "move":
+                as_before(store, [str(shared)])
+            if job not in ("rename", "damage"):
+                write(shared, "sub/a", "ours newer"), write(shared, "sub/other", "ours other"), (shared / "sub/gone").unlink()
 
             def work():
                 store.restore() if job == "restore" else store.run([str(shared)])
@@ -2255,7 +2307,7 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
         on_event[:] = [event]
         try:
             work()
-        except (OSError, ValueError, sync.TooManyDeletions):
+        except (OSError, ValueError, fsops.FileProblem, sync.TooManyDeletions):
             pass  # it may give up, as long as it did no harm
         finally:
             on_event.clear()
@@ -2273,3 +2325,100 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
         shutil.rmtree(here)
     assert step > 50
 
+
+
+@pytest.fixture
+def blind_store(tmp_path, monkeypatch):
+    """A backup on a drive that ignores upper and lower case. On Ubuntu it only says so."""
+    real = fsops.traits
+    monkeypatch.setattr(fsops, "traits", lambda root: dataclasses.replace(real(root), case_blind=True))
+    return BackupSet(str(tmp_path / "drive"))
+
+
+def folders(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir())
+
+
+def back(store, tmp_path, run=None):
+    """All files of a version, restored to an empty folder."""
+    target = tmp_path / f"back {len(list(tmp_path.glob('back *')))}"
+    assert not store.restore(run, target=str(target))[1].problems
+    return tree(target)
+
+
+@ubuntu
+def test_folders_that_differ_only_in_case_share_one_on_the_drive(tmp_path, blind_store):
+    src, files = tmp_path / "Docs", {"Others/a": "1", "Others/Sub/b": "2", "others/c": "3", "others/sub/d": "4", "x/TI/e": "5",
+                                     "x/ti/f:1": "6"}
+    put_in(src, files)
+    run, result = blind_store.run([str(src)])
+    assert result.copied == 6 and not result.problems
+    found = folders(kept(tmp_path / "drive", src))
+    assert len(found) == len({fsops.fold(name) for name in found}) == 4, "such a drive has room for only one of them"
+    assert back(blind_store, tmp_path) == {f"Docs/{rel}": text for rel, text in files.items()}
+    assert blind_store.run([str(src)])[0] == run and not blind_store.result.changed
+    (src / "Others/a").write_text("new")
+    (src / "others/c").unlink()
+    second, result = blind_store.run([str(src)])
+    assert (result.copied, result.removed) == (1, 1) and not result.problems
+    del files["others/c"]
+    assert back(blind_store, tmp_path) == {f"Docs/{rel}": text for rel, text in {**files, "Others/a": "new"}.items()}
+    assert back(blind_store, tmp_path, run)["Docs/others/c"] == "3"
+
+
+@ubuntu
+def test_a_backup_of_an_older_version_goes_on_without_copying_again(tmp_path, blind_store):
+    """Until 0.8.0, the list had the names of the computer, whatever the drive had made of them."""
+    src = tmp_path / "Docs"
+    put_in(src, {"Others/a": "1", "others/b": "2", "others/c": "3"})
+    run, _ = blind_store.run([str(src)])
+    there, list_, top = kept(tmp_path / "drive", src), blind_store.manifest(run), backup.full_label(str(src))
+    one, = os.listdir(there)
+    if one != "others":
+        os.rename(there / one, there / "others")
+    list_["files"] = {list_["names"].get(rel, rel): item for rel, item in list_["files"].items()}
+    list_["names"] = {}
+    assert set(list_["files"]) == {f"{top}/Others/a", f"{top}/others/b", f"{top}/others/c"}
+    blind_store._save_manifest(run, list_)
+    second, result = blind_store.run([str(src)])
+    assert not result.changed and not result.problems and not (tmp_path / "drive/versions" / second).exists()
+    assert back(blind_store, tmp_path) == {"Docs/Others/a": "1", "Docs/others/b": "2", "Docs/others/c": "3"}
+    assert blind_store.run([str(src)])[0] == second
+
+
+def test_new_upper_and_lower_case_copies_nothing_again(tmp_path, blind_store):
+    src = tmp_path / "Docs"
+    put_in(src, {"Photos/Old/a.jpg": "1", "Photos/b.jpg": "2", "Letter.txt": "3"})
+    first, _ = blind_store.run([str(src)])
+    os.rename(src / "Photos", src / "photos")
+    os.rename(src / "Letter.txt", src / "LETTER.txt")
+    second, result = blind_store.run([str(src)])
+    assert second != first and not result.changed and not result.problems
+    assert set(back(blind_store, tmp_path)) == {"Docs/photos/Old/a.jpg", "Docs/photos/b.jpg", "Docs/LETTER.txt"}
+    assert set(back(blind_store, tmp_path, first)) == {"Docs/Photos/Old/a.jpg", "Docs/Photos/b.jpg", "Docs/Letter.txt"}
+    assert blind_store.run([str(src)])[0] == second
+    os.rename(src / "photos", src / "Photos")
+    os.rename(src / "LETTER.txt", src / "Letter.txt")
+    third, result = blind_store.run([str(src)])
+    assert third != second and not result.changed
+    assert set(back(blind_store, tmp_path)) == {"Docs/Photos/Old/a.jpg", "Docs/Photos/b.jpg", "Docs/Letter.txt"}
+
+
+@ubuntu
+def test_a_folder_that_cannot_be_read_keeps_its_copies_in_a_shared_folder(tmp_path, blind_store, monkeypatch):
+    src = tmp_path / "Docs"
+    put_in(src, {"Others/Private/a": "1", "Others/z": "2", "others/b": "3", "others/private too": "4"})
+    blind_store.run([str(src)])
+    real = fsops.scan
+
+    def scan(root, *args):
+        found = real(root, *args)
+        if root == str(src):
+            del found.files["Others/Private/a"]
+            found.unreadable["Others/Private"] = "permission denied"
+        return found
+    monkeypatch.setattr(fsops, "scan", scan)
+    (src / "others/b").unlink()
+    _, result = blind_store.run([str(src)])
+    assert (result.copied, result.removed, len(result.problems)) == (0, 1, 1)
+    assert back(blind_store, tmp_path) == {"Docs/Others/Private/a": "1", "Docs/Others/z": "2", "Docs/others/private too": "4"}

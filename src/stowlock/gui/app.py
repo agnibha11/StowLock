@@ -23,13 +23,14 @@ from ..system import WINDOWS  # noqa: E402
 from .progress import Strip  # noqa: E402
 from .widgets import (  # noqa: E402
     SWITCH, THEMES, EntryRow, Glide, Loader, NumberRow, SwitchRow, animate_windows, apply_theme, ask, busy, button,
-    choose_folder, clean, later, loading, logo, moving, row)
+    choose_folder, clean, dress, later, loading, logo, moving, row)
 
 if WINDOWS:
     from ..windows import service as own
 
 APP_ID = "io.github.agnibha11.StowLock"
 ACTIONS = ("security", "google", "drive", "service")  # reports that are not about copying files
+RIGHT_AWAY = "Copy changes right away", "Otherwise only when you start it"
 
 
 def when(stamp):
@@ -63,12 +64,13 @@ def unseen(records, seen):
 
 def outcome(record):
     """A report in one line."""
-    copied, removed, problems = (record.get(part) or 0 for part in ("copied", "removed", "problems"))
+    copied, moved, removed, problems = (record.get(part) or 0 for part in ("copied", "moved", "removed", "problems"))
     if not record.get("ok", True):
         return sentence(str(record.get("error") or "It did not finish"))
     parts = [f"{files(copied)} copied ({size(record.get('bytes') or 0)})"] if copied else []
+    parts += [f"{files(moved)} renamed"] if moved else []
     parts += [f"{files(removed)} archived"] if removed else []
-    parts += [f"{files(len(problems))} not copied"] if problems else []
+    parts += [f"{files(len(problems))} with problems"] if problems else []
     if record.get("note"):
         parts.insert(0, record["note"])
     return " · ".join(parts) or ("Done" if record.get("job") in ACTIONS else "Up to date")
@@ -149,6 +151,19 @@ class Page(Gtk.Box):
         item = Adw.PreferencesGroup(title=GLib.markup_escape_text(title), description=GLib.markup_escape_text(text))
         self.body.add(item)
         return item
+
+    def gradually(self, steps, first=12, more=4):
+        """Take the first of many small steps now, and the others once the page has come to rest."""
+        body = self.body
+        for _ in itertools.islice(steps, first):
+            pass
+
+        def go_on():
+            return self.body is body and len(list(itertools.islice(steps, more))) == more
+
+        def start():
+            GLib.timeout_add(8, go_on, priority=GLib.PRIORITY_LOW)
+        GLib.idle_add(lambda: self.window.settled(start) and False)  # by then, the page is on its way in
 
     def build(self):
         raise NotImplementedError
@@ -269,8 +284,7 @@ class HomePage(Page):
         for title, text, icon, page in (
                 ("Backup plan", "Back up folders automatically", "document-save-symbolic", NewBackupPage),
                 ("Restore", "Get files back", "document-revert-symbolic", RestorePage),
-                ("Mirror", "One folder, the same on both sides", "view-dual-symbolic", MirrorPage),
-                ("Sync", "Keep any folder the same on both sides", "view-refresh-symbolic", NewSyncPage),
+                ("Sync", "Keep a folder the same on both sides", "view-refresh-symbolic", NewSyncPage),
                 ("Import", "From a card or USB stick", "media-flash-symbolic", ImportPage),
                 ("Security", "Drive password and recovery", "system-lock-screen-symbolic", SecurityPage),
                 ("Reports", f"{window.problems} new problem{'s' * (window.problems != 1)}" if window.problems else
@@ -396,7 +410,7 @@ class NewBackupPage(FormPage):
 
 
 class EditPage(Page):
-    """Change a backup plan, mirror or sync."""
+    """Change a backup plan or sync."""
 
     def __init__(self, window, job):
         self.job = job
@@ -413,7 +427,7 @@ class EditPage(Page):
             self.keep = NumberRow("Versions to keep", "0 keeps all", job["keep"], 1000)
             group.add(self.keep)
         else:
-            self.live = SwitchRow(title="Sync as files change", active=job["live"])
+            self.live = SwitchRow(*RIGHT_AWAY, active=job["live"])
             group.add(self.live)
         self.folders = FolderPicker(self.window, "Folders" if backup else "Folder on this computer", backup,
                                     job["sources"] if backup else [job["path"]])
@@ -436,31 +450,16 @@ class EditPage(Page):
         self.window.back(f"{job['name']} saved")
 
 
-class MirrorPage(FormPage):
-    heading = "Mirror"
-
-    def form(self):
-        group = self.group(text="Changes and deletions apply to both sides. Deleted files go to Archive on the drive.")
-        group.add(self.drive)
-        self.folder = EntryRow(title="Folder on this computer", text=os.path.normpath(os.path.expanduser("~/Mirror")))
-        group.add(self.folder)
-
-    def submit(self):
-        job = jobs.add_mirror(self.drive.volume, self.folder.get_text().strip())
-        self.window.run_job(job)
-        return "Mirror folder created"
-
-
 class NewSyncPage(FormPage):
     heading = "New sync"
 
     def form(self):
-        group = self.group(text="Deleted and replaced files go to Archive on the drive.")
-        self.name = EntryRow(title="Name", text="My sync")
-        self.live = SwitchRow(title="Sync as files change", active=True)
+        group = self.group(text="Deletions apply to both sides. Deleted and replaced files go to Archive on the drive.")
+        self.name = EntryRow(title="Name", text=jobs.free_name("My sync"))
+        self.live = SwitchRow(*RIGHT_AWAY, active=True)
         for item in (self.name, self.drive, self.live):
             group.add(item)
-        self.folder = FolderPicker(self.window, "Folder on this computer", False)
+        self.folder = FolderPicker(self.window, "Folder on this computer", False, jobs.sync_folder())
         self.body.add(self.folder)
 
     def submit(self):
@@ -524,13 +523,15 @@ class RestorePage(Page):
 class RestoreVersionPage(Page):
     """Everything with one button, or chosen files to where they are wanted."""
     SHOWN = 100  # more rows at once would be slow
+    FIRST, MORE = 12, 4  # rows that are made at once, and then in each pause of the window
 
     def __init__(self, window, item):
         self.item, self.runs = item, item["runs"][::-1]
         super().__init__(window, clean(item["name"]))
 
     def build(self):
-        self.rows, self.ticks, self.ticked, self.sizes, self.found = [], {}, set(), {}, []
+        self.ticks, self.ticked, self.sizes, self.found = {}, set(), {}, []
+        self.lines, self.shown, self.turn, self.ready = [], [], 0, False
         group = self.group()
         self.version = Adw.ComboRow(title="Version", model=Gtk.StringList.new([when(r) for r in self.runs]))
         self.version.connect("notify::selected", lambda *_: self.load())
@@ -554,6 +555,11 @@ class RestoreVersionPage(Page):
         self.chosen.add_suffix(self.elsewhere)
         group.add(self.chosen)
         self.files = self.group()
+        self.waiting = None
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list", "rise"], visible=False)
+        self.more = row("", "Search to narrow the list")
+        self.list.append(self.more)
+        self.files.add(self.list)
         self.load()
 
     @property
@@ -561,43 +567,78 @@ class RestoreVersionPage(Page):
         return self.runs[self.version.get_selected()]
 
     def load(self):
-        wanted = self.run_name
-        if not self.rows:
-            self.rows = [loading("Reading the list of files")]
-            self.files.add(self.rows[0])
-        self.ticked, self.sizes, self.why = set(), {}, ""
+        wanted, self.ready = self.run_name, False
+        if not self.sizes and not self.waiting:
+            self.waiting = loading("Reading the list of files")
+            self.files.add(self.waiting)
+        self.turn += 1
+        self.ticked, self.sizes, self.names, self.found, self.why, self.total = set(), {}, [], [], "", 0
+        self.some = self.amount = 0
         self.count()
+
+        def read():
+            sizes, sources = self.item["store"].contents(wanted)
+            return sizes, sources, [(name, name.casefold()) for name in sizes], sum(sizes.values())
 
         def done(data, error):
             if wanted != self.run_name:
                 return
-            self.sizes, sources = data or ({}, [])
+            self.sizes, sources, self.names, self.total = data or ({}, [], [], 0)
             self.why = said(error) if error else jobs.no_way_back(self.item, sources)
+            if self.waiting:
+                self.files.remove(self.waiting)
+                self.waiting = None
             self.show_files()
-        background(lambda: self.item["store"].contents(wanted), done)
+        background(read, lambda *found: self.window.settled(lambda: done(*found)))
 
     def show_files(self):
-        for old in self.rows:
-            self.files.remove(old)
-        text = self.search.get_text().casefold()
-        self.found = [n for n in self.sizes if text in n.casefold()]
-        self.found.sort(key=lambda n: n not in self.ticked)
-        self.rows, self.ticks = [], {}
-        for name in self.found[:self.SHOWN]:
-            line = row(os.path.basename(name), os.path.dirname(name))
-            tick = self.ticks[name] = Gtk.CheckButton(active=name in self.ticked, valign=Gtk.Align.CENTER)
-            tick.connect("toggled", self.tick, name)
-            line.add_prefix(tick)
-            line.set_activatable_widget(tick)
-            self.rows.append(line)
-        if len(self.found) > self.SHOWN:
-            self.rows.append(row(f"{len(self.found) - self.SHOWN:,} more", "Search to narrow the list"))
-        for line in self.rows:
-            self.files.add(line)
+        """Fill the rows with what the search finds, the chosen files first. A few at a time, so that nothing stutters."""
+        text, self.turn, self.ready = self.search.get_text().casefold(), self.turn + 1, False
+        self.found = [name for name, folded in self.names if text in folded]
+        chosen = list(itertools.islice((n for n in self.found if n in self.ticked), self.SHOWN)) if self.ticked else []
+        first = set(chosen)
+        self.shown = chosen + list(itertools.islice((n for n in self.found if n not in first), self.SHOWN - len(chosen)))
+        self.ticks = {}
+        self.list.set_visible(bool(self.shown))
+        over = len(self.found) - len(self.shown)
+        self.more.set_title(f"{over:,} more")
+        self.more.set_visible(over > 0)
+        for line, _ in self.lines[len(self.shown):]:
+            line.set_visible(False)
+        self.some = len(self.found) if len(self.ticked) == len(self.sizes) else sum(
+            n in self.ticked for n in self.found) if self.ticked else 0
         self.count()
+        turn = self.turn
+        if self._fill(self.FIRST):
+            GLib.timeout_add(8, lambda: turn == self.turn and self._fill(self.MORE), priority=GLib.PRIORITY_LOW)
 
-    def tick(self, button, name):
-        (self.ticked.add if button.get_active() else self.ticked.discard)(name)
+    def _fill(self, number):
+        """Show the next few files. Returns whether there are more."""
+        for name in self.shown[len(self.ticks):len(self.ticks) + number]:
+            if len(self.ticks) == len(self.lines):
+                line, tick = row(""), Gtk.CheckButton(valign=Gtk.Align.CENTER)
+                tick.connect("toggled", self.tick, len(self.lines))
+                line.add_prefix(tick)
+                line.set_activatable_widget(tick)
+                self.list.insert(line, len(self.lines))
+                self.lines.append((line, tick))
+            line, tick = self.lines[len(self.ticks)]
+            dress(line, os.path.basename(name), os.path.dirname(name))
+            self.ticks[name] = tick
+            self.counting = True
+            tick.set_active(name in self.ticked)
+            self.counting = False
+            line.set_visible(True)
+        self.ready = len(self.ticks) == len(self.shown)
+        return not self.ready
+
+    def tick(self, button, number):
+        name, on = self.shown[number], button.get_active()
+        if self.counting or name not in self.sizes:  # another version is on its way
+            return
+        (self.ticked.add if on else self.ticked.discard)(name)
+        self.some += 1 if on else -1
+        self.amount += self.sizes[name] if on else -self.sizes[name]
         self.count()
 
     def tick_all(self, button):
@@ -605,6 +646,8 @@ class RestoreVersionPage(Page):
         if self.counting:
             return
         (self.ticked.update if button.get_active() else self.ticked.difference_update)(self.found)
+        self.some = len(self.found) if button.get_active() else 0
+        self.amount = self.total if len(self.ticked) == len(self.sizes) else sum(self.sizes[n] for n in self.ticked)
         self.counting = True
         for name, tick in self.ticks.items():
             tick.set_active(name in self.ticked)
@@ -615,21 +658,18 @@ class RestoreVersionPage(Page):
 
     def count(self):
         """Say how much is chosen, and offer only what is possible."""
-        if self.counting:
-            return
         self.counting = True
-        some = sum(n in self.ticked for n in self.found)
-        self.all.set_active(bool(some) and some == len(self.found))
-        self.all.set_inconsistent(0 < some < len(self.found))
+        self.all.set_active(bool(self.some) and self.some == len(self.found))
+        self.all.set_inconsistent(0 < self.some < len(self.found))
         self.all.set_sensitive(bool(self.found))
         self.counting = False
         number, possible = len(self.ticked), bool(self.sizes) and not self.why
         self.whole.set_subtitle(GLib.markup_escape_text(
-            self.why or (f"{files(len(self.sizes))} ({size(sum(self.sizes.values()))}), to the original folders"
+            self.why or (f"{files(len(self.sizes))} ({size(self.total)}), to the original folders"
                          if self.sizes else "")))
         self.everything.set_sensitive(possible)
         self.chosen.set_title(f"{files(number)} selected" if number else "None selected")
-        self.chosen.set_subtitle(size(sum(self.sizes[n] for n in self.ticked)) if number else "")
+        self.chosen.set_subtitle(size(self.amount) if number else "")
         self.original.set_sensitive(possible and number > 0)
         self.elsewhere.set_sensitive(number > 0)
 
@@ -955,8 +995,11 @@ class ReportsPage(Page):
         chosen = [r for r in records if bad(r) or not self.only]
         if not chosen:
             group.add(row("No problems" if records else "No reports yet"))
+        self.gradually(self._add(chosen[:self.MOST]))
+
+    def _add(self, records):
         today = datetime.now().date()
-        for day, found in itertools.groupby(chosen[:self.MOST], lambda r: moment(r) and moment(r).date()):
+        for day, found in itertools.groupby(records, lambda r: moment(r) and moment(r).date()):
             group = self.group("Earlier" if day is None else "Today" if day == today else
                                "Yesterday" if day == today - timedelta(days=1) else f"{day:%d %B %Y}".lstrip("0"))
             for record in found:
@@ -968,6 +1011,7 @@ class ReportsPage(Page):
                 item.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
                 item.connect("activated", lambda _, r=record: self.window.push(ReportPage(self.window, r)))
                 group.add(item)
+                yield
 
     def choose(self, only):
         self.only = only
@@ -995,17 +1039,24 @@ class ReportPage(Page):
             self.lines.append(("Error", outcome(record)))
         if record.get("job") not in ACTIONS:
             self.lines.append(("Copied", f"{files(record.get('copied') or 0)}, {size(record.get('bytes') or 0)}"))
+        if record.get("moved"):
+            self.lines.append(("Renamed", files(record["moved"])))
         if record.get("removed"):
             self.lines.append(("Archived", files(record["removed"])))
         for title, text in self.lines:
             group.add(row(title, text))
-        for title, found in (("Not copied", [(p, sentence(why)) for p, why in record.get("problems") or ()]),
-                             ("Both versions kept", [(path, "") for path in record.get("conflicts") or ()])):
+        parts = (("Problems", [(path, sentence(why)) for path, why in record.get("problems") or ()]),
+                 ("Both versions kept", [(path, "") for path in record.get("conflicts") or ()]))
+        self.lines += [(title, f"{path} {why}".strip()) for title, found in parts for path, why in found]
+        self.gradually(self._add(parts))
+
+    def _add(self, parts):
+        for title, found in parts:
             if found:
-                self.lines += [(title, f"{path} {why}".strip()) for path, why in found]
                 group = self.group(title)
                 for path, why in found[:self.MOST]:
                     group.add(row(path, why))
+                    yield
                 if len(found) > self.MOST:
                     group.add(row(f"{len(found) - self.MOST:,} more", "Copy the report to see all"))
 
@@ -1042,10 +1093,10 @@ class SetupPage(Page):
             group = self.group("Your drive")
             self.drive = DriveChoice(mounted)
             self.backup = SwitchRow(title="Back up my folders", active=True)
-            self.mirror = SwitchRow(title="Create a Mirror folder")
+            self.sync = SwitchRow(title="Create a Sync folder", subtitle="The same on this computer and the drive")
             group.add(self.drive)
             group.add(self.backup)
-            group.add(self.mirror)
+            group.add(self.sync)
             self.times = ScheduleRows(group)
             self.service = SwitchRow(title="Run jobs in the background", active=True)
             group.add(self.service)
@@ -1066,8 +1117,8 @@ class SetupPage(Page):
                 taken = {j["name"] for j in config.load()["jobs"]}
                 if self.backup.get_active() and "My backup" not in taken:
                     made.append(jobs.add_backup("My backup", self.folders.paths, volume, self.times.plan()))
-                if self.mirror.get_active() and "Mirror" not in taken:
-                    made.append(jobs.add_mirror(volume))
+                if self.sync.get_active() and "My sync" not in taken:
+                    made.append(jobs.add_sync("My sync", "~/Sync", volume))
                 for job in made:
                     self.window.run_job(job)
                 if self.service.get_active():
@@ -1238,6 +1289,13 @@ class Window(Adw.ApplicationWindow):
             self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT)
             self.stack.set_visible_child(page)
 
+    def settled(self, run):
+        """Run this once no page slides any more, as making many rows would hold up the movement."""
+        if self.stack.get_transition_running():
+            GLib.timeout_add(16, lambda: self.settled(run) and False)
+        else:
+            run()
+
     def pop(self):
         if len(self.pages) > 1:
             old = self.pages.pop()
@@ -1404,6 +1462,7 @@ class App(Adw.Application):
         # Windows has no session bus to find an open window with; see main().
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE if WINDOWS else
                          Gio.ApplicationFlags.FLAGS_NONE)
+        sys.setswitchinterval(0.001)  # a thread that reads a long list would hold up each picture of an animation
 
     def do_activate(self):
         animate_windows()

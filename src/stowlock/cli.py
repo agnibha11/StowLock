@@ -44,6 +44,8 @@ def show(text, **where):
 
 def report(result, what="Done"):
     parts = [f"{result.copied} copied ({size(result.bytes)})"]
+    if result.moved:
+        parts.append(f"{result.moved} renamed")
     if result.removed:
         parts.append(f"{result.removed} removed and kept in the archive")
     show(f"{what}: " + ", ".join(parts))
@@ -135,9 +137,9 @@ def cmd_setup(args):
         job = jobs.add_backup("My backup", [os.path.join(home, os.path.expanduser(f)) for f in folders],
                               volume, jobs.schedule(every, at, connect=connect))
         show(f"Created {job['name']!r}.")
-    if yes("\nCreate a Mirror folder that stays the same on the computer and the drive?", False):
-        job = jobs.add_mirror(volume, ask("Mirror folder", "~/Mirror"))
-        show(f"Created. Anything you put in {job['path']} is copied both ways.")
+    if yes("\nKeep a folder the same on the computer and the drive?", False):
+        job = jobs.add_sync("My sync", ask("Folder", "~/Sync"), volume)
+        show(f"Created {job['name']!r}. Changes in {job['path']} and on the drive are copied both ways.")
     if config.load()["jobs"] and yes("\nRun jobs automatically in the background?"):
         try:
             daemon.service_switch(True)
@@ -227,11 +229,6 @@ def cmd_backup(args):
         print("To run it automatically, turn on the background service: stowlock service on")
 
 
-def cmd_mirror(args):
-    job = jobs.add_mirror(drives.find(args.drive), args.folder)
-    show(f"{job['path']} now mirrors to {job['drive_label']}. Start it with: stowlock run {job['id']}")
-
-
 def cmd_sync(args):
     job = jobs.add_sync(args.name, args.folder, drives.find(args.drive), not args.manual, args.exclude)
     show(f"Created {job['name']!r}. Start it with: stowlock run {job['id']}")
@@ -317,7 +314,8 @@ def cmd_import(args):
 def cmd_history(args):
     for r in config.history(args.limit):
         text = r["error"] if not r["ok"] else r.get("note") or (
-            f"{r['copied']} copied, {r['removed']} removed, {len(r['problems'])} not handled")
+            f"{r['copied']} copied, " + (f"{r['moved']} renamed, " if r.get("moved") else "")
+            + f"{r['removed']} removed, {len(r['problems'])} not handled")
         show(f"{r['time']}  {r['name']}: {text}")
         if args.details:
             for path, why in r.get("problems") or ():
@@ -507,15 +505,16 @@ def parser():
     s.add_argument("--day", choices=jobs.DAYS, default="monday", help="for weekly backups")
     s.add_argument("--keep", type=int, default=jobs.KEEP, help="versions to keep; 0 keeps all (default %(default)s)")
     s.add_argument("--exclude", action="append", default=[], metavar="PATTERN")
-    s = add("mirror", cmd_mirror, "create a Mirror folder kept the same on both sides")
-    s.add_argument("--drive", required=True)
-    s.add_argument("--folder", default="~/Mirror")
-    s = add("sync", cmd_sync, "keep a folder of your choice the same on both sides")
-    s.add_argument("name")
-    s.add_argument("folder")
-    s.add_argument("--drive", required=True)
+    s = add("sync", cmd_sync, "keep a folder the same on both sides")
+    s.add_argument("name", nargs="?", default="My sync")
+    s.add_argument("folder", nargs="?", default="~/Sync", help="default %(default)s")
+    s.add_argument("--drive", required=True, help="label, UUID or device")
     s.add_argument("--manual", action="store_true", help="only sync when you run it")
     s.add_argument("--exclude", action="append", default=[], metavar="PATTERN")
+    s = subs.add_parser("mirror")  # until 0.8.0, a sync with this name and folder
+    s.add_argument("--drive", required=True)
+    s.add_argument("--folder", default="~/Mirror")
+    s.set_defaults(run=cmd_sync, name="Mirror", manual=False, exclude=[])
     add("jobs", cmd_jobs, "list jobs").add_argument("--json", action="store_true")
     s = add("run", cmd_run, "run one job, or all of them")
     s.add_argument("job", nargs="?")
@@ -561,7 +560,7 @@ def parser():
     s.add_argument("--other-brand", action="store_true", help=argparse.SUPPRESS)
     s = add("history", cmd_history, "show what ran")
     s.add_argument("--limit", type=int, default=20)
-    s.add_argument("--details", action="store_true", help="also list the files that were not copied")
+    s.add_argument("--details", action="store_true", help="also list the files with problems")
     s = add("service", cmd_service, "background service")
     s.add_argument("--progress", choices=("on", "off"), help="show a progress window during backups")
     s.add_argument("--keep-awake", choices=("on", "off"),

@@ -38,6 +38,8 @@ if os.name == "nt":
         "DeviceIoControl": (w.BOOL, HANDLE, LONG, POINTER, LONG, POINTER, LONG, POINTER, POINTER),
         "SetErrorMode": (w.UINT, w.UINT),
         "GetSystemWindowsDirectoryW": (w.UINT, w.LPWSTR, w.UINT),
+        "GetFileAttributesW": (LONG, TEXT),
+        "SetFileAttributesW": (w.BOOL, TEXT, LONG),
         "FindFirstVolumeW": (HANDLE, w.LPWSTR, LONG),
         "FindNextVolumeW": (w.BOOL, HANDLE, w.LPWSTR, LONG),
         "FindVolumeClose": (w.BOOL, HANDLE),
@@ -70,6 +72,7 @@ if os.name == "nt":
         "ReadFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "WriteFile": (w.BOOL, HANDLE, POINTER, LONG, POINTER, POINTER),
         "FlushFileBuffers": (w.BOOL, HANDLE),
+        "GetFileInformationByHandleEx": (w.BOOL, HANDLE, ctypes.c_int, POINTER, LONG),
         "SetFileInformationByHandle": (w.BOOL, HANDLE, ctypes.c_int, POINTER, LONG),
         "GetFinalPathNameByHandleW": (LONG, HANDLE, w.LPWSTR, LONG, LONG),
         "SetFileTime": (w.BOOL, HANDLE, POINTER, POINTER, POINTER),
@@ -98,6 +101,28 @@ def file_system(path):
             not kernel32.GetVolumeInformationW(root.value, None, 0, None, None, None, kind, 261):
         return ""
     return kind.value
+
+
+def hide(path):
+    """Mark a file as hidden. Nothing is said about a drive that cannot keep that."""
+    now = kernel32.GetFileAttributesW(path)
+    if now != 0xFFFFFFFF and not now & (0x2 | 0x400):  # not through a link
+        kernel32.SetFileAttributesW(path, now | 0x2)
+
+
+def changes(folder):
+    """{name: when it was last touched in any way, also by a program that set its old date again}."""
+    found, room, way = {}, ctypes.create_string_buffer(1 << 16), 15  # from the start, and then 14: go on
+    with Device(folder, 1, 0x02000000, share=7) as open_:
+        while kernel32.GetFileInformationByHandleEx(open_.handle, way, room, len(room)):
+            way, at, step = 14, 0, 1
+            while step:
+                step, touched, size = struct.unpack_from("<I28xQ20xI", room, at)
+                found[room.raw[at + 68:at + 68 + size].decode("utf-16-le", "surrogatepass")] = touched
+                at += step
+        if ctypes.get_last_error() != 18:  # there are no more files
+            raise error()
+    return found
 
 
 def set_date(path, changed):

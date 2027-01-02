@@ -34,8 +34,7 @@ self-encrypting drives with a password.
 | **Reports** | The result of every backup, sync, restore and drive action, with the error message if it failed |
 | **Versions** | Earlier versions of changed and deleted files are kept on the drive |
 | **Restore** | Everything at once, or the files you choose, to the original folders or another one |
-| **Mirror** | One folder kept identical on your computer and your drive |
-| **Sync** | Two-way sync for the folders you choose, with deleted files kept in an archive |
+| **Sync** | Keeps folders identical on your computer and your drive, as files change or when you start it. Deleted files are kept in an archive |
 | **Import** | Copies from memory cards and USB sticks, skipping files imported before |
 | **Drive health** | Warns when a drive is failing, full or read-only |
 | **Two systems, one drive** | Use the same drive and password on Windows and Ubuntu. Each system keeps its own plans and backups |
@@ -167,8 +166,7 @@ These commands are available on Ubuntu. On Windows, all features are in the wind
 | `stowlock health` | Check whether a drive is failing |
 | `stowlock backup` | Create a backup plan |
 | `stowlock restore` | List backups and restore files |
-| `stowlock mirror` | Create a Mirror folder |
-| `stowlock sync` | Keep a folder in sync |
+| `stowlock sync` | Keep a folder the same on the computer and the drive |
 | `stowlock import` | Import from a card or USB stick |
 | `stowlock jobs` | List your jobs |
 | `stowlock pause`, `resume` | Pause or resume a job, also while it is running |
@@ -298,7 +296,7 @@ or `stowlock service --progress off`. Ubuntu 20.04 shows notifications only.
 Yes. Pause, edit and remove are always available. After an edit, the backup continues with the new settings.
 
 **Where do I find out why a backup failed?**<br>
-In **Reports** on the home page. Each report lists the error and the files that could not be copied, and can be copied
+In **Reports** on the home page. Each report lists the error and the files with problems, and can be copied
 for a bug report. On Ubuntu, `stowlock history --details` shows the same.
 
 **Why does the main window open when I connect my drive?**<br>

@@ -15,6 +15,7 @@ import pytest
 from stowlock import drives, fsops, health, jobs, prepare, security, system
 from stowlock.backup import BackupSet
 from stowlock.windows import smart, volumes, watch
+from test_files import kept
 
 windows = pytest.mark.skipif(os.name != "nt", reason="needs Windows")
 
@@ -346,7 +347,7 @@ def test_backup_sync_and_restore_on_a_windows_drive(disk, tmp_path, monkeypatch)
         p.read_text() for p in docs.glob("note (before restore*")]
     assert not result.problems and all("\\\\?\\" not in c for c in result.conflicts)
 
-    jobs.add_mirror(volume, str(mirror))
+    jobs.add_sync("Mirror", str(mirror), volume)
     (mirror / "one.txt").write_text("1")
     assert jobs.run("Mirror").copied == 1
     there = jobs.folder(jobs.get("Mirror"), volume.mount)
@@ -463,7 +464,7 @@ def test_files_that_cannot_be_read_now(tmp_path):
     assert sorted(why for _, why in result.problems) == [
         "another program is using this file", "it is only in the cloud; open it once to have it copied"]
     assert not result.copied and not result.removed  # the earlier copies stay
-    assert sorted(os.listdir(tmp_path / "store/current/docs")) == ["busy.pst", "cloud.txt"]
+    assert sorted(os.listdir(kept(store.root, docs))) == ["busy.pst", "cloud.txt"]
 
 
 @windows

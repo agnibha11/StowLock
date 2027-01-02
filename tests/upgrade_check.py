@@ -39,7 +39,7 @@ if STAGE == "old":
         data["protected"].append("SERIAL1")
     jobs.add_backup("Docs", [DOCS], drive)
     jobs.add_backup("Plugged", [DOCS], drive, jobs.schedule("connect"))
-    mirror = jobs.add_mirror(drive)
+    mirror = jobs.add_sync("Mirror", "~/Mirror", drive)
     write(mirror["path"] + "/both", "x")
     jobs.run("Mirror")
     for text in ("one", "two!"):

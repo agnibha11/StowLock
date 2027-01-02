@@ -3,6 +3,7 @@
 The baseline records what both sides looked like after the last sync, which is
 how a deletion on one side is told apart from a new file on the other.
 """
+import dataclasses
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import shutil
 import stat
 from datetime import datetime
 
-from . import fsops, system
+from . import fsops, moves, system
 from .backup import is_stamp, next_stamp
 from .fsops import Entry, FileProblem, Result
 
@@ -28,6 +29,7 @@ def mark(mount, folder, job_id):
     """Note on the drive whose folder this is. It is saved at once, in case the drive is pulled out."""
     fsops.make_folder(mount, folder)
     fsops.save(os.path.join(folder, MARKER), job_id.encode())
+    fsops.hide(os.path.join(folder, MARKER))
 
 
 def check_mark(folder, job_id):
@@ -78,7 +80,7 @@ def save_baseline(path, base, unsure=()):
     temp = path + ".new"
 
     def pair(found):
-        return [[one.size, one.mtime_ns, one.link] for one in found]
+        return [[one.size, one.mtime_ns, one.link, None, one.number, one.changed, one.sum] for one in found]
     raw = {rel: pair(found) for rel, found in base.items()}
     for rel in unsure:
         raw[rel] = [*raw.get(rel, (None, None)), unsure[rel] and pair(unsure[rel])]
@@ -148,6 +150,8 @@ class Syncer:
         can = [fsops.traits(root) for root in self.roots]
         self.modes = [t.modes for t in can]
         waiting = self._follow_case(scans, base, can, result) if system.WINDOWS or any(t.case_blind for t in can) else ()
+        if self._follow_renames(scans, base, can, waiting, result):
+            save_baseline(self.baseline, base, self.before)
         names = set(scans[0].files) | set(scans[1].files) | set(base)
         names = {n for n in names if not (scans[0].unknown(n) or scans[1].unknown(n)
                                           or fsops.excluded(n, self.patterns) or waiting and _in(waiting, n))}
@@ -164,8 +168,15 @@ class Syncer:
         for rel in sorted(names):
             now_ = [scans[0].files.get(rel), scans[1].files.get(rel)]
             old = base.get(rel, (None, None))
-            changed = [now_[side] != old[side] for side in (0, 1)]
+            try:
+                changed = [now_[side] != old[side] or self._other_content(side, rel, now_[side], old[side]) for side in (0, 1)]
+            except (OSError, FileProblem) as error:  # the next run has to look again
+                fsops.stop_if_fatal(error, drive)
+                result.problems.append([rel, fsops.explain(error)])
+                continue
             if not any(changed):
+                if now_[0]:
+                    base[rel] = tuple(dataclasses.replace(one, sum=before.sum) for one, before in zip(now_, old))
                 continue
             if now_[0] is None and now_[1] is None:
                 base.pop(rel, None)
@@ -228,7 +239,7 @@ class Syncer:
             for file, copied, placed, error in fsops.put_all(new, drive, aside, moved, start):
                 if error is None:
                     self._on_drive(file.rel, base)
-                    base[file.rel] = copied, placed
+                    base[file.rel] = copied, dataclasses.replace(placed, sum=copied.sum)
                     result.copied += 1
                     result.bytes += copied.size
                 else:
@@ -291,6 +302,89 @@ class Syncer:
                                 same[:] = [now if n == name else n for n in same]
         return waiting
 
+    def _follow_renames(self, scans, base, can, waiting, result):
+        """Rename files and folders on one side that were renamed or moved on the other. Returns whether any were.
+
+        It is the same file if the computer says so, or if it has the same size, date and content.
+        """
+        any_ = False
+        for side in (0, 1):
+            here, there, other = scans[side].files, scans[1 - side].files, 1 - side
+
+            def left_out(rel):
+                return (scans[0].unknown(rel) or scans[1].unknown(rel) or fsops.excluded(rel, self.patterns)
+                        or waiting and _in(waiting, rel))
+            fresh = [rel for rel, item in here.items() if rel not in base and rel not in there and item.link is None]
+            gone = {}
+            for rel, pair in base.items() if fresh else ():
+                if rel not in here and pair[other] and pair[side].link is None and there.get(rel) == pair[other] and not left_out(rel):
+                    gone.setdefault((pair[side].size, pair[side].mtime_ns), []).append(rel)
+            pairs, taken = {}, set()
+            for rel in sorted(fresh) if gone else ():
+                item = here[rel]
+                likely = [old for old in gone.get((item.size, item.mtime_ns), ()) if old not in taken]
+                if likely and not left_out(rel) and (old := self._same_as(side, rel, item, likely, base)):
+                    pairs[rel] = old
+                    taken.add(old)
+            if not pairs:
+                continue
+            staying = [*here, *(rel for rel, item in there.items() if rel not in base or base[rel][other] != item),
+                       *(f"{bad}/-" for scan in scans for bad in scan.unreadable)]
+            done = moves.plan(pairs, there, staying, can[other].case_blind).carry_out(self.roots[other])
+            singles = set(done.files.values())
+            for rel in [rel for rel in {**there, **base} if done.now(rel) != rel]:
+                new = done.now(rel)
+                if other and rel in base:
+                    self._on_drive(rel, base), self._on_drive(new, base)
+                if rel in there:
+                    there[new] = there.pop(rel)
+                    result.moved += 1
+                if rel in base:
+                    both = base[new] = list(base.pop(rel))
+                    if new in singles and there[new].changed == both[other].changed:  # renaming it touched it
+                        now = fsops.entry(self._path(other, new))
+                        if now == there[new]:
+                            there[new], both[other] = now, dataclasses.replace(now, sum=both[other].sum)
+                    if pairs.get(new) == rel:
+                        both[side] = dataclasses.replace(here[new], sum=both[side].sum)
+                any_ = True
+        return any_
+
+    def _same_as(self, side, rel, item, likely, base):
+        """Which of these files that are missing on this side is now called rel there."""
+        if item.number and item.changed:
+            for old in likely:
+                if (base[old][side].number, base[old][side].changed) == (item.number, item.changed):
+                    return old
+        ends, mine = rel.split("/")[::-1], None
+
+        def alike(old):
+            return next((n for n, (one, two) in enumerate(zip(ends, old.split("/")[::-1])) if one != two), len(ends))
+        for old in sorted(likely[:50], key=alike, reverse=True)[:5] if item.size else ():
+            try:
+                if base[old][0].sum:
+                    mine = mine or fsops.content_sum(self._path(side, rel), self._tick)
+                    found = mine == base[old][0].sum
+                else:
+                    found = fsops.same_content(self._path(side, rel), self._path(1 - side, old))
+            except (OSError, FileProblem):
+                return None  # copying it will say why
+            if found:
+                return old
+        return None
+
+    def _other_content(self, side, rel, now, old):
+        """Whether a program changed a file and then set its old date again, as VeraCrypt does."""
+        if not now or not now.changed or not old.changed or now.changed == old.changed or now.link is not None:
+            return False
+        if old.sum:
+            return fsops.content_sum(self._path(side, rel), self._tick) != old.sum
+        return not fsops.same_content(self._path(0, rel), self._path(1, rel))
+
+    def _tick(self, _=0):
+        if self.moved:
+            self.moved(0)
+
     def _path(self, side, rel):
         return fsops.at(self.roots[side], rel)
 
@@ -320,6 +414,7 @@ class Syncer:
                                    mode=self._mode(source, now_[1 - source]), moved=self.moved)
         if source == 0:
             self._on_drive(rel, base)
+        placed = dataclasses.replace(placed, sum=copied.sum)
         base[rel] = (copied, placed) if source == 0 else (placed, copied)
         result.copied += 1
         result.bytes += copied.size

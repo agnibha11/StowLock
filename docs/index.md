@@ -9,7 +9,7 @@ StowLock is a free, open-source app for Windows 10 and 11 and Ubuntu 20.04 to 26
 a desktop window, and on Ubuntu also from the terminal.
 
 - **Backup and restore:** copies the folders you choose by itself while your drive is connected, and keeps earlier versions.
-- **Mirror and sync:** keeps folders identical on your computer and your drive.
+- **Sync:** keeps folders identical on your computer and your drive.
 - **Import:** copies files from a card or USB stick.
 - **Password protection:** sets, changes and removes the password of self-encrypting drives, with a recovery code for a forgotten password.
 

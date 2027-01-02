@@ -1,19 +1,46 @@
 """Versioned one-way backup and restore."""
+import bisect
+import contextlib
 import gzip
+import heapq
 import io
 import json
 import os
 import re
+import secrets
 import shutil
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
 
-from . import fsops, system
+from . import fsops, moves, system
 from .fsops import FileProblem, Result
 
 STAMP = "%Y-%m-%dT%H%M%SZ"
 STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z")
 LIST_ROOM = 1 << 30  # bytes of a backup list, enough for several million files
+MOVED, DROPPED = ".moved.json.gz", ".dropped"
+# What a list says about each file. The last three are new in 0.8.1.
+SIZE, STORED, LINK, DATE, MODE, NUMBER, CHANGED, SUM = range(8)
+YEAR = timedelta(days=365)
+DAMAGED = "the copy on the drive is damaged"
+REPLACED = "the copy on the drive was damaged and has been replaced. Its disk may be failing"
+CHECKING = 20  # seconds at most in each run for copies that were made before
+
+
+def moment(run):
+    return datetime.strptime(run, STAMP).replace(tzinfo=timezone.utc)
+
+
+def spare(runs):
+    """Which version to give up when there are too many: one where others are close, for its age.
+
+    So the kept ones are minutes apart at first, then hours, days and months. The oldest goes after a year.
+    """
+    times = [moment(run) for run in runs]
+    if len(runs) < 3 or times[-1] - times[0] > YEAR:
+        return runs[0]
+    return runs[min(range(1, len(runs) - 1), key=lambda n: (times[n + 1] - times[n - 1]) / (times[-1] - times[n]))]
 
 
 def is_stamp(name):
@@ -26,15 +53,32 @@ def is_stamp(name):
 
 def next_stamp(existing, now=None):
     """A run name that always sorts after earlier runs, even if the clock moved."""
-    moment = (now or datetime.now(timezone.utc)).replace(microsecond=0)
+    now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
     if existing:
-        last = datetime.strptime(max(existing), STAMP).replace(tzinfo=timezone.utc)
-        moment = max(moment, last + timedelta(seconds=1))
-    return moment.strftime(STAMP)
+        now = max(now, moment(max(existing)) + timedelta(seconds=1))
+    return now.strftime(STAMP)
+
+
+class _Later(Exception):
+    """A large file whose other parts are checked next time."""
+
+
+def _set_aside(path):
+    """A name that the next run deletes, should this one be cut off."""
+    aside = os.path.join(os.path.dirname(path), f"{fsops.PREFIX}tmp-{secrets.token_hex(6)}")
+    system.patient(fsops.rename, path, aside)
+    return aside
+
+
+def full_label(source):
+    """The folder of a source on the drive: home/asha/Documents, or C/Users/asha/Documents."""
+    drive, rest = os.path.splitdrive(os.path.normpath(system.short(source)))
+    drive = drive.rstrip(":").upper() if drive.endswith(":") else drive
+    return "/".join(filter(None, f"{drive}/{rest}".replace(os.sep, "/").split("/"))) or "root"
 
 
 def source_labels(sources):
-    """Folder name on the drive for each source, kept unique."""
+    """A short name for each source, kept unique. Until 0.8.0, these were the folders on the drive."""
     labels, used = {}, set()
     for source in sources:
         base = os.path.basename(os.path.normpath(source)) or "root"
@@ -51,11 +95,12 @@ def _is_list(found):
     def kinds(part, *allowed):
         return isinstance(found.get(part), dict) and all(type(value) in allowed for value in found[part].values())
 
-    number = (int, type(None))
+    number, text = (int, type(None)), (str, type(None))
     return (isinstance(found, dict) and kinds("names", str) and kinds("links", str) and kinds("sources", str)
             and kinds("files", list) and all(
-                len(item) == 5 and type(item[0]) is int and type(item[1]) is int and type(item[2]) in (str, type(None))
-                and type(item[3]) in number and type(item[4]) in number for item in found["files"].values()))
+                len(item) in (5, 8) and type(item[SIZE]) is int and type(item[STORED]) is int and type(item[LINK]) in text
+                and all(type(value) in number for value in item[DATE:SUM]) and all(type(value) in text for value in item[SUM:])
+                for item in found["files"].values()))
 
 
 def _same_date(one, two):
@@ -75,7 +120,9 @@ class BackupSet:
         self.root = root = system.long(root)
         self.current = os.path.join(root, "current")
         self.versions = os.path.join(root, "versions")
-        self.manifests = os.path.join(root, "manifests")
+        self.manifests = os.path.join(root, ".manifests")
+        self.older = os.path.join(root, "manifests")  # until 0.8.0
+        self.checked = os.path.join(self.manifests, "checked.json")
         self.result = Result()
 
     def _stamps(self, folder, suffix=""):
@@ -88,43 +135,197 @@ class BackupSet:
 
     def runs(self):
         """Restorable points in time, oldest first."""
-        return self._stamps(self.manifests, ".json.gz")
+        return sorted({*self._stamps(self.manifests, ".json.gz"), *self._stamps(self.older, ".json.gz")})
+
+    def _list(self, run):
+        paths = [os.path.join(folder, run + ".json.gz") for folder in (self.manifests, self.older)]
+        return paths[not os.path.lexists(paths[0]) and os.path.lexists(paths[1])]
+
+    def _hide_lists(self):
+        """People look into the folder of a backup, and need to see only what is theirs there."""
+        fsops.hide(self.manifests)
+        if not os.path.isdir(self.older):
+            return
+        with fsops.Folder(self.root, "manifests") as old, fsops.Folder(self.root, ".manifests") as new:
+            for name in os.listdir(old.path):
+                if not fsops.exists(new.at(name)):
+                    system.patient(fsops.rename, old.at(name), new.at(name))
+            fsops.save_names(new.path, old.path)
+        try:
+            os.rmdir(self.older)
+        except OSError:
+            pass  # something else is in it
+
+    @staticmethod
+    def _unpack(path):
+        """A list on the drive, or None if it is damaged."""
+        try:
+            packed = fsops.load(path, LIST_ROOM // 4)
+            with gzip.GzipFile(fileobj=io.BytesIO(packed)) as file:
+                # Real lists shrink to about a fifth. One made to fill the memory shrinks to a thousandth.
+                room = min(LIST_ROOM, max(1 << 26, 100 * len(packed)))
+                data = file.read(room + 1)
+            # Reading a long list would stop the window for a moment, unless Python gets to do something meanwhile.
+            return json.loads(data.decode("utf-8", "surrogateescape"), parse_int=lambda text: int(text)) if len(
+                data) <= room else None
+        except (gzip.BadGzipFile, EOFError, ValueError, RecursionError, zlib.error):
+            return None
+
+    @staticmethod
+    def _pack(path, data):
+        fsops.save(path, gzip.compress(json.dumps(data).encode(errors="surrogateescape"), 6))
 
     def manifest(self, run):
         """The list of one version. It comes from the drive, so it may be damaged or made by someone else."""
         if not is_stamp(run):
             raise ValueError(f"not a backup version: {run}")
-        try:
-            packed = fsops.load(os.path.join(self.manifests, run + ".json.gz"), LIST_ROOM // 4)
-            with gzip.GzipFile(fileobj=io.BytesIO(packed)) as file:
-                # Real lists shrink to about a fifth. One made to fill the memory shrinks to a thousandth.
-                room = min(LIST_ROOM, max(1 << 26, 100 * len(packed)))
-                data = file.read(room + 1)
-            found = json.loads(data.decode("utf-8", "surrogateescape")) if len(data) <= room else None
-        except (gzip.BadGzipFile, EOFError, ValueError, RecursionError, zlib.error):
-            found = None
+        found = self._unpack(self._list(run))
         if not _is_list(found):
             raise ValueError("the list of this backup version is damaged")
+        for item in found["files"].values():
+            item += [None] * (SUM + 1 - len(item))
         return found
 
     def _newest(self):
-        """The newest readable manifest. One that a power cut damaged is put aside, or no backup could run again."""
+        """The newest readable manifest and its run. One that a power cut damaged is put aside, or no backup
+        could run again."""
         for run in reversed(self.runs()):
             try:
-                return self.manifest(run)
+                return run, self.manifest(run)
             except ValueError:
                 pass
             except OSError as error:
                 if not fsops.is_damage(error):
                     raise
                 continue  # the drive may have it again next time
-            path = os.path.join(self.manifests, run + ".json.gz")
+            path = self._list(run)
             system.patient(os.replace, path, path + ".damaged")
-        return {}
+        return "", {}
 
     def _save_manifest(self, run, data):
-        final = os.path.join(self.manifests, run + ".json.gz")
-        fsops.save(final, gzip.compress(json.dumps(data).encode(errors="surrogateescape")))
+        self._pack(os.path.join(self.manifests, run + ".json.gz"), data)
+
+    def _note(self, run, renames, finished=True):
+        """Write down what a run renames in the backup, before it does so, and then what it did."""
+        renames.finished = finished
+        self._pack(os.path.join(self.manifests, run + MOVED), renames.data())
+
+    def _renames(self, run):
+        """What a run renamed. One that was cut off noted more than it did."""
+        try:
+            found = moves.Renames.read(self._unpack(os.path.join(self.manifests, run + MOVED)))
+        except (OSError, ValueError) as error:
+            if isinstance(error, OSError) and not fsops.is_damage(error):
+                raise
+            return moves.Renames()
+        return found if found.finished else found.done(self.current)
+
+    def _renamed_since(self, run):
+        """[(run, what it renamed)] for all later ones."""
+        return [(stamp, self._renames(stamp)) for stamp in self._stamps(self.manifests, MOVED) if stamp > run]
+
+    def _all_stamps(self):
+        return sorted({*self.runs(), *self._stamps(self.versions), *self._stamps(self.manifests, MOVED)})
+
+    def _use_full_paths(self, previous, can, now):
+        """Until 0.8.0, a backup had Documents where it now has home/asha/Documents. Only its folders change.
+
+        Returns {old: new} for the names of sources and for their folders on the drive, or None if it has to go on as
+        it is, as with a source called home that is in /home.
+        """
+        labels = {old: full_label(source) for old, source in previous.get("sources", {}).items()}
+        labels = {old: new for old, new in labels.items() if moves.safe(old) and moves.safe(new)}  # others are forged
+        key = fsops.fold if can.case_blind else str
+        places = {(fsops.portable(old) if can.plain_names else old): (fsops.portable(new) if can.plain_names else new)
+                  for old, new in labels.items()}
+
+        def there(rel):
+            return fsops.exists(fsops.at(self.current, rel))
+        moving = {old: new for old, new in places.items() if old != new and there(old)}
+        if not moving:
+            return labels, places
+        if {key(new.partition("/")[0]) for new in moving.values()} & set(map(key, places)) or any(map(there, moving.values())):
+            return None
+        run, wish = next_stamp(self._all_stamps(), now), moves.Renames(moving, (), can.case_blind)
+        self._note(run, wish, False)
+        done = wish.carry_out(self.current)
+        if len(done.folders) < len(moving):  # such as while a program on Windows has a file there open
+            back = moves.Renames({new: old for old, new in done.folders.items()}).carry_out(self.current)
+            left = {old: new for old, new in done.folders.items() if new not in back.folders}
+            self._note(run, moves.Renames(left, (), can.case_blind))
+            if left:
+                raise OSError("the folders of the backup could not be renamed: " + ", ".join(left))
+            return None
+        self._note(run, done)
+        return labels, places
+
+    def _follow(self, wanted, stored, before, staying, blind, run, tick):
+        """Rename files and folders in the backup that were renamed or moved on the computer. Returns what was done.
+
+        A file is the same one if the computer says so, or if it has the same size, date and content.
+        """
+        fresh = [rel for rel, (_, item) in wanted.items() if rel not in stored and item.link is None]
+        by_number, by_name, by_date = {}, {}, {}
+        for rel, there in stored.items() if fresh else ():
+            item = before.get(rel)
+            if not item or there.link is not None or item[SIZE] != there.size or not _same_date(
+                    item[STORED], there.mtime_ns) or rel in staying:
+                continue
+            if rel in wanted and (wanted[rel][1].size, wanted[rel][1].mtime_ns) == (item[SIZE], item[DATE]):
+                continue
+            about = item[SIZE], item[DATE]
+            if item[NUMBER] and item[CHANGED]:
+                by_number[(*about, item[NUMBER], item[CHANGED])] = rel
+            by_name.setdefault((*about, rel.rpartition("/")[2]), []).append(rel)
+            by_date.setdefault(about, []).append(rel)
+        pairs, rest = {}, []
+        for rel in fresh if by_date else ():
+            item = wanted[rel][1]
+            old = by_number.pop((item.size, item.mtime_ns, item.number, item.changed), None)
+            if old:
+                pairs[rel] = old
+            elif item.size:
+                rest.append(rel)
+        taken = set(pairs.values())
+        for rel in rest:
+            item = wanted[rel][1]
+            about = item.size, item.mtime_ns
+            likely = by_name.get((*about, rel.rpartition("/")[2])) or by_date.get(about, ())[:20]
+            old = self._same_as(fsops.at(*wanted[rel][0]), rel, [old for old in likely if old not in taken], before, tick)
+            if old:
+                pairs[rel] = old
+                taken.add(old)
+        if not pairs:
+            return moves.Renames()
+        wish = moves.plan(pairs, stored, [*wanted, *staying], blind)
+        if not wish:
+            return wish
+        self._note(run, wish, False)
+        done = wish.carry_out(self.current)
+        self._note(run, done)
+        for new, old in pairs.items():
+            if done.now(old) == new:  # it is not read once more
+                before[old][NUMBER:SUM] = wanted[new][1].number, wanted[new][1].changed
+        return done
+
+    def _same_as(self, path, rel, likely, before, tick):
+        """Which of these copies on the drive has the content of this file."""
+        ends, mine = rel.split("/")[::-1], None
+
+        def alike(old):
+            return next((n for n, (one, two) in enumerate(zip(ends, old.split("/")[::-1])) if one != two), len(ends))
+        for old in sorted(likely, key=alike, reverse=True)[:5]:
+            try:
+                if not before[old][SUM]:
+                    if fsops.same_content(path, fsops.at(self.current, old)):
+                        return old
+                    continue
+                mine = mine or fsops.content_sum(path, tick)
+            except (OSError, FileProblem):
+                return None  # copying it will say why
+            if mine == before[old][SUM]:
+                return old
+        return None
 
     def run(self, sources, patterns=fsops.DEFAULT_EXCLUDES, keep=15, now=None, progress=None, meter=None):
         """Back up source folders. Returns (run name, Result). keep can also be a function, asked at the end.
@@ -136,16 +337,30 @@ class BackupSet:
         if meter:
             meter({"phase": "look"})
         above, own = os.path.split(self.root)
-        for name in ("current", "versions", "manifests"):
+        for name in ("current", "versions", ".manifests"):
             fsops.make_parent(above, f"{own}/{name}/-")
+        self._hide_lists()
         fsops.remove_stale_temps(self.current)
-        previous = self._newest()
+        can = fsops.traits(self.current)
+        newest, previous = self._newest()
         runs = self.runs()
-        before = previous.get("files", {})
-        run = next_stamp(runs + self._stamps(self.versions), now)
+        for stamp in self._stamps(self.manifests, MOVED)[-1:]:
+            if not (last := self._renames(stamp)).finished:
+                self._note(stamp, last)
+        before, known = previous.get("files", {}), previous.get("names", {})
+        for _, renames in self._renamed_since(newest):  # by a run that was cut off before it saved its list
+            before, known = ({renames.now(rel): value for rel, value in part.items()} for part in (before, known))
+        old_links, full = previous.get("links", {}), self._use_full_paths(previous, can, now)
+        if full:
+            def moved_to(rel, places):
+                top, slash, rest = rel.partition("/")
+                return places.get(top, top) + slash + rest
+            before = {moved_to(rel, full[1]): item for rel, item in before.items()}
+            known = {moved_to(rel, full[1]): moved_to(name, full[0]) for rel, name in known.items()}
+            old_links = {moved_to(rel, full[0]): link for rel, link in old_links.items()}
+        labels = {source: full_label(source) for source in sources} if full else source_labels(sources)
+        run = next_stamp(self._all_stamps(), now)
         archive = self.versions, run
-
-        labels = source_labels(sources)
         wanted, keep_prefixes = {}, []
         for source, label in labels.items():
             source = system.long(source)
@@ -160,15 +375,17 @@ class BackupSet:
         if stored.unreadable:
             raise OSError("the existing backup on the drive could not be read: "
                           + "; ".join(stored.unreadable.values()))
-        state = {rel: [e.size, e.mtime_ns, e.link, *before.get(rel, [0, 0, None, None, e.mode])[3:5]]
-                 for rel, e in stored.files.items()}
-        can = fsops.traits(self.current)
+        if can.case_blind:
+            # The drive has one folder for Others and others. Until 0.8.0, the list had both, as on the computer.
+            spell = fsops.spelling(stored.files)
+            known = {spell(rel): known.get(rel, rel) for rel in before}
+            before = {spell(rel): item for rel, item in before.items()}
         # Names and links the drive cannot hold are kept in the manifest instead.
         names, links = {}, {}
         if not can.links:
             links = {rel: wanted.pop(rel)[1].link for rel, (_, item) in list(wanted.items())
                      if item.link is not None}
-            links.update({rel: link for rel, link in previous.get("links", {}).items()
+            links.update({rel: link for rel, link in old_links.items()
                           if any(rel == p or rel.startswith(p + "/") for p in keep_prefixes)})
         if can.plain_names:
             keep_prefixes = [fsops.portable(p) for p in keep_prefixes]
@@ -186,15 +403,31 @@ class BackupSet:
             for rel in fsops.case_clashes(wanted):
                 result.problems.append([fsops.at(*wanted.pop(rel)[0]),
                                         "another file has the same name apart from upper/lower case"])
+            keep_prefixes = [spell(p) for p in keep_prefixes]
+            names = {spell(rel): names.get(rel, rel) for rel in wanted}
+            wanted = {spell(rel): found for rel, found in wanted.items()}
 
         def protected(rel):
             return any(rel == p or rel.startswith(p + "/") for p in keep_prefixes)
 
+        def tick(_=0):
+            if meter:
+                meter({"phase": "look"})
+        renames = self._follow(wanted, stored.files, before, {rel for rel in stored.files if protected(rel)},
+                               can.case_blind, run, tick)
+        if renames:
+            result.moved = sum(renames.now(rel) != rel for rel in stored.files)
+            stored.files, before, known = ({renames.now(rel): value for rel, value in part.items()}
+                                           for part in (stored.files, before, known))
+        state = {rel: [e.size, e.mtime_ns, e.link, *before.get(rel, [0, 0, None, None, e.mode, None, None, None])[DATE:]]
+                 for rel, e in stored.files.items()}
         todo = []
         for rel, (source, item) in wanted.items():
             old = stored.files.get(rel)
-            if old and self._unchanged(fsops.at(*source), item, rel, old, before):
-                state[rel][3:] = [item.mtime_ns, item.mode]
+            if old and self._unchanged(fsops.at(*source), item, rel, old, before.get(rel), tick):
+                there = before.get(rel)
+                state[rel][DATE:] = [item.mtime_ns, item.mode, item.number, item.changed,
+                                     there[SUM] if there and there[DATE] == item.mtime_ns else None]
             else:
                 todo.append((rel, source, old))
         needed = sum(fsops.room_for(wanted[rel][1], self.current) for rel, _, _ in todo)
@@ -232,7 +465,8 @@ class BackupSet:
                 [fsops.Copy(rel, source, wanted[rel][1], old) for rel, source, old in todo],
                 self.current, archive, moved if meter else None, start):
             if error is None:
-                state[file.rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode]
+                state[file.rel] = [copy.size, copy.mtime_ns, copy.link, source.mtime_ns, source.mode,
+                                   file.item.number, file.item.changed, source.sum]
                 result.copied += 1
                 result.bytes += source.size
                 continue
@@ -241,50 +475,149 @@ class BackupSet:
             if now is None:
                 state.pop(file.rel, None)
             elif now != file.expect:
-                state[file.rel] = [now.size, now.mtime_ns, now.link, 0, file.item.mode]
+                state[file.rel] = [now.size, now.mtime_ns, now.link, 0, file.item.mode, None, None, None]
             result.problems.append([fsops.at(*file.source), fsops.explain(error)])
 
-        names.update({k: v for k, v in previous.get("names", {}).items() if k in state})
-        names = {k: v for k, v in names.items() if k in state}
+        names = {k: v for k, v in {**known, **dict.fromkeys(wanted), **names}.items() if k in state and v not in (None, k)}
         # An earlier run that was cut off may have changed files without saving its list.
-        unlisted = set(state) != set(before) or any(s > runs[-1] for s in self._stamps(self.versions) if runs)
-        # Dates on a FAT drive move with the clock. Without the new ones, each run would read all files again.
-        noted = all(before.get(rel, item)[part] == item[part] for rel, item in state.items() for part in (1, 4))
-        if (result.changed or not runs or unlisted or not noted or links != previous.get("links", {})):
-            self._save_manifest(run, {"sources": {labels[s]: s for s in sources}, "files": state,
-                                      "names": names, "links": links})
+        unlisted = not runs or runs[-1] != newest or set(state) != set(before) or self._all_stamps()[-1] > newest
+
+        def same(*parts):
+            return all(before.get(rel, item)[part] == item[part] for rel, item in state.items() for part in parts)
+        list_ = {"sources": {labels[s]: s for s in sources}, "files": state, "names": names, "links": links}
+        if (result.changed or unlisted or not same(MODE) or links != previous.get("links", {})
+                or names != previous.get("names", {})):
+            self._save_manifest(run, list_)
+            noted = True
         else:
-            run = runs[-1]
+            # Dates on a FAT drive move with the clock. Without the new ones, each run would read all files again.
+            run, noted = newest, same(STORED, CHANGED)
         # Also when nothing changed, as the last time may have been cut off.
         result.problems += self.prune(keep() if callable(keep) else keep)
+        if self._look_again(wanted, state, result, meter) or not noted:
+            self._save_manifest(run, list_)
         result.problems = [[system.short(path), why] for path, why in result.problems]
         return run, result
 
-    def _unchanged(self, path, item, rel, old, before):
+    def _unchanged(self, path, item, rel, old, record, tick):
+        """Whether a file is what its copy on the drive was made from."""
         if item.link is not None or old.link is not None:
             return item.link == old.link
         if item.size != old.size:
             return False
-        record = before.get(rel)
-        if record and record[3] == item.mtime_ns and record[1] == old.mtime_ns:
+        listed = record and record[DATE] == item.mtime_ns and record[STORED] == old.mtime_ns
+        if listed and (record[CHANGED] == item.changed or None in (record[CHANGED], item.changed)):
             return True
-        if not fsops.close_times(item, old) and not (
-                record and record[3] == item.mtime_ns and fsops.moved_clock(record[1], old.mtime_ns)):
+        if not listed and not fsops.close_times(item, old) and not (
+                record and record[DATE] == item.mtime_ns and fsops.moved_clock(record[STORED], old.mtime_ns)):
             return False
         try:
+            # A program can change a file and then set its old date again, as VeraCrypt does.
+            if listed and record[SUM]:
+                return fsops.content_sum(path, tick) == record[SUM]
             return fsops.same_content(path, fsops.at(self.current, rel))
-        except OSError:
+        except (OSError, FileProblem):
             return False
 
+    def _look_again(self, wanted, state, result, meter):
+        """Read a part of the copies in each run, and replace those that a failing disk has damaged.
+
+        Returns whether the list changed. The longer the last time is ago, the longer this takes, up to 20 seconds.
+        """
+        now = time.time()
+        try:
+            last = json.loads(fsops.load(self.checked, 1 << 20))
+            after, when, half = str(last["after"]), float(last["when"]), last.get("half") or {}
+            pieces = [str(piece) for piece in half.get("pieces", ())]
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
+            after, when, half, pieces = "", now, {}, []
+        room = min(CHECKING, (now - when) / 200 if now >= when else CHECKING)
+        if when != now and room < 1:
+            return False
+        names = sorted(rel for rel in wanted if rel in state and state[rel][LINK] is None)
+        first, end, changed, half_now = bisect.bisect_right(names, after), time.monotonic() + room, False, None
+        for rel in (names[first:] + names[:first]) if when != now else ():
+            if time.monotonic() >= end:
+                break
+            item, seen = state[rel], fsops.Sum(pieces if half.get("name") == rel and half.get("of") == state[rel][:2] else ())
+
+            def tick(_):
+                if meter:
+                    meter({"phase": "check"})
+                if time.monotonic() >= end and len(seen.pieces) > len(pieces):
+                    raise _Later
+            try:
+                changed |= self._check(rel, item, wanted[rel], seen, result, tick)
+            except _Later:
+                half_now = {"name": rel, "of": item[:2], "pieces": seen.pieces}
+                break
+            after, pieces = rel, []
+        with contextlib.suppress(OSError):
+            fsops.save(self.checked, json.dumps({"after": after, "when": now, "half": half_now}).encode(errors="surrogateescape"))
+        return changed
+
+    def _check(self, rel, item, found, seen, result, tick):
+        """Compare one copy with its checksum. Returns whether its entry in the list changed."""
+        (source, name), now = found
+        copy = fsops.at(self.current, rel)
+        there = fsops.entry(copy)
+        if there is None or (there.size, there.mtime_ns) != (item[SIZE], item[STORED]):
+            return False  # somebody changed it just now, which the next run sees
+        try:
+            is_ = fsops.content_sum(copy, tick, True, seen)
+        except (OSError, FileProblem) as error:
+            fsops.stop_if_fatal(error, self.root)
+            is_ = None
+        if is_ and is_ == item[SUM]:
+            return False
+        path = fsops.at(source, name)
+        same = fsops.entry(path) == now and item[DATE] == now.mtime_ns
+        try:
+            original = fsops.content_sum(path, lambda _: tick(0) if not seen.pieces else None) if same else None
+        except (OSError, FileProblem):
+            original = None
+        if is_ and not item[SUM]:  # from before 0.8.1
+            if original in (None, is_):
+                item[SUM] = is_
+                return True
+        elif original is None or item[SUM] not in (None, original):
+            result.problems.append([path, DAMAGED])
+            return False
+        spoilt = []
+        try:
+            copied, placed = fsops.put((source, name), self.current, rel, lambda old: spoilt.append(_set_aside(old)) or spoilt[0],
+                                       expect=there)
+        except (OSError, FileProblem) as error:
+            fsops.stop_if_fatal(error, self.root)
+            result.problems.append([path, DAMAGED])
+            return False
+        with contextlib.suppress(OSError, FileProblem), fsops.Folder(self.current, fsops.above(rel)) as folder:
+            fsops.remove(folder.at(os.path.basename(spoilt[0])))
+        item[STORED], item[SUM] = placed.mtime_ns, copied.sum
+        result.problems.append([path, REPLACED])
+        return True
+
     def prune(self, keep):
-        """Keep the newest `keep` versions. keep=0 keeps everything. Returns what could not be deleted now."""
+        """Keep `keep` versions, see spare(). keep=0 keeps everything. Returns what could not be deleted now."""
+        names = os.listdir(self.manifests) if os.path.isdir(self.manifests) else []
+        for name in names:  # one that an earlier time did not finish
+            if name.endswith(".json.gz" + DROPPED) and is_stamp(name[:-len(".json.gz" + DROPPED)]):
+                self._drop(name[:-len(".json.gz" + DROPPED)])
         runs, problems = self.runs(), []
         if not keep or len(runs) < keep:
             return problems
-        oldest_kept = runs[-keep]
-        # Manifests go first: a manifest must never outlive the files it needs.
-        for run in runs[:-keep]:
-            fsops.remove(os.path.join(self.manifests, run + ".json.gz"))
+        while len(runs) > keep:
+            out = spare(runs)
+            # Manifests go first: a manifest must never outlive the files it needs.
+            path = self._list(out)
+            system.patient(os.replace, path, os.path.join(self.manifests, out + ".json.gz" + DROPPED))
+            fsops.save_names(self.manifests)
+            runs.remove(out)
+            self._drop(out)
+        oldest_kept = runs[0]
+        for run in self._stamps(self.manifests, MOVED):
+            if run <= oldest_kept:
+                fsops.remove(os.path.join(self.manifests, run + MOVED))
         for run in self._stamps(self.versions):
             if run <= oldest_kept:
                 try:
@@ -295,20 +628,104 @@ class BackupSet:
                                      f"this old version could not be deleted: {fsops.explain(error)}"])
         return problems
 
+    def _drop(self, out):
+        """Delete what only one version needed that is none any more, while earlier ones are kept."""
+        runs = self.runs()
+        earlier, later = [run for run in runs if run < out], [run for run in runs if run > out]
+        if earlier and later:
+            with contextlib.suppress(ValueError):  # without the list of the one before, everything stays
+                self._clear(earlier[-1], out, later[0])
+        fsops.remove(os.path.join(self.manifests, out + ".json.gz" + DROPPED))
+
+    def _clear(self, before, out, after):
+        """Whatever a version needs was there in the one before it too, if that is older than what replaced it."""
+        stamps = [stamp for stamp in self._stamps(self.versions) if before < stamp <= after]
+        if not any(stamp > out for stamp in stamps):
+            return
+        key = fsops.fold if fsops.traits(self.current).case_blind else str
+        there, needed = {}, set()
+        for stamp in stamps:
+            found = fsops.scan(os.path.join(self.versions, stamp), ())
+            if found.unreadable:
+                return
+            there[stamp] = {key(rel): rel for rel in found.files}
+        renames = dict(self._renamed_since(before))
+        both = sorted({*stamps, *(stamp for stamp in renames if stamp <= after)})
+        for rel in self.manifest(before)["files"]:
+            for stamp in both:
+                now = renames[stamp].now(rel) if stamp in renames else rel
+                place = next((key(name) for name in (rel, now) if key(name) in there.get(stamp, ())), None)
+                if place is not None:
+                    needed.add((stamp, place))
+                    break
+                rel = now
+        for stamp in stamps:
+            for name, rel in there[stamp].items() if stamp > out else ():
+                if (stamp, name) not in needed:
+                    try:
+                        with fsops.Folder(self.versions, fsops.above(f"{stamp}/{rel}")) as folder:
+                            fsops.remove(folder.at(rel))
+                    except (OSError, FileProblem) as error:
+                        fsops.stop_if_fatal(error, self.root)  # otherwise it goes with its version later
+                    else:
+                        fsops.prune_empty_parents(self.versions, f"{stamp}/{rel}")
+
     def locate(self, rel, run):
         """Where the content that `rel` had at `run` is stored now."""
-        for later in self._stamps(self.versions):
-            if later > run:
-                path = fsops.at(os.path.join(self.versions, later), rel)
-                if fsops.entry(path) is not None:
-                    return path
-        return fsops.at(self.current, rel)
+        return self._finder(run)(rel)
+
+    def _finder(self, run):
+        """locate() for many files of one version."""
+        kept, renames = set(self._stamps(self.versions)), dict(self._renamed_since(run))
+        later = sorted(stamp for stamp in {*kept, *renames} if stamp > run)
+
+        def find(rel):
+            for stamp in later:
+                now = renames[stamp].now(rel) if stamp in renames else rel
+                for name in dict.fromkeys((rel, now)) if stamp in kept else ():
+                    path = fsops.at(os.path.join(self.versions, stamp), name)
+                    if fsops.entry(path) is not None:
+                        return path
+                rel = now
+            return fsops.at(self.current, rel)
+        return find
 
     def contents(self, run):
         """What a run holds: {original path: size}, and the folders on the computer that it came from."""
-        data = self.manifest(run)
-        sizes = {data["names"].get(rel, rel): item[0] for rel, item in data["files"].items()}
-        return dict(sorted({**sizes, **dict.fromkeys(data["links"], 0)}.items())), list(data["sources"].values())
+        data, sizes = self.manifest(run), {}
+        for name, item in self._named(data):
+            sizes[name] = item[3]
+        names, sources = list(sizes), list(data["sources"].values())
+        while data["files"]:
+            data["files"].popitem()  # all at once, this would stop the window too, and so would sorting them
+        parts = [sorted(names[start:start + 10_000]) for start in range(0, len(names), 10_000)]
+        return {name: sizes[name] for name in heapq.merge(*parts)}, sources
+
+    def _named(self, data):
+        """What a run holds: (name, (its source, path there, stored as, *what the list says)).
+
+        A name starts with the last part of its source, as the whole path would only be in the way.
+        """
+        short, owners = source_labels(data["sources"]), {}
+
+        def split(rel):
+            folder = rel.rpartition("/")[0]
+            if folder not in owners:
+                label = folder
+                while label and label not in data["sources"]:
+                    label = label.rpartition("/")[0]
+                owners[folder] = label
+            label = owners[folder]
+            if not label:
+                return rel, (*rel.partition("/")[::2],)
+            inner = rel[len(label) + 1:]
+            return f"{short[label]}/{inner}", (label, inner)
+        for rel, item in data["files"].items():
+            name, place = split(data["names"].get(rel, rel))
+            yield name, (*place, rel, *item)
+        for rel, link in data["links"].items():
+            name, place = split(rel)
+            yield name, (*place, None, 0, 0, link, None, None, None, None, None)
 
     def files(self, run):
         """Original paths in a run, for listing."""
@@ -358,27 +775,24 @@ class BackupSet:
         run = run or runs[-1]
         data = self.manifest(run)
         only = {p.strip("/") for p in only}
-        chosen = {data["names"].get(rel, rel): (rel, *item) for rel, item in data["files"].items()}
-        chosen.update({rel: (None, 0, 0, link, None, None) for rel, link in data["links"].items()})
-        chosen = {rel: item for rel, item in chosen.items()
-                  if not only or _within(rel, only)}
+        chosen = {name: item for name, item in self._named(data) if not only or _within(name, only)}
         if only and not chosen:
             raise ValueError("nothing in that version matches: " + ", ".join(sorted(only)))
-        result, checked, refused = Result(), set(), set()
-        at = {"phase": "copy", "done": 0, "total": sum(item[1] for item in chosen.values()), "count": len(chosen)}
+        result, checked, refused, find = Result(), set(), set(), self._finder(run)
+        at = {"phase": "copy", "done": 0, "total": sum(item[3] for item in chosen.values()), "count": len(chosen)}
 
         def moved(amount):
             at["done"] += amount
             if meter:
                 meter(dict(at))
         before = 0
-        for number, (rel, (kept, size, date, link, exact, mode)) in enumerate(sorted(chosen.items()), 1):
+        for number, (rel, (label, inner, kept, size, date, link, exact, mode, _, _, right)) in enumerate(
+                sorted(chosen.items()), 1):
             if progress:
                 progress(number, len(chosen), rel)
             at.update(number=number, name=rel, done=before)
             moved(0)
             before += size
-            label, _, inner = rel.partition("/")
             if not inner or "\0" in rel + (kept or "") + (link or "") or any(
                     part in ("", ".", "..") for path in (rel, kept or "-") for part in
                     (path.replace("\\", "/") if system.WINDOWS else path).split("/")):
@@ -401,7 +815,7 @@ class BackupSet:
                 if kept is None:
                     self._restore_link(link, root, place, result)
                     continue
-                stored = self.locate(kept, run)
+                stored = find(kept)
                 if (folder := os.path.dirname(stored)) not in checked:
                     fsops.no_links(self.root, folder)
                     checked.add(folder)
@@ -424,13 +838,16 @@ class BackupSet:
                     # The list could ask for a program with its owner's rights, and one from Windows
                     # lets everyone change every file.
                     source = self.root, os.path.relpath(stored, self.root).replace(os.sep, "/")
-                    fsops.put(source, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
+                    copied, _ = fsops.put(
+                              source, root, place, lambda path: kept.append(self._keep_existing(path)) or kept[0],
                               mode=None if mode is None else mode & 0o775, moved=moved,
                               # The drive may only know it to two seconds.
                               date=exact if exact is not None and _same_date(exact, date) else None)
                 finally:  # it is back in its place if the stored copy could not be
                     kept = [os.path.join(os.path.dirname(destination), os.path.basename(path)) for path in kept]
                     result.conflicts += [system.short(path) for path in kept if fsops.exists(path)]
+                if right and copied.sum != right and _same_date(found.mtime_ns, date):
+                    result.problems.append([rel, DAMAGED])
                 result.copied += 1
                 result.bytes += size
             except (OSError, FileProblem) as error:

@@ -206,7 +206,7 @@ def name_for_screen_readers(widget, text):
     widget.update_property([Gtk.AccessibleProperty.LABEL], [clean(text)])
 
 
-def _dress(item, title, subtitle):
+def dress(item, title, subtitle):
     # Rows read their text as markup, so file names must be escaped.
     item.set_title(GLib.markup_escape_text(clean(title)))
     item.set_subtitle(GLib.markup_escape_text(clean(subtitle)))
@@ -214,7 +214,7 @@ def _dress(item, title, subtitle):
 
 def row(title, subtitle="", icon=None):
     item = Adw.ActionRow()
-    _dress(item, title, subtitle)
+    dress(item, title, subtitle)
     if icon:
         item.add_prefix(Gtk.Image(icon_name=icon))
     return item
@@ -239,7 +239,7 @@ def button(label=None, icon=None, tip=None, run=None, style=None):
 class EntryRow(Adw.ActionRow):
     def __init__(self, title, text=""):
         super().__init__()
-        _dress(self, title, "")
+        dress(self, title, "")
         self.entry = Gtk.Entry(text=text, valign=Gtk.Align.CENTER, hexpand=True, width_chars=22)
         name_for_screen_readers(self.entry, title)
         self.add_suffix(self.entry)
@@ -255,7 +255,7 @@ class EntryRow(Adw.ActionRow):
 class SwitchRow(Adw.ActionRow):
     def __init__(self, title, subtitle="", active=False):
         super().__init__()
-        _dress(self, title, subtitle)
+        dress(self, title, subtitle)
         self.switch = Gtk.Switch(active=active, valign=Gtk.Align.CENTER)
         name_for_screen_readers(self.switch, title)
         self.add_suffix(self.switch)
@@ -271,7 +271,7 @@ class SwitchRow(Adw.ActionRow):
 class NumberRow(Adw.ActionRow):
     def __init__(self, title, subtitle, value, top):
         super().__init__()
-        _dress(self, title, subtitle)
+        dress(self, title, subtitle)
         self.number = Gtk.SpinButton.new_with_range(0, top, 1)
         self.number.set_valign(Gtk.Align.CENTER)
         self.number.set_value(value)

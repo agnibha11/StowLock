@@ -31,6 +31,9 @@ def time_left(seconds):
     return f"about {minutes // 60} h {minutes % 60} min left"
 
 
+WAITS = {"look": "Looking for changes", "check": "Checking earlier copies"}
+
+
 class Meter(Gtk.Box):
     """A bar with the numbers of one backup under it."""
 
@@ -49,26 +52,27 @@ class Meter(Gtk.Box):
         self.file.add_css_class("dim-label")
         for item in (self.bar, self.amount, self.file):
             self.append(item)
-        self._look()
+        self._wait("look")
 
-    def _look(self):
-        self.phase, self.left = "look", TimeLeft()
+    def _wait(self, phase):
+        """While it is not known how long something takes."""
+        self.phase, self.left = phase, TimeLeft()
         self.smooth.stop()
-        self.amount.set_label("Looking for changes")
+        self.amount.set_label(WAITS[phase])
         for text in (self.bar.set_text, self.file.set_label):
             text("")
-        GLib.timeout_add(25, self._pulse)
+        GLib.timeout_add(25, self._pulse, phase)
 
-    def _pulse(self):
-        if self.phase != "look":
+    def _pulse(self, phase):
+        if self.phase != phase:
             return False
         self.bar.pulse()
         return True
 
     def update(self, state):
         before, self.phase = self.phase, state["phase"]
-        if self.phase == "look" != before:
-            self._look()  # again, as the folders have changed
+        if self.phase in WAITS and self.phase != before:
+            self._wait(self.phase)  # also once more, if the folders have changed
         if self.phase != "copy":
             return
         done, total = state["done"], state["total"]

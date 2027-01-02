@@ -10,13 +10,14 @@ import ctypes
 import errno
 import fnmatch
 import functools
+import hashlib
 import os
 import re
 import secrets
 import shutil
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from . import system
@@ -42,6 +43,8 @@ CHANGED = "the destination changed meanwhile; it will be retried"
 SMALL, GROUP, GROUP_BYTES, QUIET = 16 << 20, 256, 128 << 20, 64 << 20  # see put_all()
 NOT_ON_WINDOWS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # a ":" would lead into a hidden part of another file
 NO_LOG = "vfat", "msdos", "exfat", "ntfs3", "ntfs", "fuseblk", "hfs", "hfsplus"  # a power cut loses any part there
+# ext4, XFS, Btrfs, F2FS, ZFS, tmpfs, bcachefs, NTFS and overlay, as statfs() calls them.
+NUMBERED = {0xEF53, 0x58465342, 0x9123683E, 0xF2F52010, 0x2FC12FC1, 0x01021994, 0xCA451A4E, 0x7366746E, 0x794C7630}
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000  # such as OneDrive files that are not on this computer
 
 
@@ -55,6 +58,9 @@ class Entry:
     mtime_ns: int
     link: str | None = None
     mode: int | None = field(default=None, compare=False)
+    number: int | None = field(default=None, compare=False)   # stays the same when a file is renamed
+    changed: int | None = field(default=None, compare=False)  # also moves when a program sets the old date again
+    sum: str | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -72,16 +78,17 @@ class Scan:
 class Result:
     copied: int = 0
     removed: int = 0
+    moved: int = 0  # renamed on the drive, as on the computer
     bytes: int = 0
     conflicts: list = field(default_factory=list)
     problems: list = field(default_factory=list)
 
     @property
     def changed(self):
-        return bool(self.copied or self.removed or self.conflicts)
+        return bool(self.copied or self.removed or self.moved or self.conflicts)
 
     def as_dict(self):
-        return dict(copied=self.copied, removed=self.removed, bytes=self.bytes,
+        return dict(copied=self.copied, removed=self.removed, moved=self.moved, bytes=self.bytes,
                     conflicts=self.conflicts, problems=self.problems)
 
 
@@ -176,7 +183,8 @@ def entry(path):
     if stat.S_ISLNK(info.st_mode):
         return Entry(0, 0, os.readlink(path), None)
     if stat.S_ISREG(info.st_mode):
-        return Entry(info.st_size, info.st_mtime_ns, None, info.st_mode & 0o777)
+        return Entry(info.st_size, info.st_mtime_ns, None, info.st_mode & 0o777, info.st_ino or None,
+                     None if WINDOWS else info.st_ctime_ns)  # which is when it was made, on Windows
     return None
 
 
@@ -204,7 +212,10 @@ class Folder:
     """
     def __init__(self, root, rel="", make=False):
         self.real = self.path = at(root, rel)
-        (self._hold if WINDOWS else self._walk)(root, rel.split("/") if rel else [], make)
+        parts = rel.split("/") if rel else []
+        if "." in parts or ".." in parts:
+            raise FileProblem(f"this is not the path of a file: {rel!r}")
+        (self._hold if WINDOWS else self._walk)(root, parts, make)
 
     def _walk(self, root, parts, make):
         flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
@@ -289,13 +300,15 @@ def _folder_of(source):
 
 def scan(root, patterns=DEFAULT_EXCLUDES):
     result = Scan()
-    pending = [""]
+    pending, numbered = [""], WINDOWS and _numbered(root)
     while pending:
         base = pending.pop()
         try:
             # Windows would report every folder that a program is about to rename. Only the copies matter there.
             with contextlib.nullcontext() if WINDOWS else Folder(root, base) as folder, \
                     os.scandir(folder.path if folder else at(root, base)) as items:
+                changes = _changes(at(root, base)) if numbered else {}
+                lasting = bool(changes) if WINDOWS else _numbered(folder.path)
                 for item in items:
                     rel = f"{base}/{item.name}" if base else item.name
                     if excluded(rel, patterns):
@@ -314,11 +327,79 @@ def scan(root, patterns=DEFAULT_EXCLUDES):
                     except (OSError, FileProblem) as error:
                         result.unreadable[rel] = explain(error)
                         continue
+                    if found and not (lasting and not WINDOWS):
+                        found = replace(found, number=found.number if lasting else None, changed=changes.get(item.name))
                     if found:
                         result.files[rel] = found
         except (OSError, FileProblem) as error:
             result.unreadable[base] = explain(error)
     return result
+
+
+def _numbered(folder):
+    """Whether the files on that drive keep their numbers. FAT and exFAT count them anew when they are connected."""
+    if WINDOWS:
+        from .windows import api
+        return api.file_system(folder) in ("NTFS", "ReFS")
+    room = ctypes.create_string_buffer(512)
+    libc = ctypes.CDLL(None, use_errno=True)
+    return not libc.statfs(os.fsencode(folder), room) and ctypes.c_long.from_buffer(room).value & 0xFFFFFFFF in NUMBERED
+
+
+def _changes(folder):
+    """When each file in a folder on Windows was last touched in any way. {} where the drive does not know."""
+    from .windows import api
+    try:
+        return api.changes(folder)
+    except OSError:
+        return {}
+
+
+class Sum:
+    """The checksum of a file, made from those of its pieces, so that a large one can be read in several goes.
+
+    It finds damage. It is no protection against someone who can also change the lists on the drive.
+    """
+    PIECE = 1 << 28
+
+    def __init__(self, pieces=()):
+        self.pieces = list(pieces)
+        self._next()
+
+    def _next(self):
+        self.piece, self.room = hashlib.blake2b(digest_size=16), self.PIECE
+
+    def update(self, data):
+        data = memoryview(data)
+        while len(data) >= self.room:
+            self.piece.update(data[:self.room])
+            self.pieces.append(self.piece.hexdigest())
+            data = data[self.room:]
+            self._next()
+        self.piece.update(data)
+        self.room -= len(data)
+
+    def hexdigest(self):
+        all_ = [*self.pieces, self.piece.hexdigest()]
+        return all_[0] if len(all_) == 1 else hashlib.blake2b("".join(all_).encode(), digest_size=16).hexdigest()
+
+
+def content_sum(path, tick=None, fresh=False, found=None):
+    """The checksum of a file. fresh: from the drive itself and not out of memory, where the system can do that.
+
+    found is a Sum that holds what was read of the file before.
+    """
+    found = found or Sum()
+    with os.fdopen(_reading(reading, path), "rb") as file:
+        if fresh and not WINDOWS:
+            with contextlib.suppress(OSError):
+                os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        file.seek(len(found.pieces) * found.PIECE)
+        while chunk := _reading(file.read, 1 << 20):
+            found.update(chunk)
+            if tick:
+                tick(len(chunk))
+    return found.hexdigest()
 
 
 def same_content(one, two):
@@ -408,6 +489,13 @@ def save(path, data):
     save_names(os.path.dirname(path))
 
 
+def hide(path):
+    """Windows also shows names that start with a dot, unless they are marked. Without the mark, all else works too."""
+    if WINDOWS:
+        from .windows import api
+        api.hide(path)
+
+
 def make_parent(root, rel):
     """Create parent folders of root/rel without ever passing through a link."""
     Folder(root, above(rel), make=True).close()
@@ -449,6 +537,18 @@ def save_names(*folders, sure=True):
                 _sync_folder(number)
             finally:
                 os.close(number)
+
+
+def save_all(folder):
+    """Have all on the drive of this folder written out."""
+    if WINDOWS:
+        save_names(folder)
+        return
+    number = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        _linux("syncfs", number)
+    finally:
+        os.close(number)
 
 
 def _sync_folder(number):
@@ -640,9 +740,10 @@ def _write_from(source, folder, mode, moved, later, date):
         with os.fdopen(_reading(reading, source), "rb") as reader, open(temp, "xb", opener=_private) as writer:
             if WINDOWS and not (_in_place(reader, source) and _in_place(writer, temp)):
                 raise FileProblem(CHANGED)
-            unsaved = 0
+            unsaved, found = 0, Sum()
             while chunk := _reading(reader.read, 1 << 20):
                 writer.write(chunk)
+                found.update(chunk)
                 if moved:
                     unsaved += len(chunk)
                     if unsaved >= 32 << 20:  # so that progress means data on the drive
@@ -663,13 +764,14 @@ def _write_from(source, folder, mode, moved, later, date):
         set_date(temp, before.mtime_ns if date is None else date)
         if WINDOWS and later is not None:  # opened again, as it dates a file anew when what wrote to it is closed
             kept = patient(os.open, temp, os.O_RDWR | os.O_BINARY)  # as text, it would cut off a last byte of 26
-        if entry(source) != before:
+        now = entry(source)
+        if now != before or now.changed != before.changed:
             raise FileProblem("the file was changing while it was copied; it will be retried")
         if os.lstat(temp).st_size != before.size:
             raise FileProblem("the copy came out a different size")
         if kept is not None:
             later.append(kept)
-        return temp, before
+        return temp, replace(before, sum=found.hexdigest())
     except BaseException as error:
         _exact(error)
         if kept is not None:
@@ -1047,6 +1149,24 @@ def case_clashes(names):
         if seen.setdefault(fold(name), name) != name:
             clashes.add(name)
     return clashes
+
+
+def spelling(names):
+    """How a case-blind drive spells paths, with these on it: a function for one path.
+
+    A folder keeps the name it has, so Others/a and others/b end up in the same one.
+    """
+    known = {"": ""}
+
+    def spell(rel):
+        key = fold(rel)
+        if key not in known:
+            folder, slash, name = rel.rpartition("/")
+            known[key] = spell(folder) + slash + name
+        return known[key]
+    for name in names:
+        spell(name)
+    return spell
 
 
 def remove_stale_temps(root):

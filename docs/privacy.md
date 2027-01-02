@@ -13,8 +13,9 @@ your computer and the drives you choose. Drive passwords and recovery codes are 
 stored on your computer.
 
 The drives you back up to also keep the name and optional email you entered, and the names of the
-computers that use them (`StowLock/profile.json`). StowLock uses this to recognize your drive on
-another computer or system. Anyone who can open the drive can read this file, and you can delete it.
+computers that use them, in the hidden file `StowLock/.profile.json`. StowLock uses this to recognize
+your drive on another computer or system. Anyone who can open the drive can read this file, and you
+can delete it.
 
 ## Google recovery (optional)
 

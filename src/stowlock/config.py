@@ -102,8 +102,12 @@ def _plain(text):
     return "".join(c if c.isprintable() else "?" for c in str(text)[:200])
 
 
-def _card(mount):
-    return os.path.join(mount, "StowLock", "profile.json")
+def _card(mount, name=".profile.json"):
+    return os.path.join(mount, "StowLock", name)
+
+
+def _old_card(mount):  # until 0.8.0, which another computer may still have
+    return _card(mount, "profile.json")
 
 
 def leave_card(mount):
@@ -111,17 +115,26 @@ def leave_card(mount):
     data = load()
     if not data["profile"]:
         return
-    found = read_card(mount) or {"computers": []}
-    card = {**data["profile"], "computers": sorted({*found["computers"], data["computer"]})}
+    found, old = _read_card(_card(mount)), _read_card(_old_card(mount))
+    known = {name for card in (found, old) if card for name in card["computers"]}
+    card = {**data["profile"], "computers": sorted({*known, data["computer"]})}
     if card != found:
         fsops.make_folder(mount, os.path.dirname(_card(mount)))
         fsops.save(_card(mount), json.dumps(card, indent=2).encode())
+    fsops.hide(_card(mount))
+    if old:
+        with fsops.Folder(mount, "StowLock") as folder:
+            fsops.remove(folder.at("profile.json"))
 
 
 def read_card(mount):
     """{"name", "email", "computers"} from a drive, or None."""
+    return _read_card(_card(mount)) or _read_card(_old_card(mount))
+
+
+def _read_card(path):
     try:
-        found = json.loads(fsops.load(_card(mount), 20_000))
+        found = json.loads(fsops.load(path, 20_000))
         return {"name": _plain(found["name"]), "email": _plain(found["email"]),
                 "computers": [_plain(c) for c in found["computers"][:50]]}
     except (OSError, ValueError, KeyError, TypeError):

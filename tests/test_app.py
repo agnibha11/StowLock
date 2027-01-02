@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from stowlock import awake, cli, config, daemon, drives, fsops, jobs, popup, security, status, sync
-from test_files import lead_away
+from test_files import kept, lead_away
 
 
 @pytest.fixture
@@ -200,7 +200,7 @@ def test_a_problem_that_stays_is_reported_once(pc, monkeypatch):
             clock[0] += 700
             service.step()
         return len(told), len(config.history())
-    assert again() == (1, 1) and "1 file could not be copied" in told[0][1]
+    assert again() == (1, 1) and "1 file needs attention" in told[0][1]
     broken.append(1)
     assert again() == (2, 2) and told[1][0] == "B did not finish"
     broken.clear(), problems.clear()
@@ -214,7 +214,7 @@ def test_exit_stops_everything_until_the_drive_is_connected_again(pc):
     clock, told, shown, FakePopup.made = [100.0], [], [], []
     docs = fill(home / "home/Documents", 9)
     jobs.add_backup("B", [docs], plugged[0], jobs.schedule("10min", connect=True))
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     fill(home / "home/Mirror")
     jobs.set_auto_import(plugged[1], plugged[0])
     (home / "card/1.jpg").write_text("photo")
@@ -312,7 +312,7 @@ def test_service_runs_due_backup_live_sync_and_import(pc):
     (home / "home/Documents/a").write_text("x")
     (home / "card/1.jpg").write_text("photo")
     jobs.add_backup("B", [str(home / "home/Documents")], plugged[0])
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     jobs.set_auto_import(plugged[1], plugged[0])
     service = daemon.Service(lambda: clock[0], lambda *a: told.append(a), FakePopup)
     service.step()
@@ -587,7 +587,7 @@ def test_everything_but_the_password_works_on_any_drive(pc, monkeypatch):
         security.refuse_other_brands({"vendor": "SanDisk", "model": "Ultra"})
     (docs / "a").write_text("one")
     jobs.add_backup("B", [str(docs)], drive, jobs.schedule("connect"))
-    jobs.add_mirror(drive, str(home / "home/Mirror"))
+    jobs.add_sync("Mirror", str(home / "home/Mirror"), drive)
     (home / "home/Mirror/m").write_text("two")
     service = daemon.Service(lambda: 1.0, lambda *a: None, popup=FakePopup, show=lambda: pytest.fail("no password"))
     service.step()
@@ -656,7 +656,7 @@ def test_windows_and_ubuntu_on_one_computer_stay_apart(pc, monkeypatch):
     found = {item["computer"]: item for item in jobs.backup_sets()}
     assert set(found) == {first, second} and all(len(i["runs"]) == 1 for i in found.values())
     for name, text in ((first, "from ubuntu"), (second, "from windows")):
-        with open(os.path.join(found[name]["store"].current, "Documents", "a")) as file:
+        with open(kept(found[name]["store"].root, home / "home/Documents") / "a") as file:
             assert file.read() == text
     assert config.read_card(drive.mount)["computers"] == sorted([first, second])
     os.unlink(config._card(drive.mount))  # as on a drive set up with an earlier version
@@ -676,7 +676,7 @@ def test_paused_jobs_wait_and_resume(pc):
     told, FakePopup.made = [], []
     (home / "home/Documents/a").write_text("x")
     jobs.add_backup("B", [str(home / "home/Documents")], plugged[0], jobs.schedule("connect"))
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     assert cli.main(["pause", "B"]) == cli.main(["pause", "Mirror"]) == 0
     service = daemon.Service(lambda: 100.0, lambda *a: told.append(a), FakePopup)
     service.step()
@@ -860,7 +860,7 @@ def test_pausing_a_run_that_was_started_by_hand(pc, during):
 
 def test_moving_a_mirror_while_it_runs_deletes_nothing(pc, during):
     home, plugged = pc
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     fill(home / "home/Mirror", 8)
     new = home / "home/New"
     result = during("Mirror", lambda: jobs.update("Mirror", path=str(new)))
@@ -876,7 +876,7 @@ def test_moving_a_mirror_while_it_runs_deletes_nothing(pc, during):
 def test_the_service_watches_the_new_folder_of_a_mirror(pc):
     home, plugged = pc
     clock = [100.0]
-    jobs.add_mirror(plugged[0])
+    jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     service = daemon.Service(lambda: clock[0], lambda *a: None, FakePopup)
     service.step()
     jobs.update("Mirror", path=str(home / "home/New"))
@@ -992,7 +992,7 @@ def test_editing_a_backup(pc):
 
 def test_moving_a_mirror_to_an_empty_folder_deletes_nothing(pc):
     home, plugged = pc
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     for n in range(4):
         open(f"{mirror['path']}/{n}", "w").close()
     jobs.run("Mirror")
@@ -1010,7 +1010,7 @@ def test_a_folder_that_never_reached_the_drive_is_made_again(pc, lost):
     home, plugged = pc
     (home / "home/Documents/a").write_text("x")
     backup = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     open(f"{mirror['path']}/one", "w").close()
     jobs.run("Mirror")
     with config.edit() as data:  # as if it had copied everything, but not come to its end
@@ -1044,7 +1044,7 @@ def test_a_folder_of_another_job_is_left_alone(pc):
 
 
 @pytest.mark.parametrize("where", ["", "Backups", "Backups/Docs", "Backups/Docs/current", "Backups/Docs/versions",
-                                   "Backups/Docs/manifests", "Sync/Mirror", "Archive", "Imports"])
+                                   "Backups/Docs/.manifests", "Backups/Docs/manifests", "Sync/Mirror", "Archive", "Imports"])
 def test_a_changed_drive_cannot_reach_files_on_the_computer(pc, where):
     """Someone borrows the drive and makes one of StowLock's folders lead into the user's own."""
     home, plugged = pc
@@ -1054,7 +1054,7 @@ def test_a_changed_drive_cannot_reach_files_on_the_computer(pc, where):
     (home / "home/Documents/a").write_text("x")
     (home / "card/photo").write_text("x")
     backup = jobs.add_backup("Docs", [str(home / "home/Documents")], plugged[0])
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     jobs.run("Docs")
     jobs.run("Mirror")
     jobs.run_import(plugged[1], plugged[0])
@@ -1246,7 +1246,7 @@ def test_drive_condition(pc, monkeypatch):
 def test_service_reports_mass_deletion_once(pc):
     home, plugged = pc
     clock, told = [100.0], []
-    mirror = jobs.add_mirror(plugged[0])
+    mirror = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     for n in range(20):
         open(f"{mirror['path']}/{n}", "w").close()
     service = daemon.Service(lambda: clock[0], lambda *a: told.append(a))
@@ -1273,7 +1273,8 @@ def test_guided_setup(pc, monkeypatch, capsys):
     assert cli.main(["setup"]) == 0
     data = config.load()
     assert data["profile"] == {"name": "Asha", "email": ""}
-    assert [j["name"] for j in data["jobs"]] == ["My backup", "Mirror"]
+    assert [j["name"] for j in data["jobs"]] == ["My backup", "My sync"]
+    assert data["jobs"][1]["path"] == str(home / "home/Sync") and os.path.isdir(home / "home/Sync")
     assert data["jobs"][0]["schedule"] == jobs.schedule("hourly", connect=True)
     if os.name != "nt":
         assert os.stat(config._path()).st_mode & 0o077 == 0
@@ -1286,9 +1287,27 @@ def test_guided_setup(pc, monkeypatch, capsys):
     assert config.load()["profile"] == {"name": "Asha", "email": ""} and not config.load()["jobs"]
 
 
+def test_mirror_is_a_sync(pc, capsys):
+    """Until 0.8.0 there were both. A Mirror folder from then goes on, and the command still works."""
+    home, plugged = pc
+    assert cli.main(["mirror", "--drive", "stick"]) == 0 and cli.main(["sync", "--drive", "stick"]) == 0
+    assert cli.main(["sync", "Work", str(home / "home/Work"), "--drive", "stick", "--manual"]) == 0
+    found = [(j["name"], j["type"], os.path.basename(j["path"]), j["live"]) for j in config.load()["jobs"]]
+    assert found == [("Mirror", "sync", "Mirror", True), ("My sync", "sync", "Sync", True), ("Work", "sync", "Work", False)]
+    assert jobs.sync_folder() == [] and jobs.free_name("My sync") == "My sync 2" and jobs.free_name("Other") == "Other"
+    jobs.remove("My sync")
+    assert jobs.sync_folder() == [str(home / "home/Sync")]
+    (home / "home/Mirror/a").write_text("x")
+    assert jobs.run("Mirror").copied == 1
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "mirror" not in capsys.readouterr().out.lower()
+
+
 def test_locking_out_a_second_run(pc):
     _, plugged = pc
-    job = jobs.add_mirror(plugged[0])
+    job = jobs.add_sync("Mirror", "~/Mirror", plugged[0])
     with jobs._exclusive(job["id"]), pytest.raises(jobs.Busy):
         jobs.run("Mirror")
 

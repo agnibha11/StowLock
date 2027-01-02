@@ -198,9 +198,15 @@ def add_sync(name, path, volume, live=True, excludes=()):
     return _add("sync", name, volume, {"path": path, "live": live, "excludes": list(excludes)})
 
 
-def add_mirror(volume, path="~/Mirror"):
-    """A ready-made Mirror folder, like Toolkit's."""
-    return add_sync("Mirror", path, volume)
+def sync_folder():
+    """What is suggested for a new sync, unless another one has it already."""
+    path = os.path.normpath(os.path.expanduser("~/Sync"))
+    return [] if any(path == job.get("path") for job in config.load()["jobs"]) else [path]
+
+
+def free_name(name):
+    taken = {job["name"].casefold() for job in config.load()["jobs"]}
+    return next(n for n in (name, *(f"{name} {number}" for number in range(2, 1000))) if n.casefold() not in taken)
 
 
 def pause(key, on=True, halted=False):
@@ -348,7 +354,9 @@ def run(key, allow_deletes=False, progress=None, quiet=False, meter=None, last=.
             except Stopped as error:
                 config.report(job["id"], job["name"], whole, note=str(error))
                 raise
-            except (OSError, sync.TooManyDeletions, ValueError, EOFError) as error:
+            except (OSError, sync.TooManyDeletions, ValueError, EOFError, fsops.FileProblem) as error:
+                if isinstance(error, fsops.FileProblem):  # a folder of StowLock itself
+                    error = OSError(str(error))
                 if isinstance(error, OSError) and not os.path.isdir(mount):
                     error = OSError(errno.ENODEV, fsops.UNPLUGGED)
                 if not quiet or _news(job, whole, fsops.tell(error)):
@@ -372,7 +380,7 @@ def _round(job, mount, whole, allow_deletes, stop, progress, *meters):
     started, began, backup = datetime.now(), time.monotonic(), job["type"] == "backup"
     patterns, place = (*fsops.DEFAULT_EXCLUDES, *job["excludes"]), folder(job, mount)
     archive = os.path.join(mount, "StowLock", job["computer"], "Archive", job["folder"])
-    fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", "manifests"))
+    fsops.no_links(mount, archive, *(os.path.join(place, n) for n in ("current", "versions", ".manifests", "manifests"))
                    if backup else (place,))
     if sync.claim(mount, place, job["id"], bool(job.get("last_ok"))) and not backup:
         with contextlib.suppress(FileNotFoundError):
@@ -388,6 +396,7 @@ def _round(job, mount, whole, allow_deletes, stop, progress, *meters):
     finally:
         done = worker.result
         whole.copied, whole.removed = whole.copied + done.copied, whole.removed + done.removed
+        whole.moved += done.moved
         whole.bytes, whole.conflicts = whole.bytes + done.bytes, whole.conflicts + done.conflicts
         whole.problems = done.problems
     with config.edit() as data:  # before anyone else can start it
@@ -409,9 +418,9 @@ def run_import(source, volume, progress=None):
         try:
             fsops.make_folder(volume.mount, place)
             result = importer.run(source.mount, place, progress=progress)
-        except OSError as error:
+        except (OSError, fsops.FileProblem) as error:
             config.report("import", f"Import from {source.label}", error=error)
-            raise
+            raise OSError(str(error)) if isinstance(error, fsops.FileProblem) else error
         config.report("import", f"Import from {source.label}", result)
     return result
 

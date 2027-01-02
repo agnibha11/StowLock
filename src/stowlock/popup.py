@@ -28,12 +28,19 @@ def result_text(result):
         if size < 1000 or unit == "TB":
             break
         size /= 1000
-    text = f"{files(result.copied)} copied ({size:.{0 if unit == 'B' else 1}f} {unit})"
+    parts = [f"{files(result.copied)} copied ({size:.{0 if unit == 'B' else 1}f} {unit})"] if result.copied else []
+    if result.moved:
+        parts.append(f"{files(result.moved)} renamed")
     if result.removed:
-        text += f", {files(result.removed)} deleted here and kept as an older version"
+        parts.append(f"{files(result.removed)} deleted here and kept as an older version")
+    text = ", ".join(parts) or "Done"
     if result.problems:
-        text += f". {len(result.problems)} could not be copied. See Reports in StowLock"
+        text += f". {attention(result.problems)}"
     return text
+
+
+def attention(problems):
+    return f"{files(len(problems))} need{'s' if len(problems) == 1 else ''} attention. See Reports in StowLock"
 
 
 class TimeLeft:

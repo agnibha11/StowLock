@@ -26,7 +26,7 @@ HOME = os.path.join(os.environ["LOCALAPPDATA"], "StowLock drive test") if WINDOW
 os.environ.update(XDG_CONFIG_HOME=os.path.join(HOME, "config"), XDG_STATE_HOME=os.path.join(HOME, "state"))
 import stowlock  # noqa: E402
 from stowlock import config, drives, fsops, jobs, sync, system  # noqa: E402
-from stowlock.backup import BackupSet  # noqa: E402
+from stowlock.backup import BackupSet, full_label  # noqa: E402
 
 PROGRAM = os.environ.get("STOWLOCK_EXE") or (
     os.path.join(os.environ["ProgramFiles"], "StowLock", "StowLock.exe") if WINDOWS else "/usr/bin/stowlock")
@@ -232,17 +232,17 @@ def backups(volume, film):
         time.sleep(0.01)
     run.kill()
     run.wait()
-    there = os.path.lexists(os.path.join(top, "current", "Test documents", "Second film.mkv"))
+    there = os.path.lexists(os.path.join(top, "current", full_label(DOCS), "Second film.mkv"))
     check("it was stopped before the copy was finished", leftovers(top) and not there, (leftovers(top), there))
     result = jobs.run("Test backup")
     check("the next run finishes it, and no half-copied files stay", not result.problems and not leftovers(top), result)
-    found = tree(os.path.join(top, "current", "Test documents"))
+    found = tree(os.path.join(top, "current", full_label(DOCS)))
     check("the backup on the drive is the same as the folder", not differ(tree(DOCS), found), differ(tree(DOCS), found))
 
 
 def syncs(volume):
     say("Mirror and sync")
-    jobs.add_mirror(volume, MIRROR)
+    jobs.add_sync("Mirror", MIRROR, volume)
     place = jobs.folder(jobs.get("Mirror"), volume.mount)
     write(f"{MIRROR}/from the computer.txt", b"pc")
     write(f"{place}/from the drive.txt", b"drive")
@@ -367,7 +367,7 @@ def plugged_in(volume):
         done = until(finished, 600)
         check(f"the backup ran by itself and was done {time.time() - seen:.0f} s after the drive was back",
               done and done["ok"] and done["copied"] == 201 and not done["problems"], config.history(3))
-        place = os.path.join(jobs.folder(jobs.get("Test backup"), volume.mount), "current", "Test documents")
+        place = os.path.join(jobs.folder(jobs.get("Test backup"), volume.mount), "current", full_label(DOCS))
         check("everything on the drive is whole, also what was copied before", not differ(tree(DOCS), tree(place)),
               differ(tree(DOCS), tree(place)))
         write(f"{MIRROR}/live.txt", b"copied by itself")

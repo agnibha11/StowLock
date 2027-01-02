@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta
 
 from . import config, drives, fsops, jobs, security, status, sync
-from .popup import Popup, files, open_window, result_text
+from .popup import Popup, attention, files, open_window, result_text
 from .system import WINDOWS, clean
 
 if WINDOWS:
@@ -161,8 +161,7 @@ class Service:
             if not often and (connected or result.changed or result.problems):
                 self.tell(f"Backup complete: {name}", result_text(result))
             elif often and result.problems:
-                self._tell_once((key, "files"), f"{name} is not complete",
-                                f"{files(len(result.problems))} could not be copied. See Reports in StowLock")
+                self._tell_once((key, "files"), f"{name} is not complete", attention(result.problems))
             if not result.problems:
                 self.told.pop((key, "files"), None)
         finally:

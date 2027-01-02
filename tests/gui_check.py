@@ -183,14 +183,14 @@ def script():
     assert dialog().get_focus().get_label() == "OK"
     press("OK", dialog())
     page.email.entry.set_text("")
-    page.mirror.switch.set_active(True)
+    page.sync.switch.set_active(True)
     press("Finish")
     yield 1500
     for _ in range(100):  # a busy disk needs longer
         if len(config.history()) == 2 and not window.running:
             break
         yield 300
-    assert [j["name"] for j in config.load()["jobs"]] == ["My backup", "Mirror"]
+    assert [j["name"] for j in config.load()["jobs"]] == ["My backup", "My sync"]
     assert not window.running and len(config.history()) == 2, config.history()
     assert all(r["ok"] and not r["problems"] for r in config.history()), config.history()
     assert jobs.get("My backup")["schedule"] == jobs.schedule("daily", "18:00", connect=True), jobs.get("My backup")
@@ -236,7 +236,7 @@ def script():
         tip(name).emit("clicked")
         yield 900
         assert bool(jobs.get("My backup").get("paused")) is paused
-    for name in ("My backup", "Mirror"):
+    for name in ("My backup", "My sync"):
         next(w for w in walk(window.home.body) if isinstance(w, Gtk.Button)
              and w.get_tooltip_text() == f"Edit {name}").emit("clicked")
         yield 400
@@ -285,7 +285,7 @@ def script():
     assert asked.pop() == ("health", {})
     press("OK", dialog())
     yield 300
-    for kind in (gui.NewBackupPage, gui.MirrorPage, gui.NewSyncPage, gui.ImportPage, gui.SecurityPage):
+    for kind in (gui.NewBackupPage, gui.NewSyncPage, gui.ImportPage, gui.SecurityPage):
         window.open(kind)
         yield 400
         shoot("4-" + kind.__name__)
@@ -512,18 +512,22 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
-    yield from until(lambda: page.sizes)
+    assert not page.ready or not window.stack.get_transition_running()
+    yield from until(lambda: page.ready)
     assert len(page.runs) == 3 and len(page.sizes) == 122, (page.runs, page.sizes)
     assert page.whole.get_subtitle() == "122 files (142 B), to the original folders", page.whole.get_subtitle()
     shoot("6-restore")
     assert page.everything.get_sensitive() and not page.original.get_sensitive() and not page.elsewhere.get_sensitive()
     page.all.set_active(True)  # also those that the list has no room for
-    assert len(page.ticked) == 122 and len(page.rows) == 101 and page.choice() == ()
+    assert len(page.ticked) == 122 and len(shown(page)) == 101 and page.choice() == ()
+    assert shown(page)[-1].get_title() == "22 more"
     assert all(tick.get_active() for tick in page.ticks.values()) and page.chosen.get_title() == "122 files selected"
     list(page.ticks.values())[0].set_active(False)
     assert page.all.get_inconsistent() and not page.all.get_active() and len(page.choice()) == 121
+    made = list(page.lines)
     page.search.entry.set_text("more/1")
-    yield 200
+    yield from until(lambda: page.ready)
+    assert page.lines == made and len(shown(page)) == 11, "the rows are used again"
     assert page.all.get_active() and len(page.found) == 11, page.found  # only what the search finds
     page.all.set_active(False)
     assert len(page.ticked) == 110 and not page.all.get_inconsistent()
@@ -532,11 +536,13 @@ def script():
     page.all.set_active(False)
     assert not page.ticked and not page.original.get_sensitive()
     page.version.set_selected(1)
+    page.lines[0][1].set_active(True)  # while the other list is read
     yield 500
-    yield from until(lambda: page.sizes)
+    yield from until(lambda: page.ready)
+    assert not page.ticked and not any(tick.get_active() for tick in page.ticks.values())
     page.search.entry.set_text("note")
-    yield 200
-    assert len(page.rows) == 1
+    yield from until(lambda: page.ready)
+    assert len(shown(page)) == 1
     page.all.set_active(True)
     yield 200
     shoot("6-restore-chosen")
@@ -552,11 +558,11 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
-    yield from until(lambda: page.sizes)
+    yield from until(lambda: page.ready)
     os.unlink(slow := docs + "/Slow/7")
     page.version.set_selected(1)
     yield 500
-    yield from until(lambda: page.sizes)
+    yield from until(lambda: page.ready)
     press("Restore everything", page)
     yield 300
     shoot("6-restore-everything")
@@ -574,7 +580,7 @@ def script():
     window.push(gui.RestoreVersionPage(window, jobs.backup_sets()[0]))
     yield 600
     page = window.pages[-1]
-    yield from until(lambda: page.sizes)
+    yield from until(lambda: page.ready)
     shoot("6-restore-elsewhere")
     assert "not in a backup plan" in page.whole.get_subtitle() and not page.everything.get_sensitive()
     page.all.set_active(True)
@@ -618,7 +624,7 @@ def script():
     bar.close()
     del window._show
     window.notice.show(True)
-    window.remove_job(jobs.get("Mirror"))
+    window.remove_job(jobs.get("My sync"))
     yield 300
     press("Remove", dialog())
     yield 500
@@ -738,6 +744,11 @@ def during_a_run(window):
     assert set(window.said) <= set(said), "no message about it, and none about the run before"
 
 
+def shown(page):
+    """The rows of the restore page that can be seen."""
+    return [w for w in walk(page.list) if isinstance(w, gui.Adw.ActionRow) and w.get_visible()]
+
+
 def reports(window):
     """The page with what ran and what went wrong."""
     yield from until(lambda: subtitle("Reports", window.home) == "1 new problem")
@@ -751,7 +762,7 @@ def reports(window):
     titles = [w.get_title() for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow)]
     assert titles[1:3] == ["Pictures &amp; &lt;More&gt;", "My backup"], titles
     assert "the drive was unplugged" in subtitle("My backup", page).lower()
-    assert "3 files copied (5.0 kB) · 250 files not copied" in subtitle(titles[1], page), subtitle(titles[1], page)
+    assert "3 files copied (5.0 kB) · 250 files with problems" in subtitle(titles[1], page), subtitle(titles[1], page)
     page.choose(True)
     yield 500
     few = [w for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow)]
@@ -765,7 +776,8 @@ def reports(window):
     yield 600
     shoot("8-report")
     page = window.pages[-1]
-    assert isinstance(page, gui.ReportPage) and subtitle("50 more", page)
+    assert isinstance(page, gui.ReportPage)
+    yield from until(lambda: any(w.get_title() == "50 more" for w in walk(page.body) if isinstance(w, gui.Adw.ActionRow)))
     press("Copy")
     got = []
     window.get_clipboard().read_text_async(None, lambda board, answer: got.append(board.read_text_finish(answer)))

@@ -152,7 +152,7 @@ def restored(item, name):
 def set_up(volume, files, mirrored):
     write(DOCS, files)
     jobs.add_backup("My backup", [DOCS], volume, jobs.schedule("connect"))
-    jobs.add_mirror(volume, MIRROR)
+    jobs.add_sync("Mirror", MIRROR, volume)
     write(MIRROR, mirrored)
     told = connect()
     assert Popup.shown == ["My backup", True], (Popup.shown, told)
