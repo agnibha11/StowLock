@@ -35,7 +35,7 @@ jobs:
           $env:MSYSTEM = $null; $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;$env:PATH"
           $bad = 0
           foreach ($part in 'windows', 'files', 'security', 'google', 'app') {
-            python -m pytest -q -rs --tb=short -W error::pytest.PytestUnhandledThreadExceptionWarning "tests/test_$part.py"; if ($LASTEXITCODE) { $bad = 1 }
+            python -m pytest -q -rs --tb=short --durations=8 -W error::pytest.PytestUnhandledThreadExceptionWarning "tests/test_$part.py"; if ($LASTEXITCODE) { $bad = 1 }
           }
           exit $bad
       - name: Window check
