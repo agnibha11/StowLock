@@ -503,12 +503,13 @@ def script():
     service = popup.Popup("My files", "My Drive")  # the separate window of the background service
     service.report({"phase": "look"})
     assert service.process is None, "the main window is on the screen"
+    window._show = lambda: None  # the small window takes the focus, which would show this one again
     window.notice.show(False)  # as if it was closed
     service = popup.Popup("My files", "My Drive")
     service.report({"phase": "look"})
     yield 2500
     service.report({"phase": "copy", "done": 1, "total": 2, "number": 1, "count": 2, "name": "a"})
-    assert service.process.poll() is None, "the progress window did not open"
+    assert service.process.poll() is None, f"the progress window did not open: {service.process.poll()}"
     shoot("7-small-window")
     window.notice.show(True)
     yield from until(lambda: service.process.poll() == 0)  # it makes way for the main window
@@ -532,6 +533,7 @@ def script():
     yield from until(lambda: calls)
     popup.open_window = real
     bar.close()
+    del window._show
     window.notice.show(True)
     window.remove_job(jobs.get("Mirror"))
     yield 300
