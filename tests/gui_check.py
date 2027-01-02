@@ -92,9 +92,14 @@ def press(label, root=None):
 
 
 def picture(widget):
-    snapshot = Gtk.Snapshot()
-    Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
-    return widget.get_native().get_renderer().render_texture(snapshot.to_node(), None)
+    end = time.monotonic() + 5
+    while True:
+        snapshot = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(widget).snapshot(snapshot, widget.get_width(), widget.get_height())
+        node = snapshot.to_node()
+        if node or time.monotonic() > end:
+            return widget.get_native().get_renderer().render_texture(node, None)
+        GLib.MainContext.default().iteration(True)  # it is empty until a changed window is laid out again
 
 
 def painted(widget):
