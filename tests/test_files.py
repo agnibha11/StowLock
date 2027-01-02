@@ -424,6 +424,17 @@ def test_choosing_files_to_restore(tmp_path):
         store.restore(run, ["s/su"], str(tmp_path / "none"))
 
 
+def test_a_folder_without_a_plan_is_named_once(tmp_path):
+    store = BackupSet(str(tmp_path / "d"))
+    for n in range(5):
+        write(tmp_path, f"known/{n}", "x"), write(tmp_path, f"old/{n}", "x")
+    run, _ = store.run([str(tmp_path / "known"), str(tmp_path / "old")])
+    shutil.rmtree(tmp_path / "known"), shutil.rmtree(tmp_path / "old")
+    _, result = store.restore(run, known={os.path.normcase(tmp_path / "known")})
+    assert result.copied == 5 and len(os.listdir(tmp_path / "known")) == 5 and not (tmp_path / "old").exists()
+    assert [name for name, _ in result.problems] == [str(tmp_path / "old")], "one message, and not one for each file"
+
+
 def test_choosing_every_one_of_many_files_is_quick(tmp_path):
     src, store = tmp_path / "s", BackupSet(str(tmp_path / "d"))
     write(src, "f", "x")

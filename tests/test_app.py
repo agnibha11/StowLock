@@ -1309,6 +1309,20 @@ def test_names_are_safe_on_any_drive(pc):
     assert config.safe_name("...") == "Item"
 
 
+def test_the_window_knows_whether_files_can_go_back(pc):
+    home, (usb, _) = pc
+    source = home / "home/Documents"
+    (source / "a").write_text("x")
+    jobs.add_backup("B", [str(source)], usb)
+    jobs.run("B")
+    item, = jobs.backup_sets()
+    sources = item["store"].contents(item["runs"][0])[1]
+    assert sources == [str(source)] and jobs.no_way_back(item, sources) is None
+    assert jobs.no_way_back({**item, "computer": "Other (Ubuntu)"}, sources) == "Made on another computer"
+    jobs.remove(jobs.get("B")["id"])
+    assert "not in a backup plan" in jobs.no_way_back(item, sources)
+
+
 def test_restore_picks_the_named_drive(pc):
     home, plugged = pc
     (home / "home/Documents/a").write_text("x")
