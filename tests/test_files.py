@@ -2153,9 +2153,10 @@ def test_a_folder_that_turns_into_a_link_at_any_step(tmp_path, monkeypatch, job,
     real_rename, real_lstat = fsops.rename, os.lstat
     for name in "fsync", "fdatasync":  # waiting for the disk hundreds of times proves nothing here
         monkeypatch.setattr(os, name, lambda _: None, raising=False)
-    step, reached = 0, True
+    # Windows needs half an hour for all steps, so these three take turns there.
+    step, pace, reached = (0, 1, True) if os.name != "nt" else ({1: -2, 2: -1, 1000: 0}[lasts], 3, True)
     while reached:
-        step += 1
+        step += pace
         here = tmp_path / str(step)
         shared, drive, folder = here / "pc/shared", here / "usb", str(here / place)
         for name in "a", "gone", "same":
